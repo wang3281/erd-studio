@@ -43,7 +43,7 @@ test("T4-11 (Teammate Persona): a copied link reopens the same focus, filter and
     await page.getByRole("button", { name: "2단계" }).click();
     await page.getByRole("button", { name: "확대" }).click();
     await page.getByRole("button", { name: "공유", exact: true }).click();
-    assert.match(await page.locator(".toast").innerText(), new RegExp(COPIED));
+    await page.locator(".toast").filter({ hasText: COPIED }).waitFor({ timeout: 3_000 });
 
     const link = new URL(await page.evaluate(() => navigator.clipboard.readText()));
     assert.equal(link.searchParams.get("project"), "쇼핑몰 v2");

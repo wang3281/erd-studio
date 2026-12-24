@@ -278,22 +278,22 @@ test("T2-F16-06 (BUG-04 Headless Chrome UI): overlapping saves deduplicate and c
     );
 
     // Inspect IndexedDB directly in browser to confirm draft was NOT prematurely wiped!
-    const storedDraft = await app.page.evaluate(() => {
+    const storedDrafts = await app.page.evaluate(() => {
       return new Promise((resolve, reject) => {
         const req = indexedDB.open("erd-studio", 1);
         req.onerror = () => reject(req.error);
         req.onsuccess = () => {
           const db = req.result;
           const tx = db.transaction("drafts", "readonly");
-          const getReq = tx.objectStore("drafts").get("current");
-          tx.oncomplete = () => resolve(getReq.result ?? null);
+          const getReq = tx.objectStore("drafts").getAll();
+          tx.oncomplete = () => resolve(getReq.result);
           tx.onerror = () => reject(tx.error);
         };
       });
     });
 
-    assert.ok(storedDraft, "IndexedDB browser draft must remain populated after concurrent edit during save");
-    const parsedDraft = JSON.parse(storedDraft.schemaJSON);
+    assert.equal(storedDrafts.length, 1, "IndexedDB browser draft must remain populated after concurrent edit during save");
+    const parsedDraft = JSON.parse(storedDrafts[0].schemaJSON);
     assert.equal(parsedDraft.entities.length, 3, "Preserved IndexedDB draft must include the 3rd concurrent entity");
     assert.deepEqual(app.pageErrors, []);
   } finally {

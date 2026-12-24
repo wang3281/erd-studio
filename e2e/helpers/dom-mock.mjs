@@ -210,6 +210,16 @@ export function createMemoryIDBFactory() {
                     queueMicrotask(() => tx.oncomplete?.());
                     return req;
                   },
+                  getAllKeys() {
+                    const req = { result: [...storeMap.keys()] };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return req;
+                  },
+                  getAll() {
+                    const req = { result: structuredClone([...storeMap.values()]) };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return req;
+                  },
                   delete(key) {
                     storeMap.delete(key);
                     const req = { result: undefined };
