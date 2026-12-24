@@ -20,6 +20,35 @@ export interface PreparedSmartMergeInput extends MaterializedAlters {
   unresolvedForeignKeys: ParsedForeignKey[];
 }
 
+interface EntityColumnIndex {
+  byNormName: Map<string, Column>;
+  duplicates: Map<string, Column[]>;
+  indexByCol: Map<Column, number>;
+  removed: Set<Column>;
+}
+
+function buildEntityColumnIndex(entity: Entity): EntityColumnIndex {
+  const byNormName = new Map<string, Column>();
+  const duplicates = new Map<string, Column[]>();
+  const indexByCol = new Map<Column, number>();
+  for (let i = 0; i < entity.columns.length; i++) {
+    const col = entity.columns[i];
+    indexByCol.set(col, i);
+    const key = normName(col.name);
+    if (!byNormName.has(key)) {
+      byNormName.set(key, col);
+    } else {
+      let dups = duplicates.get(key);
+      if (!dups) {
+        dups = [];
+        duplicates.set(key, dups);
+      }
+      dups.push(col);
+    }
+  }
+  return { byNormName, duplicates, indexByCol, removed: new Set<Column>() };
+}
+
 export function materializeAltersToIncoming(
   current: ERDSchema,
   incoming: ERDSchema,
@@ -30,24 +59,56 @@ export function materializeAltersToIncoming(
     entities: incoming.entities.map(cloneEntity),
     relations: incoming.relations.map(cloneRelation),
   };
-  const touchedEntityKeys = new Set(materialized.entities.map((entity) => normName(entity.name)));
+  const materializedByKey = new Map<string, Entity>();
+  const touchedEntityKeys = new Set<string>();
+  for (const entity of materialized.entities) {
+    const key = normName(entity.name);
+    touchedEntityKeys.add(key);
+    if (!materializedByKey.has(key)) {
+      materializedByKey.set(key, entity);
+    }
+  }
+  let currentByKey: Map<string, Entity> | null = null;
+  const colIndexByEntity = new Map<Entity, EntityColumnIndex>();
+  const getColIndex = (entity: Entity): EntityColumnIndex => {
+    let idx = colIndexByEntity.get(entity);
+    if (!idx) {
+      idx = buildEntityColumnIndex(entity);
+      colIndexByEntity.set(entity, idx);
+    }
+    return idx;
+  };
   const warnings: string[] = [];
 
   for (const alter of alters) {
     const tableKey = normName(alter.tableName);
-    let entity = materialized.entities.find((candidate) => normName(candidate.name) === tableKey);
+    let entity = materializedByKey.get(tableKey);
     if (!entity) {
-      const currentEntity = current.entities.find((candidate) => normName(candidate.name) === tableKey);
+      if (!currentByKey) {
+        currentByKey = new Map<string, Entity>();
+        for (const candidate of current.entities) {
+          const k = normName(candidate.name);
+          if (!currentByKey.has(k)) currentByKey.set(k, candidate);
+        }
+      }
+      const currentEntity = currentByKey.get(tableKey);
       if (!currentEntity) {
         warnings.push(`ALTER TABLE ${alter.tableName}: table not found in canvas or import - skipped.`);
         continue;
       }
       entity = cloneEntity(currentEntity);
       materialized.entities.push(entity);
+      materializedByKey.set(tableKey, entity);
     }
 
     touchedEntityKeys.add(tableKey);
-    applyAlter(entity, alter);
+    applyAlterIndexed(entity, getColIndex(entity), alter);
+  }
+
+  for (const [entity, idx] of colIndexByEntity) {
+    if (idx.removed.size > 0) {
+      entity.columns = entity.columns.filter((col) => !idx.removed.has(col));
+    }
   }
 
   return { incoming: materialized, touchedEntityKeys, warnings };
@@ -78,27 +139,53 @@ export function prepareSmartMergeInput(
   const warnings = [...materialized.warnings];
   const unresolvedForeignKeys: ParsedForeignKey[] = [];
 
+  const incomingByKey = new Map<string, Entity>();
+  for (const entity of incoming.entities) {
+    const key = normName(entity.name);
+    if (!incomingByKey.has(key)) incomingByKey.set(key, entity);
+  }
+  let currentByKey: Map<string, Entity> | null = null;
+
   function ensureEntity(name: string): Entity | undefined {
     const key = normName(name);
-    const existing = incoming.entities.find((entity) => normName(entity.name) === key);
+    const existing = incomingByKey.get(key);
     if (existing) return existing;
-    const fromCurrent = current.entities.find((entity) => normName(entity.name) === key);
+    if (!currentByKey) {
+      currentByKey = new Map<string, Entity>();
+      for (const entity of current.entities) {
+        const k = normName(entity.name);
+        if (!currentByKey.has(k)) currentByKey.set(k, entity);
+      }
+    }
+    const fromCurrent = currentByKey.get(key);
     if (!fromCurrent) return undefined;
     const cloned = cloneEntity(fromCurrent);
     incoming.entities.push(cloned);
+    incomingByKey.set(key, cloned);
     return cloned;
+  }
+
+  const columnByNormNameCache = new Map<Entity, Map<string, Column>>();
+  function findColumn(entity: Entity | undefined, columnName: string): Column | undefined {
+    if (!entity) return undefined;
+    let colMap = columnByNormNameCache.get(entity);
+    if (!colMap) {
+      colMap = new Map<string, Column>();
+      for (const col of entity.columns) {
+        const k = normName(col.name);
+        if (!colMap.has(k)) colMap.set(k, col);
+      }
+      columnByNormNameCache.set(entity, colMap);
+    }
+    return colMap.get(normName(columnName));
   }
 
   const seen = new Set<string>();
   for (const foreignKey of parsed.foreignKeys) {
     const sourceEntity = ensureEntity(foreignKey.sourceTable);
     const targetEntity = ensureEntity(foreignKey.targetTable);
-    const sourceColumn = sourceEntity?.columns.find(
-      (column) => normName(column.name) === normName(foreignKey.sourceColumn),
-    );
-    const targetColumn = targetEntity?.columns.find(
-      (column) => normName(column.name) === normName(foreignKey.targetColumn),
-    );
+    const sourceColumn = findColumn(sourceEntity, foreignKey.sourceColumn);
+    const targetColumn = findColumn(targetEntity, foreignKey.targetColumn);
 
     const missing: string[] = [];
     if (!sourceEntity) missing.push(`source table ${foreignKey.sourceTable}`);
@@ -145,38 +232,68 @@ export function prepareSmartMergeInput(
   };
 }
 
-function applyAlter(entity: Entity, alter: AlterDirective): void {
+function applyAlterIndexed(entity: Entity, idx: EntityColumnIndex, alter: AlterDirective): void {
   if (alter.kind === "addColumn" || alter.kind === "modifyColumn") {
-    upsertColumn(entity, alter.column);
+    upsertColumnIndexed(entity, idx, alter.column);
     return;
   }
   if (alter.kind === "dropColumn") {
-    removeColumn(entity, alter.columnName);
+    removeColumnIndexed(idx, alter.columnName);
     return;
   }
 
-  const existing = entity.columns.find((column) => normName(column.name) === normName(alter.from));
+  const fromKey = normName(alter.from);
+  const existing = idx.byNormName.get(fromKey);
   if (existing) {
-    upsertColumn(entity, { ...alter.column, id: existing.id });
-    if (normName(alter.from) !== normName(alter.column.name)) {
-      removeColumn(entity, alter.from);
+    upsertColumnIndexed(entity, idx, { ...alter.column, id: existing.id });
+    if (fromKey !== normName(alter.column.name)) {
+      removeColumnIndexed(idx, alter.from);
     }
     return;
   }
-  upsertColumn(entity, alter.column);
+  upsertColumnIndexed(entity, idx, alter.column);
 }
 
-function upsertColumn(entity: Entity, column: Column): void {
-  const existingIndex = entity.columns.findIndex((candidate) => normName(candidate.name) === normName(column.name));
-  if (existingIndex >= 0) {
-    entity.columns[existingIndex] = { ...column, id: entity.columns[existingIndex].id };
+function upsertColumnIndexed(entity: Entity, idx: EntityColumnIndex, column: Column): void {
+  const colKey = normName(column.name);
+  const existing = idx.byNormName.get(colKey);
+  if (existing) {
+    const existingIndex = idx.indexByCol.get(existing);
+    const updated = { ...column, id: existing.id };
+    if (existingIndex !== undefined) {
+      entity.columns[existingIndex] = updated;
+      idx.indexByCol.delete(existing);
+      idx.indexByCol.set(updated, existingIndex);
+    } else {
+      const pos = entity.columns.length;
+      entity.columns.push(updated);
+      idx.indexByCol.set(updated, pos);
+    }
+    idx.byNormName.set(colKey, updated);
     return;
   }
-  entity.columns.push(cloneColumn(column));
+  const cloned = cloneColumn(column);
+  const pos = entity.columns.length;
+  entity.columns.push(cloned);
+  idx.indexByCol.set(cloned, pos);
+  idx.byNormName.set(colKey, cloned);
 }
 
-function removeColumn(entity: Entity, columnName: string): void {
-  entity.columns = entity.columns.filter((column) => normName(column.name) !== normName(columnName));
+function removeColumnIndexed(idx: EntityColumnIndex, columnName: string): void {
+  const colKey = normName(columnName);
+  const existing = idx.byNormName.get(colKey);
+  if (!existing) return;
+  idx.removed.add(existing);
+  idx.indexByCol.delete(existing);
+  idx.byNormName.delete(colKey);
+  const dups = idx.duplicates.get(colKey);
+  if (dups) {
+    for (const dup of dups) {
+      idx.removed.add(dup);
+      idx.indexByCol.delete(dup);
+    }
+    idx.duplicates.delete(colKey);
+  }
 }
 
 function cloneEntity(entity: Entity): Entity {

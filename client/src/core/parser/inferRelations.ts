@@ -1,4 +1,4 @@
-import type { Entity, Relation } from "../model/types";
+import type { Column, Entity, Relation } from "../model/types";
 import { createRelation } from "../model/factory";
 
 const EXCLUDED_COLUMNS = new Set([
@@ -27,14 +27,28 @@ export function inferRelations(
   entities: Entity[],
   existingRelations: Relation[],
 ): Relation[] {
+  // Pre-index entities and columns by ID (first-wins) for O(1) lookup across existingRelations
+  const entityById = new Map<string, Entity>();
+  const columnByIdByEntity = new Map<string, Map<string, Column>>();
+  for (const entity of entities) {
+    if (!entityById.has(entity.id)) {
+      entityById.set(entity.id, entity);
+      const colMap = new Map<string, Column>();
+      for (const col of entity.columns) {
+        if (!colMap.has(col.id)) colMap.set(col.id, col);
+      }
+      columnByIdByEntity.set(entity.id, colMap);
+    }
+  }
+
   // Build set of already-covered entity pairs per column name
   const coveredPairs = new Set<string>();
   for (const rel of existingRelations) {
-    const src = entities.find((e) => e.id === rel.sourceEntityId);
-    const tgt = entities.find((e) => e.id === rel.targetEntityId);
+    const src = entityById.get(rel.sourceEntityId);
+    const tgt = entityById.get(rel.targetEntityId);
     if (!src || !tgt) continue;
-    const srcCol = src.columns.find((c) => c.id === rel.sourceColumnId);
-    const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
+    const srcCol = columnByIdByEntity.get(src.id)?.get(rel.sourceColumnId);
+    const tgtCol = columnByIdByEntity.get(tgt.id)?.get(rel.targetColumnId);
     if (!srcCol || !tgtCol) continue;
 
     // If columns have the same name, mark this entity pair as covered for that column

@@ -317,4 +317,83 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
     expect(result.schema.entities.find((entity) => entity.name === "organizations")?.id).toBe(originalOrganizations.id);
     expect(result.schema.entities.find((entity) => entity.name === "organizations")?.position).toEqual(originalPosition);
   });
+
+  it("CLI-BUG-06: materializes 2,000 queued CHANGE COLUMN alters on an existing 2,000-column table in linear time", () => {
+    const M = 2_000;
+    const baseCols = Array.from({ length: M }, (_, i) => `col_${i} INT`);
+    const current = parseDDL(`CREATE TABLE wide_canvas (${baseCols.join(", ")});`).schema;
+
+    const alterDdl = Array.from(
+      { length: M },
+      (_, i) => `ALTER TABLE wide_canvas CHANGE COLUMN col_${i} renamed_${i} BIGINT;`,
+    ).join("\n");
+    const parsed = parseDDL(alterDdl);
+    expect(parsed.alters).toHaveLength(M);
+
+    const started = performance.now();
+    const prepared = prepareSmartMergeInput(current, parsed);
+    const diff = diffSchema(current, prepared.incoming, {
+      mode: "partial",
+      touchedEntityKeys: prepared.touchedEntityKeys,
+    });
+    const result = applyDiff(current, prepared.incoming, diff);
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(prepared.warnings).toEqual([]);
+    expect(result.schema.entities).toHaveLength(1);
+    expect(result.schema.entities[0].columns).toHaveLength(M);
+    expect(result.schema.entities[0].columns[0].name).toBe("renamed_0");
+    expect(result.schema.entities[0].columns[M - 1].name).toBe(`renamed_${M - 1}`);
+  });
+
+  it("CLI-BUG-06: merges 2,000 existing tables + 3,998 added FKs via Smart Merge in linear time", () => {
+    const N = 2_000;
+    const baseStatements = Array.from(
+      { length: N },
+      (_, i) => `CREATE TABLE t_${i} (id INT PRIMARY KEY, ref_a INT, ref_b INT);`,
+    );
+    const current = parseDDL(baseStatements.join("\n")).schema;
+
+    const fkStatements: string[] = [];
+    for (let i = 1; i < N; i++) {
+      fkStatements.push(`ALTER TABLE t_${i} ADD FOREIGN KEY (ref_a) REFERENCES t_${i - 1}(id);`);
+      fkStatements.push(`ALTER TABLE t_${i} ADD FOREIGN KEY (ref_b) REFERENCES t_0(id);`);
+    }
+    const parsed = parseDDL(fkStatements.join("\n"));
+    expect(parsed.foreignKeys).toHaveLength(2 * (N - 1));
+
+    const started = performance.now();
+    const prepared = prepareSmartMergeInput(current, parsed);
+    const diff = diffSchema(current, prepared.incoming, {
+      mode: "partial",
+      touchedEntityKeys: prepared.touchedEntityKeys,
+    });
+    const result = applyDiff(current, prepared.incoming, diff);
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(prepared.warnings).toEqual([]);
+    expect(diff.stats.relationsAdded).toBe(2 * (N - 1));
+    expect(result.schema.relations.filter((r) => r.source === "ddl")).toHaveLength(2 * (N - 1));
+  });
+
+  it("CLI-BUG-06: preserves first-wins semantics on duplicate entity and column names during Smart Merge", () => {
+    const base = parseDDL([
+      "CREATE TABLE dup_tbl (a INT, a VARCHAR(10), keep_col INT);",
+      "CREATE TABLE dup_tbl (a BIGINT, extra_col INT);",
+    ].join("\n")).schema;
+
+    const alterParsed = parseDDL([
+      "ALTER TABLE dup_tbl DROP COLUMN a;",
+      "ALTER TABLE dup_tbl ADD COLUMN added_col TEXT;",
+    ].join("\n"));
+
+    const materialized = materializeAltersToIncoming(base, alterParsed.schema, alterParsed.alters);
+    expect(materialized.warnings).toEqual([]);
+    expect(materialized.incoming.entities).toHaveLength(1);
+    // Targeted the first dup_tbl (has keep_col, not extra_col), removed both duplicate 'a' columns, and added added_col
+    expect(materialized.incoming.entities[0].id).toBe(base.entities[0].id);
+    expect(materialized.incoming.entities[0].columns.map((c) => c.name)).toEqual(["keep_col", "added_col"]);
+  });
 });

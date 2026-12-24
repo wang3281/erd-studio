@@ -16,6 +16,8 @@ const DEFAULT_OPTIONS: LayoutOptions = {
   maxColumnsPerRow: 4,
 };
 
+const MAX_SCAN_ROWS = 500;
+
 export function layoutGrid(entities: Entity[], options?: Partial<LayoutOptions>): Entity[] {
   const opts = { ...DEFAULT_OPTIONS, ...options };
   const colWidths = computeColumnWidths(entities, opts.maxColumnsPerRow);
@@ -53,27 +55,56 @@ export function findEmptyPosition(entities: Entity[], candidate?: Pick<Entity, "
       ? opts.startY
       : (rowOffsets[row] ?? computeNextOffset(rowHeights, row, opts.startY, opts.gapY)),
   };
-  const width = candidate?.width ?? 220;
-  const height = candidate?.height ?? 40;
+  const width =
+    candidate?.width !== undefined && Number.isFinite(candidate.width) && candidate.width > 0
+      ? candidate.width
+      : 220;
+  const height =
+    candidate?.height !== undefined && Number.isFinite(candidate.height) && candidate.height > 0
+      ? candidate.height
+      : 40;
   const isFree = (position: { x: number; y: number }) => !entities.some((entity) =>
     entity.position.x < position.x + width && entity.position.x + entity.width > position.x &&
     entity.position.y < position.y + height && entity.position.y + entity.height > position.y
   );
-  if (isFree(preferred)) return preferred;
+  if (Number.isFinite(preferred.x) && Number.isFinite(preferred.y) && isFree(preferred)) {
+    return preferred;
+  }
 
-  const maxBottom = Math.max(...entities.map((entity) => entity.position.y + entity.height));
+  let maxBottom = -Infinity;
+  for (const entity of entities) {
+    const bottom = entity.position.y + entity.height;
+    if (Number.isFinite(bottom) && bottom > maxBottom) {
+      maxBottom = bottom;
+    }
+  }
+  if (!Number.isFinite(maxBottom)) {
+    return { x: opts.startX, y: opts.startY };
+  }
+
+  const colStep = width + opts.gapX;
   const rowStep = height + opts.gapY;
-  const rowLimit = Math.ceil((maxBottom - opts.startY) / rowStep) + 2;
+  const rawRowLimit =
+    Number.isFinite(rowStep) && rowStep > 0
+      ? Math.ceil((maxBottom - opts.startY) / rowStep) + 2
+      : 0;
+  const rowLimit = Number.isFinite(rawRowLimit)
+    ? Math.max(0, Math.min(MAX_SCAN_ROWS, rawRowLimit))
+    : rawRowLimit > 0
+      ? MAX_SCAN_ROWS
+      : 0;
   for (let scanRow = 0; scanRow <= rowLimit; scanRow++) {
+    const y = scanRow === 0 ? opts.startY : opts.startY + scanRow * rowStep;
+    if (!Number.isFinite(y)) break;
     for (let scanCol = 0; scanCol < opts.maxColumnsPerRow; scanCol++) {
-      const position = {
-        x: opts.startX + scanCol * (width + opts.gapX),
-        y: opts.startY + scanRow * rowStep,
-      };
+      const x = scanCol === 0 ? opts.startX : opts.startX + scanCol * colStep;
+      if (!Number.isFinite(x)) break;
+      const position = { x, y };
       if (isFree(position)) return position;
     }
   }
-  return { x: opts.startX, y: maxBottom + opts.gapY };
+  const fallbackY = maxBottom + opts.gapY;
+  return { x: opts.startX, y: Number.isFinite(fallbackY) ? fallbackY : opts.startY };
 }
 
 function computeColumnWidths(entities: Entity[], maxColumnsPerRow: number): number[] {
@@ -150,11 +181,11 @@ export function autoLayout(
   options?: Partial<AutoLayoutOptions>,
 ): Entity[] {
   if (entities.length === 0) return entities;
+  const opts = { ...AUTO_LAYOUT_DEFAULTS, ...options };
   if (entities.length === 1) {
-    return [{ ...entities[0], position: { x: AUTO_LAYOUT_DEFAULTS.padding, y: AUTO_LAYOUT_DEFAULTS.padding } }];
+    return [{ ...entities[0], position: { x: opts.padding, y: opts.padding } }];
   }
 
-  const opts = { ...AUTO_LAYOUT_DEFAULTS, ...options };
   const entityMap = new Map(entities.map((e) => [e.id, e]));
 
   // 1) Build directed graph: target (master/PK) → source (child/FK)
@@ -173,61 +204,77 @@ export function autoLayout(
     parents.get(rel.sourceEntityId)!.add(rel.targetEntityId);
   }
 
-  // 2) Break cycles using DFS (remove back-edges)
+  // 2) Break cycles using iterative DFS (remove back-edges stored as tuples so
+  //    entity IDs containing "->" or arbitrary delimiters cannot corrupt edges)
   const visited = new Set<string>();
   const inStack = new Set<string>();
-  const backEdges = new Set<string>(); // "src->tgt"
-  function dfs(nodeId: string) {
-    visited.add(nodeId);
-    inStack.add(nodeId);
-    for (const child of children.get(nodeId)!) {
+  const backEdges: Array<[string, string]> = [];
+
+  for (const id of children.keys()) {
+    if (visited.has(id)) continue;
+    visited.add(id);
+    inStack.add(id);
+    const stack: Array<{ nodeId: string; iter: Iterator<string> }> = [
+      { nodeId: id, iter: children.get(id)!.values() },
+    ];
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      const next = frame.iter.next();
+      if (next.done) {
+        inStack.delete(frame.nodeId);
+        stack.pop();
+        continue;
+      }
+      const child = next.value;
       if (inStack.has(child)) {
-        backEdges.add(`${nodeId}->${child}`);
+        backEdges.push([frame.nodeId, child]);
       } else if (!visited.has(child)) {
-        dfs(child);
+        visited.add(child);
+        inStack.add(child);
+        stack.push({ nodeId: child, iter: children.get(child)!.values() });
       }
     }
-    inStack.delete(nodeId);
   }
-  for (const e of entities) {
-    if (!visited.has(e.id)) dfs(e.id);
-  }
+
   // Remove back-edges from the graph
-  for (const edge of backEdges) {
-    const [src, tgt] = edge.split("->");
+  for (const [src, tgt] of backEdges) {
     children.get(src)?.delete(tgt);
     parents.get(tgt)?.delete(src);
   }
 
-  // 3) Assign layers via BFS from roots (nodes with no parents)
+  // 3) Assign layers via O(V + E) Kahn topological sort (longest path from roots)
   const layers = new Map<string, number>();
-  const roots = entities.filter((e) => parents.get(e.id)!.size === 0);
-
-  // If no roots (all in cycles after removal), pick by least in-degree
-  if (roots.length === 0) {
-    const minDegree = Math.min(...entities.map((e) => parents.get(e.id)!.size));
-    roots.push(...entities.filter((e) => parents.get(e.id)!.size === minDegree));
-  }
-
+  const inDegree = new Map<string, number>();
   const queue: string[] = [];
-  for (const r of roots) {
-    layers.set(r.id, 0);
-    queue.push(r.id);
+
+  for (const id of children.keys()) {
+    const deg = parents.get(id)!.size;
+    inDegree.set(id, deg);
+    if (deg === 0) {
+      layers.set(id, 0);
+      queue.push(id);
+    }
   }
 
-  while (queue.length > 0) {
-    const nodeId = queue.shift()!;
-    const layer = layers.get(nodeId)!;
+  let head = 0;
+  while (head < queue.length) {
+    const nodeId = queue[head++];
+    const layer = layers.get(nodeId) ?? 0;
     for (const childId of children.get(nodeId)!) {
+      const nextLayer = layer + 1;
       const existing = layers.get(childId);
-      if (existing === undefined || existing < layer + 1) {
-        layers.set(childId, layer + 1);
+      if (existing === undefined || existing < nextLayer) {
+        layers.set(childId, nextLayer);
+      }
+      const remaining = (inDegree.get(childId) ?? 0) - 1;
+      inDegree.set(childId, remaining);
+      if (remaining === 0) {
         queue.push(childId);
       }
     }
   }
 
-  // Handle disconnected nodes (no relations at all)
+  // Handle disconnected or defensive fallback nodes
   for (const e of entities) {
     if (!layers.has(e.id)) {
       layers.set(e.id, 0);
@@ -235,7 +282,10 @@ export function autoLayout(
   }
 
   // 4) Group entities by layer
-  const maxLayer = Math.max(...layers.values());
+  let maxLayer = 0;
+  for (const layer of layers.values()) {
+    if (layer > maxLayer) maxLayer = layer;
+  }
   const layerGroups: string[][] = Array.from({ length: maxLayer + 1 }, () => []);
   for (const e of entities) {
     layerGroups[layers.get(e.id)!].push(e.id);
@@ -293,26 +343,36 @@ export function autoLayout(
 
   // 7) Center layers vertically (LR) or horizontally (TB) for balanced look
   if (opts.direction === "LR") {
-    const maxGroupHeight = Math.max(...layerGroups.map((group) => {
-      return group.reduce((sum, id) => sum + entityMap.get(id)!.height + opts.nodeGap, 0) - opts.nodeGap;
-    }));
+    const groupHeights = layerGroups.map((group) =>
+      group.length === 0
+        ? 0
+        : group.reduce((sum, id) => sum + entityMap.get(id)!.height + opts.nodeGap, 0) - opts.nodeGap,
+    );
+    let maxGroupHeight = 0;
+    for (const height of groupHeights) {
+      if (height > maxGroupHeight) maxGroupHeight = height;
+    }
     for (let l = 0; l <= maxLayer; l++) {
       const group = layerGroups[l];
-      const groupHeight = group.reduce((sum, id) => sum + entityMap.get(id)!.height + opts.nodeGap, 0) - opts.nodeGap;
-      const offset = (maxGroupHeight - groupHeight) / 2;
+      const offset = (maxGroupHeight - groupHeights[l]) / 2;
       for (const id of group) {
         const pos = positions.get(id)!;
         positions.set(id, { x: pos.x, y: pos.y + offset });
       }
     }
   } else {
-    const maxGroupWidth = Math.max(...layerGroups.map((group) => {
-      return group.reduce((sum, id) => sum + entityMap.get(id)!.width + opts.nodeGap, 0) - opts.nodeGap;
-    }));
+    const groupWidths = layerGroups.map((group) =>
+      group.length === 0
+        ? 0
+        : group.reduce((sum, id) => sum + entityMap.get(id)!.width + opts.nodeGap, 0) - opts.nodeGap,
+    );
+    let maxGroupWidth = 0;
+    for (const width of groupWidths) {
+      if (width > maxGroupWidth) maxGroupWidth = width;
+    }
     for (let l = 0; l <= maxLayer; l++) {
       const group = layerGroups[l];
-      const groupWidth = group.reduce((sum, id) => sum + entityMap.get(id)!.width + opts.nodeGap, 0) - opts.nodeGap;
-      const offset = (maxGroupWidth - groupWidth) / 2;
+      const offset = (maxGroupWidth - groupWidths[l]) / 2;
       for (const id of group) {
         const pos = positions.get(id)!;
         positions.set(id, { x: pos.x + offset, y: pos.y });

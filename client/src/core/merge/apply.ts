@@ -31,11 +31,19 @@ export function applyDiff(
   const removedEntityIds: string[] = [];
   const removedRelationIds: string[] = [];
 
-  // Quick lookups.
-  const incomingByKey = new Map<string, Entity>();
-  for (const e of incoming.entities) incomingByKey.set(normName(e.name), e);
+  // Quick lookups (first-wins consistent with diff.ts).
   const currentByKey = new Map<string, Entity>();
-  for (const e of current.entities) currentByKey.set(normName(e.name), e);
+  const currentById = new Map<string, Entity>();
+  for (const e of current.entities) {
+    const k = normName(e.name);
+    if (!currentByKey.has(k)) currentByKey.set(k, e);
+    if (!currentById.has(e.id)) currentById.set(e.id, e);
+  }
+  const incomingById = new Map<string, Entity>();
+  for (const e of incoming.entities) {
+    if (!incomingById.has(e.id)) incomingById.set(e.id, e);
+  }
+  const removeEntityIdSet = new Set(opts.removeEntityIds ?? []);
 
   // Resulting entities, in stable order: keep current order first, then append
   // newly added entities (in the order they appear in incoming).
@@ -72,7 +80,7 @@ export function applyDiff(
     switch (d.kind) {
       case "removed": {
         const cur = d.currentEntity;
-        const explicitlyDelete = (opts.removeEntityIds ?? []).includes(cur.id);
+        const explicitlyDelete = removeEntityIdSet.has(cur.id);
         if (!explicitlyDelete && opts.markRemovedAsDeprecated) {
           merged.push({ ...cur, status: "deprecated" });
         } else {
@@ -118,13 +126,41 @@ export function applyDiff(
   // ---- Relations ----
   // 1) Carry through every non-ddl relation from current, dropping any whose endpoint entity/column no longer exists.
   // 2) For ddl relations, follow the diff: keep unchanged (preserve id), drop removed, add new (rebind ids by name).
-  const mergedEntityById = new Map(merged.map((e) => [e.id, e]));
-  const mergedEntityByKey = new Map(merged.map((e) => [normName(e.name), e]));
+  const mergedEntityById = new Map<string, Entity>();
+  const mergedEntityByKey = new Map<string, Entity>();
+  for (const e of merged) {
+    if (!mergedEntityById.has(e.id)) mergedEntityById.set(e.id, e);
+    const k = normName(e.name);
+    if (!mergedEntityByKey.has(k)) mergedEntityByKey.set(k, e);
+  }
 
+  const columnByIdCache = new Map<Entity, Map<string, Column>>();
+  function findColumnById(entity: Entity, columnId: string): Column | undefined {
+    let byId = columnByIdCache.get(entity);
+    if (!byId) {
+      byId = new Map<string, Column>();
+      for (const col of entity.columns) {
+        if (!byId.has(col.id)) byId.set(col.id, col);
+      }
+      columnByIdCache.set(entity, byId);
+    }
+    return byId.get(columnId);
+  }
+
+  const mergedColumnByNormName = new Map<Entity, Map<string, Column>>();
   function findColumnByName(entityKey: string, columnKey: string): { entityId: string; columnId: string } | null {
     const e = mergedEntityByKey.get(entityKey);
     if (!e) return null;
-    const c = e.columns.find((col) => normName(col.name) === columnKey);
+    let byName = mergedColumnByNormName.get(e);
+    if (!byName) {
+      byName = new Map<string, Column>();
+      for (const col of e.columns) {
+        const k = normName(col.name);
+        if (!byName.has(k)) byName.set(k, col);
+      }
+      mergedColumnByNormName.set(e, byName);
+    }
+    const c = byName.get(columnKey);
     if (!c) return null;
     return { entityId: e.id, columnId: c.id };
   }
@@ -132,7 +168,7 @@ export function applyDiff(
   function endpointStillValid(entityId: string, columnId: string): boolean {
     const e = mergedEntityById.get(entityId);
     if (!e) return false;
-    return e.columns.some((c) => c.id === columnId);
+    return findColumnById(e, columnId) !== undefined;
   }
 
   const mergedRelations: Relation[] = [];
@@ -153,14 +189,14 @@ export function applyDiff(
     if (rd.kind === "unchanged" && rd.currentRelation) {
       // Re-validate endpoint after potential column name/casing changes.
       const r = rd.currentRelation;
-      const cur = current.entities.find((e) => e.id === r.sourceEntityId);
-      const tgt = current.entities.find((e) => e.id === r.targetEntityId);
+      const cur = currentById.get(r.sourceEntityId);
+      const tgt = currentById.get(r.targetEntityId);
       if (!cur || !tgt) {
         removedRelationIds.push(r.id);
         continue;
       }
-      const sCol = cur.columns.find((c) => c.id === r.sourceColumnId);
-      const tCol = tgt.columns.find((c) => c.id === r.targetColumnId);
+      const sCol = findColumnById(cur, r.sourceColumnId);
+      const tCol = findColumnById(tgt, r.targetColumnId);
       if (!sCol || !tCol) {
         removedRelationIds.push(r.id);
         continue;
@@ -190,14 +226,14 @@ export function applyDiff(
     if (rd.kind === "added" && rd.incomingRelation) {
       const r = rd.incomingRelation;
       // Resolve incoming endpoint names against merged schema by name.
-      const srcEntity = incoming.entities.find((e) => e.id === r.sourceEntityId);
-      const tgtEntity = incoming.entities.find((e) => e.id === r.targetEntityId);
+      const srcEntity = incomingById.get(r.sourceEntityId);
+      const tgtEntity = incomingById.get(r.targetEntityId);
       if (!srcEntity || !tgtEntity) {
         warnings.push(`DDL relation dropped: endpoint entity not found in incoming schema.`);
         continue;
       }
-      const srcCol = srcEntity.columns.find((c) => c.id === r.sourceColumnId);
-      const tgtCol = tgtEntity.columns.find((c) => c.id === r.targetColumnId);
+      const srcCol = findColumnById(srcEntity, r.sourceColumnId);
+      const tgtCol = findColumnById(tgtEntity, r.targetColumnId);
       if (!srcCol || !tgtCol) {
         warnings.push(`DDL relation dropped: endpoint column not found in incoming schema.`);
         continue;

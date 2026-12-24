@@ -112,4 +112,42 @@ describe("inferRelations", () => {
     const result = inferRelations([], []);
     expect(result).toHaveLength(0);
   });
+
+  it("CLI-BUG-04: handles 2,000 entities + 1,999 existing FK relations in < 250ms while suppressing covered pairs", () => {
+    const N = 2_000;
+    const master = makeEntity("master_org", [{ name: "org_code", isPrimaryKey: true }]);
+    const entities = [master];
+    const existingRelations = [];
+
+    for (let i = 1; i < N; i++) {
+      const child = makeEntity(`child_${i}`, [
+        { name: "id", isPrimaryKey: true },
+        { name: "org_code" },
+      ]);
+      entities.push(child);
+      // Cover all children except the last one with an explicit FK relation
+      if (i < N - 1) {
+        existingRelations.push(
+          createRelation({
+            sourceEntityId: child.id,
+            sourceColumnId: child.columns[1].id,
+            targetEntityId: master.id,
+            targetColumnId: master.columns[0].id,
+            cardinality: "N:1",
+            source: "ddl",
+          }),
+        );
+      }
+    }
+
+    const started = performance.now();
+    const inferred = inferRelations(entities, existingRelations);
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(250);
+    // Only the single uncovered child_(N-1) should be inferred
+    expect(inferred).toHaveLength(1);
+    expect(inferred[0].sourceEntityId).toBe(entities[N - 1].id);
+    expect(inferred[0].targetEntityId).toBe(master.id);
+  });
 });

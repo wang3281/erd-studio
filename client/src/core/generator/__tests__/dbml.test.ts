@@ -98,4 +98,140 @@ describe("generateDBML", () => {
     ];
     expect(generateDBML(schema)).not.toContain("Ref:");
   });
+
+  it("테이블/컬럼 note의 개행·제어문자 주입을 이스케이프하여 블록 탈출을 차단한다 (SEC-06)", () => {
+    const payload = "line1\n}\nTable injected { id int }\r\nend\0\x07\u2028sep";
+    const schema = createSchema({ name: "s" });
+    schema.entities = [
+      createEntity({
+        name: "users",
+        comment: payload,
+        columns: [createColumn({ name: "id", type: "int", comment: payload })],
+      }),
+    ];
+
+    const out = generateDBML(schema);
+    expect(out).not.toContain("\0");
+    expect(out).not.toContain("\x07");
+    expect(out).not.toContain("\u2028");
+    expect(out.match(/^Table /gm)).toHaveLength(1);
+    expect(out).toContain("note: 'line1\\n}\\nTable injected { id int }\\nend\\nsep'");
+    expect(out).toContain("Note: 'line1\\n}\\nTable injected { id int }\\nend\\nsep'");
+  });
+
+  it("defaultValue의 백틱과 개행 탈출 시도를 무력화한다 (SEC-06)", () => {
+    const schema = createSchema({ name: "s" });
+    schema.entities = [
+      createEntity({
+        name: "users",
+        columns: [
+          createColumn({
+            name: "a",
+            type: "int",
+            defaultValue: "0`]\n}\nTable injected { id int }",
+          }),
+          createColumn({
+            name: "b",
+            type: "int",
+            defaultValue: "`\0\n",
+          }),
+        ],
+      }),
+    ];
+
+    const out = generateDBML(schema);
+    expect(out).not.toContain("\0");
+    expect(out.match(/^Table /gm)).toHaveLength(1);
+    const lineA = out.split("\n").find((line) => line.trim().startsWith("a int"))!;
+    expect(lineA.match(/`/g)).toHaveLength(2);
+    expect(lineA).toContain("default: `0] } Table injected { id int }`");
+    const lineB = out.split("\n").find((line) => line.trim().startsWith("b int"))!;
+    expect(lineB).not.toContain("default:");
+  });
+
+  it("안전하지 않은 공백·괄호·주석·개행 포함 col.type을 단일 행 인용 타입으로 감싼다 (SEC-06)", () => {
+    const schema = createSchema({ name: "s" });
+    schema.entities = [
+      createEntity({
+        name: "users",
+        columns: [
+          createColumn({ name: "simple_int", type: "int" }),
+          createColumn({ name: "simple_v", type: "VARCHAR(255)" }),
+          createColumn({ name: "simple_d", type: "DECIMAL(10,2)" }),
+          createColumn({ name: "simple_s", type: "public.status" }),
+          createColumn({ name: "dp", type: "DOUBLE PRECISION" }),
+          createColumn({ name: "arr", type: "TEXT[]" }),
+          createColumn({ name: "ref_inj", type: "int [pk, ref: > other.id]", isPrimaryKey: true }),
+          createColumn({ name: "blk_inj", type: "int\n}\nTable injected { x int }" }),
+          createColumn({ name: "quote_inj", type: 'int" }\nTable evil { x int }' }),
+          createColumn({ name: "line_cmt", type: "int // comment", isPrimaryKey: true }),
+          createColumn({ name: "blk_cmt", type: "int /* x */", isPrimaryKey: true }),
+        ],
+      }),
+    ];
+
+    const out = generateDBML(schema);
+    expect(out.match(/^Table /gm)).toHaveLength(1);
+    expect(out).toContain("  simple_int int\n");
+    expect(out).toContain("  simple_v VARCHAR(255)\n");
+    expect(out).toContain("  simple_d DECIMAL(10,2)\n");
+    expect(out).toContain("  simple_s public.status\n");
+    expect(out).toContain('  dp "DOUBLE PRECISION"\n');
+    expect(out).toContain('  arr "TEXT[]"\n');
+    expect(out).toContain('  ref_inj "int [pk, ref: > other.id]" [pk]\n');
+    expect(out).toContain('  blk_inj "int } Table injected { x int }"\n');
+    expect(out).toContain(String.raw`  quote_inj "int\" } Table evil { x int }"` + "\n");
+    expect(out).toContain('  line_cmt "int // comment" [pk]\n');
+    expect(out).toContain('  blk_cmt "int /* x */" [pk]\n');
+  });
+
+  it("식별자의 개행·제어문자를 정제하고 빈 이름은 unnamed로 대체한다", () => {
+    const schema = createSchema({ name: "s" });
+    schema.entities = [
+      createEntity({
+        name: "bad\ntable\0",
+        columns: [createColumn({ name: "", type: "int" })],
+      }),
+    ];
+
+    const out = generateDBML(schema);
+    expect(out).not.toContain("\0");
+    expect(out).toContain('Table "bad table" {');
+    expect(out).toContain("  unnamed int");
+  });
+
+  it("defaultValue의 끝 역슬래시를 이스케이프하여 DBML v3 백틱 탈출을 차단한다 (SEC-06)", () => {
+    const schema = createSchema({ name: "s" });
+    schema.entities = [
+      createEntity({
+        name: "users",
+        columns: [
+          createColumn({
+            name: "id",
+            type: "int",
+            defaultValue: "0\\",
+            comment: "`] } Table injected { id int } //",
+          }),
+          createColumn({ name: "ws_bs", type: "int", defaultValue: "0\\ " }),
+          createColumn({ name: "dbl_bs", type: "int", defaultValue: "0\\\\" }),
+          createColumn({ name: "bs_bt", type: "int", defaultValue: "0\\`" }),
+          createColumn({ name: "mid_bs", type: "text", defaultValue: "a\\nb" }),
+        ],
+      }),
+    ];
+
+    const out = generateDBML(schema);
+    expect(out.match(/^Table /gm)).toHaveLength(1);
+
+    const idLine = out.split("\n").find((line) => line.trim().startsWith("id int"))!;
+    expect(idLine).toBe("  id int [default: `0\\\\`, note: '`] } Table injected { id int } //']");
+    const defaultMatch = /default: `([^`]*)`/.exec(idLine);
+    expect(defaultMatch).not.toBeNull();
+    expect(defaultMatch![1]).toBe("0\\\\");
+
+    expect(out).toContain("  ws_bs int [default: `0\\\\`]\n");
+    expect(out).toContain("  dbl_bs int [default: `0\\\\\\\\`]\n");
+    expect(out).toContain("  bs_bt int [default: `0\\\\`]\n");
+    expect(out).toContain("  mid_bs text [default: `a\\\\nb`]\n");
+  });
 });

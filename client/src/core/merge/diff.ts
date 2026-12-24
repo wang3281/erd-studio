@@ -145,6 +145,7 @@ interface RelationLookup {
 function makeLookup(schema: ERDSchema): RelationLookup {
   const eMap = new Map<string, Entity>();
   for (const e of schema.entities) eMap.set(e.id, e);
+  const colMapByEntityId = new Map<string, Map<string, Column>>();
   return {
     resolveEntityKey: (id) => {
       const e = eMap.get(id);
@@ -153,7 +154,15 @@ function makeLookup(schema: ERDSchema): RelationLookup {
     resolveColumnKey: (entityId, columnId) => {
       const e = eMap.get(entityId);
       if (!e) return undefined;
-      const c = e.columns.find((x) => x.id === columnId);
+      let colMap = colMapByEntityId.get(entityId);
+      if (!colMap) {
+        colMap = new Map<string, Column>();
+        for (const x of e.columns) {
+          if (!colMap.has(x.id)) colMap.set(x.id, x);
+        }
+        colMapByEntityId.set(entityId, colMap);
+      }
+      const c = colMap.get(columnId);
       return c ? normName(c.name) : undefined;
     },
   };
@@ -244,7 +253,7 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     if (!currentByKey.has(k)) currentByKey.set(k, e);
   }
 
-  const entityDiffs: EntityDiff[] = [];
+  let entityDiffs: EntityDiff[] = [];
   // Iterate incoming first for stable ordering.
   for (const [k, inc] of incomingByKey) {
     const cur = currentByKey.get(k);
@@ -259,11 +268,8 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       }
     }
   } else if (options.touchedEntityKeys) {
-    for (let index = entityDiffs.length - 1; index >= 0; index--) {
-      if (!options.touchedEntityKeys.has(entityDiffs[index].key)) {
-        entityDiffs.splice(index, 1);
-      }
-    }
+    const touched = options.touchedEntityKeys;
+    entityDiffs = entityDiffs.filter((d) => touched.has(d.key));
   }
 
   // Relations: only ddl-source ones participate in diff. non-ddl are carried through at apply.
@@ -316,9 +322,13 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       });
     }
   }
+  const incomingColKeysByEntity = new Map<Entity, Set<string>>();
   for (const [k, rel] of currentByRelKey) {
     if (!incomingByRelKey.has(k)) {
-      if (mode === "partial" && currentRelationStillValidForPartial(rel, currentLookup, incomingByKey, incoming)) {
+      if (
+        mode === "partial" &&
+        currentRelationStillValidForPartial(rel, currentLookup, incomingByKey, incomingColKeysByEntity)
+      ) {
         relationDiffs.push({ kind: "unchanged", key: k, currentRelation: rel });
       } else {
         relationDiffs.push({ kind: "removed", key: k, currentRelation: rel });
@@ -344,7 +354,7 @@ function currentRelationStillValidForPartial(
   rel: Relation,
   currentLookup: RelationLookup,
   incomingByKey: Map<string, Entity>,
-  incoming: ERDSchema,
+  incomingColKeysByEntity: Map<Entity, Set<string>>,
 ): boolean {
   const sourceEntityKey = currentLookup.resolveEntityKey(rel.sourceEntityId);
   const sourceColumnKey = currentLookup.resolveColumnKey(rel.sourceEntityId, rel.sourceColumnId);
@@ -352,8 +362,8 @@ function currentRelationStillValidForPartial(
   const targetColumnKey = currentLookup.resolveColumnKey(rel.targetEntityId, rel.targetColumnId);
   if (!sourceEntityKey || !sourceColumnKey || !targetEntityKey || !targetColumnKey) return false;
   return (
-    partialEndpointStillValid(sourceEntityKey, sourceColumnKey, incomingByKey, incoming) &&
-    partialEndpointStillValid(targetEntityKey, targetColumnKey, incomingByKey, incoming)
+    partialEndpointStillValid(sourceEntityKey, sourceColumnKey, incomingByKey, incomingColKeysByEntity) &&
+    partialEndpointStillValid(targetEntityKey, targetColumnKey, incomingByKey, incomingColKeysByEntity)
   );
 }
 
@@ -361,12 +371,16 @@ function partialEndpointStillValid(
   entityKey: string,
   columnKey: string,
   incomingByKey: Map<string, Entity>,
-  incoming: ERDSchema,
+  incomingColKeysByEntity: Map<Entity, Set<string>>,
 ): boolean {
   const incomingEntity = incomingByKey.get(entityKey);
   if (!incomingEntity) return true;
-  const incomingSchemaEntity = incoming.entities.find((entity) => normName(entity.name) === entityKey);
-  return Boolean(incomingSchemaEntity?.columns.some((column) => normName(column.name) === columnKey));
+  let colKeys = incomingColKeysByEntity.get(incomingEntity);
+  if (!colKeys) {
+    colKeys = new Set(incomingEntity.columns.map((column) => normName(column.name)));
+    incomingColKeysByEntity.set(incomingEntity, colKeys);
+  }
+  return colKeys.has(columnKey);
 }
 
 function mergedNameSets(current: ERDSchema, incoming: ERDSchema): {

@@ -1,14 +1,48 @@
 import type { Cardinality, Column, Entity, ERDSchema } from "../model/types";
 
+function normalizeDbmlSingleLine(text: string): string {
+  return text
+    .replace(/[\r\n\t\u2028\u2029]+/g, " ")
+    .replace(/\p{Cc}/gu, "");
+}
+
 // DBML (dbdiagram.io) identifiers may be quoted when they contain characters
 // outside the bare-identifier grammar.
 function dbmlIdentifier(name: string): string {
-  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return name;
-  return `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const cleaned = normalizeDbmlSingleLine(name);
+  const safeName = cleaned.trim().length > 0 ? cleaned : "unnamed";
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(safeName)) return safeName;
+  return `"${safeName.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function escapeNote(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\r\n|\r|\n|\u2028|\u2029/g, "\\n")
+    .replace(/\t/g, " ")
+    .replace(/\p{Cc}/gu, "");
+}
+
+function sanitizeDbmlDefault(rawDefault: string): string | null {
+  // Strip backticks (for raw-backtick parsers such as @dbml/parse) and escape
+  // backslashes (for parsers that interpret \\ and \` inside backtick expressions)
+  // after collapsing newlines and stripping control characters.
+  const cleaned = normalizeDbmlSingleLine(rawDefault)
+    .replace(/`/g, "")
+    .trim()
+    .replace(/\\/g, "\\\\");
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+const SAFE_UNQUOTED_DBML_TYPE_RE =
+  /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?(?:\([A-Za-z0-9_]+(?:,[A-Za-z0-9_]+)*\))?$/;
+
+function dbmlType(rawType: string): string {
+  const cleaned = normalizeDbmlSingleLine(rawType).trim();
+  if (cleaned.length === 0) return "unknown";
+  if (SAFE_UNQUOTED_DBML_TYPE_RE.test(cleaned)) return cleaned;
+  return `"${cleaned.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function columnLine(col: Column): string {
@@ -18,11 +52,13 @@ function columnLine(col: Column): string {
   if (!col.nullable && !col.isPrimaryKey) settings.push("not null");
   if (col.isUnique && !col.isPrimaryKey) settings.push("unique");
   if (col.defaultValue !== undefined && col.defaultValue !== "") {
-    settings.push(`default: \`${col.defaultValue}\``);
+    const safeDefault = sanitizeDbmlDefault(col.defaultValue);
+    if (safeDefault !== null) {
+      settings.push(`default: \`${safeDefault}\``);
+    }
   }
   if (col.comment) settings.push(`note: '${escapeNote(col.comment)}'`);
-  const type = col.type.trim().length > 0 ? col.type.trim() : "unknown";
-  const base = `  ${dbmlIdentifier(col.name)} ${type}`;
+  const base = `  ${dbmlIdentifier(col.name)} ${dbmlType(col.type)}`;
   return settings.length > 0 ? `${base} [${settings.join(", ")}]` : base;
 }
 
