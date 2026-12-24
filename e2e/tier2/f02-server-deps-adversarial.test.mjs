@@ -91,11 +91,11 @@ test("T2-F02-04: server lockfile cryptographic integrity and HTTPS registry hygi
   assert.deepEqual(badEntries, [], "Lockfile integrity/resolved violations in server/package-lock.json");
 });
 
-test("T2-F02-05: Node 20 engine and deferred semver-major compatibility guard", () => {
+test("T2-F02-05: Node 22+ engine and deferred semver-major compatibility guard", () => {
   const pkg = readJson(pkgPath);
   const lock = readJson(lockPath);
 
-  assert.equal(pkg.engines?.node, ">=20", "server/package.json must preserve engines.node >=20");
+  assert.equal(pkg.engines?.node, ">=22", "server/package.json must require engines.node >=22");
   assert.ok(parseSemver(getTopLevelVersion(lock, "better-sqlite3")).major < 13, "better-sqlite3 must stay < 13");
   assert.ok(parseSemver(getTopLevelVersion(lock, "dotenv")).major < 18, "dotenv must stay < 18");
   assert.equal(parseSemver(getTopLevelVersion(lock, "fastify")).major, 5, "fastify must stay 5.x");
