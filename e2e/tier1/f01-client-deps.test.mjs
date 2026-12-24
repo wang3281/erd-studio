@@ -24,13 +24,13 @@ test("T1-F01-01: stale minimatch override removed from client/package.json", () 
   );
 });
 
-test("T1-F01-02: client lockfile resolves patched vite (7.x >= 7.3.8)", () => {
+test("T1-F01-02: client lockfile resolves patched vite (8.x >= 8.4.6)", () => {
   const lock = readJson(lockPath);
   const version = getTopLevelVersion(lock, "vite");
   assert.ok(version, "node_modules/vite must exist in client/package-lock.json");
   const parsed = parseSemver(version);
-  assert.equal(parsed.major, 7, `Expected vite major 7, got ${version}`);
-  assert.ok(gte(version, "7.3.8"), `Expected vite >= 7.3.8 (GHSA-p4f5-76q4-ffq7), got ${version}`);
+  assert.ok(parsed.major >= 8, `Expected vite major >= 8, got ${version}`);
+  assert.ok(gte(version, "8.4.6"), `Expected vite >= 8.4.6, got ${version}`);
 });
 
 test("T1-F01-03: client lockfile resolves patched cross-spawn and minimatch", () => {
@@ -61,18 +61,21 @@ test("T1-F01-04: client lockfile resolves patched semver across all 6.x and 7.x 
   }
 });
 
-test("T1-F01-05: client devDependencies updated on non-breaking Node 20-safe floors", () => {
+test("T1-F01-05: client devDependencies updated on Node 22+ floors", () => {
   const pkg = readJson(pkgPath);
   const lock = readJson(lockPath);
   const floors = [
-    ["vite", "7.3.8"],
+    ["vite", "8.4.6"],
+    ["vitest", "5.1.2"],
+    ["globals", "17.15.1"],
+    ["typescript", "6.0.3"],
     ["eslint", "10.17.0"],
     ["typescript-eslint", "8.77.0"],
     ["@playwright/test", "1.66.1"],
     ["@axe-core/playwright", "4.14.1"],
     ["@types/node", "24.19.5"],
     ["@types/react", "19.3.4"],
-    ["@vitejs/plugin-react", "5.2.0"],
+    ["@vitejs/plugin-react", "6.4.0"],
     ["eslint-plugin-react-refresh", "0.5.8"],
     ["fake-indexeddb", "6.2.9"],
   ];
