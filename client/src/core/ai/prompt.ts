@@ -92,13 +92,30 @@ export function serializeSchemaForPrompt(
   }
 
   if (relations.length > 0) {
+    const entityById = new Map<string, Entity>();
+    for (const entity of entities) {
+      if (!entityById.has(entity.id)) entityById.set(entity.id, entity);
+    }
+    const columnByIdByEntity = new Map<Entity, Map<string, Entity["columns"][number]>>();
+    const getColumnById = (entity: Entity, columnId: string) => {
+      let colMap = columnByIdByEntity.get(entity);
+      if (!colMap) {
+        colMap = new Map();
+        for (const col of entity.columns) {
+          if (!colMap.has(col.id)) colMap.set(col.id, col);
+        }
+        columnByIdByEntity.set(entity, colMap);
+      }
+      return colMap.get(columnId);
+    };
+
     const relationLines: string[] = [];
     for (const rel of relations) {
-      const src = entities.find((e) => e.id === rel.sourceEntityId);
-      const tgt = entities.find((e) => e.id === rel.targetEntityId);
+      const src = entityById.get(rel.sourceEntityId);
+      const tgt = entityById.get(rel.targetEntityId);
       if (!src || !tgt) continue;
-      const srcCol = src.columns.find((c) => c.id === rel.sourceColumnId);
-      const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
+      const srcCol = getColumnById(src, rel.sourceColumnId);
+      const tgtCol = getColumnById(tgt, rel.targetColumnId);
       if (!srcCol || !tgtCol) continue;
       relationLines.push(
         neutralizeSchemaTags(

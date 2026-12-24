@@ -245,4 +245,35 @@ describe("browser draft storage", () => {
     expect(await loadBrowserDraft()).toBeNull();
     expect(await clearBrowserDraft()).toBe(false);
   });
+
+  it("resets cached DB connection and re-opens cleanly after unexpected db.onclose", async () => {
+    let openCalls = 0;
+    let capturedDb: IDBDatabase | null = null;
+    const realFactory = new IDBFactory();
+
+    setDraftStorageFactory({
+      open: (name, version) => {
+        openCalls += 1;
+        const req = realFactory.open(name, version);
+        const callIndex = openCalls;
+        req.addEventListener("success", () => {
+          if (callIndex === 1) {
+            capturedDb = req.result;
+          }
+        });
+        return req;
+      },
+    });
+
+    expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(true);
+    expect(openCalls).toBe(1);
+    expect(capturedDb).not.toBeNull();
+
+    // Simulate browser closing IndexedDB unexpectedly (e.g. site-data eviction)
+    capturedDb!.onclose?.(new Event("close"));
+
+    expect(await saveBrowserDraft({ ...sampleSchema(), name: "after-onclose" }, { fromServerProject: false })).toBe(true);
+    expect(openCalls).toBe(2);
+    expect((await loadBrowserDraft())?.schema.name).toBe("after-onclose");
+  });
 });

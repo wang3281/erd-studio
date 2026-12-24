@@ -21,11 +21,28 @@ export function LockToggle({ onNotify }: LockToggleProps = {}) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [locking, setLocking] = useState(false);
+  const [prevIsEditor, setPrevIsEditor] = useState(state.isEditor);
   const loginAbortRef = useRef<AbortController | null>(null);
+
+  if (state.isEditor !== prevIsEditor) {
+    setPrevIsEditor(state.isEditor);
+    if (state.isEditor) {
+      setSubmitting(false);
+      setShowPwd(false);
+      setError(null);
+      setPassword("");
+    }
+  }
 
   useEffect(() => () => {
     loginAbortRef.current?.abort();
   }, []);
+
+  useEffect(() => {
+    if (!state.isEditor) return;
+    loginAbortRef.current?.abort();
+    loginAbortRef.current = null;
+  }, [state.isEditor]);
 
   useEffect(() => {
     if (!state.isEditor || !error || onNotify) return;

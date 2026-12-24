@@ -19,7 +19,12 @@ const DEFAULT_OPTIONS: LayoutOptions = {
 const MAX_SCAN_ROWS = 500;
 
 export function layoutGrid(entities: Entity[], options?: Partial<LayoutOptions>): Entity[] {
-  const opts = { ...DEFAULT_OPTIONS, ...options };
+  const merged = { ...DEFAULT_OPTIONS, ...options };
+  const maxColumnsPerRow =
+    Number.isFinite(merged.maxColumnsPerRow) && merged.maxColumnsPerRow >= 1
+      ? Math.floor(merged.maxColumnsPerRow)
+      : DEFAULT_OPTIONS.maxColumnsPerRow;
+  const opts = { ...merged, maxColumnsPerRow };
   const colWidths = computeColumnWidths(entities, opts.maxColumnsPerRow);
   const rowHeights = computeRowHeights(entities, opts.maxColumnsPerRow);
   const colOffsets = computeOffsets(colWidths, opts.startX, opts.gapX);

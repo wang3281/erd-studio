@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest, type ClientRequest, type ServerResponse } from "node:http";
+import { Writable } from "node:stream";
 import Fastify, { type FastifyInstance } from "fastify";
 import { hashSessionToken, registerAuth } from "../../auth.js";
 import { CodexRequestError } from "../../codex-provider.js";
 import type { EditorSessionStore } from "../../db.js";
 import { createServerApp } from "../../index.js";
-import { registerAIRoutes } from "../ai.js";
+import { registerAIRoutes, sanitizeUrlForLog } from "../ai.js";
 
 const EDIT_PASSWORD = "edit-secret";
 const ADMIN_PASSWORD = "admin-secret";
@@ -1547,5 +1548,61 @@ test("SRV-GAP-04: real-HTTP AI_PROVIDER=codex enforces default 2-slot cap, runs 
         mainServer.db.close();
       }
     }
+  }
+});
+
+test("#47: sanitizeUrlForLog strips embedded credentials and query strings from LiteLLM error/timeout logs", async () => {
+  assert.equal(
+    sanitizeUrlForLog("https://alice:supersecret@litellm.internal:4000/v1/chat/completions?api_key=leak#frag"),
+    "https://litellm.internal:4000/v1/chat/completions",
+  );
+  assert.equal(sanitizeUrlForLog("not a url"), "<invalid-url>");
+
+  const originalFetch = globalThis.fetch;
+  const loggedLines: string[] = [];
+  const logStream = new Writable({
+    write(chunk, _encoding, callback) {
+      loggedLines.push(String(chunk));
+      callback();
+    },
+  });
+
+  const app = Fastify({ logger: { level: "info", stream: logStream } });
+  registerAuth(app, { editPassword: EDIT_PASSWORD, adminPassword: ADMIN_PASSWORD, editorSessionStore });
+  registerAIRoutes(app, {
+    litellmBaseUrl: "http://alice:supersecret@127.0.0.1:19999/v1",
+    litellmApiKey: "bearer-secret",
+    upstreamTimeoutMs: 40,
+  });
+
+  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    })) as typeof fetch;
+
+  try {
+    await app.ready();
+    const res = await app.inject({
+      method: "POST",
+      url: "/ai/chat/completions",
+      headers: {
+        host: "localhost:3001",
+        origin: "http://localhost:3001",
+        cookie: `erd-editor-session=${ADMIN_SESSION_TOKEN}`,
+      },
+      payload: { messages: [{ role: "user", content: "hello" }] },
+    });
+    assert.equal(res.statusCode, 504);
+
+    const combined = loggedLines.join("\n");
+    assert.match(combined, /127\.0\.0\.1:19999\/v1\/chat\/completions/);
+    assert.equal(combined.includes("alice"), false, "embedded username must not be logged");
+    assert.equal(combined.includes("supersecret"), false, "embedded password must not be logged");
+    assert.equal(combined.includes("bearer-secret"), false, "API key must not be logged");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
   }
 });

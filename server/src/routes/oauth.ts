@@ -162,7 +162,8 @@ async function fetchGitHubUser(accessToken: string, signal: AbortSignal): Promis
     throw new Error("GitHub user id missing");
   }
 
-  let email: string | null | undefined = typeof user.email === "string" ? user.email : null;
+  let email: string | null | undefined =
+    typeof user.email === "string" && user.email.trim().length > 0 ? user.email.trim() : null;
   if (!email) {
     const emailsRes = await fetch("https://api.github.com/user/emails", {
       headers: {
@@ -181,9 +182,10 @@ async function fetchGitHubUser(accessToken: string, signal: AbortSignal): Promis
             typeof item === "object" &&
             (item as GitHubEmailResponse).primary === true &&
             (item as GitHubEmailResponse).verified === true &&
-            typeof (item as GitHubEmailResponse).email === "string",
+            typeof (item as GitHubEmailResponse).email === "string" &&
+            ((item as GitHubEmailResponse).email as string).trim().length > 0,
         );
-        email = typeof primary?.email === "string" ? primary.email : null;
+        email = typeof primary?.email === "string" ? primary.email.trim() : null;
       } else {
         email = undefined;
       }
@@ -300,6 +302,7 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
       }
 
       const signal = AbortSignal.timeout(opts.oauthTimeoutMs ?? DEFAULT_OAUTH_TIMEOUT_MS);
+      let userInput: UpsertOAuthUserInput;
       try {
         const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
           method: "POST",
@@ -327,25 +330,7 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
           return reply.code(502).send({ ok: false, error: "GitHub OAuth token missing" });
         }
 
-        const userInput = await fetchGitHubUser(accessToken, signal);
-        const user = opts.authStore.upsertOAuthUser(userInput);
-        const previousSessionToken = getSessionToken(req, sessionCookieName);
-        if (previousSessionToken) {
-          opts.authStore.deleteSessionByHash(hashSessionToken(previousSessionToken));
-        }
-        const sessionToken = createSessionToken();
-        const expiresAt = new Date(Date.now() + sessionTtlMs).toISOString();
-        opts.authStore.createSession(user.id, hashSessionToken(sessionToken), expiresAt);
-        reply.header("set-cookie", [
-          clearCookie(flowCookieName, opts.secureCookie),
-          serializeCookie(sessionCookieName, sessionToken, {
-            httpOnly: true,
-            maxAge: sessionTtlMs / 1000,
-            sameSite: "Lax",
-            secure: opts.secureCookie,
-          }),
-        ]);
-        return reply.redirect(callbackRedirectPath(opts.appBaseUrl));
+        userInput = await fetchGitHubUser(accessToken, signal);
       } catch (error) {
         if (signal.aborted) {
           return reply.code(504).send({ ok: false, error: "GitHub OAuth upstream timeout" });
@@ -353,6 +338,25 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
         oauthApp.log.error({ err: error }, "GitHub OAuth upstream request failed");
         return reply.code(502).send({ ok: false, error: "GitHub OAuth upstream request failed" });
       }
+
+      const user = opts.authStore.upsertOAuthUser(userInput);
+      const previousSessionToken = getSessionToken(req, sessionCookieName);
+      if (previousSessionToken) {
+        opts.authStore.deleteSessionByHash(hashSessionToken(previousSessionToken));
+      }
+      const sessionToken = createSessionToken();
+      const expiresAt = new Date(Date.now() + sessionTtlMs).toISOString();
+      opts.authStore.createSession(user.id, hashSessionToken(sessionToken), expiresAt);
+      reply.header("set-cookie", [
+        clearCookie(flowCookieName, opts.secureCookie),
+        serializeCookie(sessionCookieName, sessionToken, {
+          httpOnly: true,
+          maxAge: sessionTtlMs / 1000,
+          sameSite: "Lax",
+          secure: opts.secureCookie,
+        }),
+      ]);
+      return reply.redirect(callbackRedirectPath(opts.appBaseUrl));
     });
   });
 }

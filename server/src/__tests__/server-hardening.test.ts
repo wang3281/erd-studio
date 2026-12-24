@@ -869,6 +869,22 @@ setTimeout(() => {
         headers: { cookie },
       });
       assert.equal(paramTooLong.statusCode, 414);
+      assert.equal(paramTooLong.headers["cache-control"], "no-store");
+      assert.equal(paramTooLong.headers["x-content-type-options"], "nosniff");
+
+      const loginOver4k = await busyServer.app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        headers: {
+          host: "localhost:3001",
+          origin: "http://localhost:3001",
+          "content-type": "application/json",
+        },
+        payload: `{"password":"${"x".repeat(5 * 1024)}"}`,
+      });
+      assert.equal(loginOver4k.statusCode, 413);
+      assert.equal(loginOver4k.headers["cache-control"], "no-store");
+      assert.equal(loginOver4k.headers["x-content-type-options"], "nosniff");
 
       const unsupportedMedia = await busyServer.app.inject({
         method: "POST",

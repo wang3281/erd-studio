@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { initDb, type DB, type EditorRole } from "./db.js";
 import { registerAuth } from "./auth.js";
 import { registerProjectRoutes } from "./routes/projects.js";
@@ -54,7 +54,7 @@ export function validateAppBaseUrl(
 }
 
 export function hashPasswordFingerprint(role: EditorRole, password: string): string {
-  return createHash("sha256").update(`erd-editor-password:${role}:${password}`, "utf8").digest("hex");
+  return scryptSync(Buffer.from(password, "utf8"), `erd-editor-password-v1:${role}`, 32).toString("hex");
 }
 
 export function parseOptionalPositiveIntEnv(name: string, raw: string | undefined): number | undefined {
@@ -174,6 +174,26 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
         },
     bodyLimit: 8 * 1024 * 1024,
     routerOptions: { maxParamLength: 256 },
+    frameworkErrors: (error, req, reply: FastifyReply) => {
+      const rawUrl = req.raw.url ?? req.url ?? "";
+      if (rawUrl === "/api" || rawUrl.startsWith("/api/") || rawUrl.startsWith("/api?")) {
+        reply.header("Cache-Control", "no-store");
+        reply.header("X-Content-Type-Options", "nosniff");
+      }
+      const statusCode = error.statusCode ?? 500;
+      const errorLabel =
+        statusCode === 414
+          ? "URI Too Long"
+          : statusCode === 400
+            ? "Bad Request"
+            : "Internal Server Error";
+      reply.code(statusCode).send({
+        error: errorLabel,
+        code: error.code,
+        message: error.message,
+        statusCode,
+      });
+    },
     // nginx 가 loopback 으로 forward 하므로 loopback 발 X-Forwarded-For 만 신뢰한다.
     // 그래야 auth.ts 의 rate limiter 가 실제 client IP 로 카운트한다.
     trustProxy: opts.trustProxy ?? "loopback",
