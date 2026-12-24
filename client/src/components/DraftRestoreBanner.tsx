@@ -11,10 +11,13 @@ function formatSavedAt(savedAt: string): string {
 
 export function DraftRestoreBanner({
   draft,
+  moreCount = 0,
   onRestore,
   onDiscard,
 }: {
   draft: BrowserDraft;
+  /** Older drafts that are offered after this one. */
+  moreCount?: number;
   onRestore: () => void;
   onDiscard: () => void;
 }) {
@@ -25,6 +28,7 @@ export function DraftRestoreBanner({
         <strong>Unsaved changes found in this browser.</strong>{" "}
         “{draft.schema.name}” ({tables} {tables === 1 ? "table" : "tables"}), kept {formatSavedAt(draft.savedAt)}
         {draft.fromServerProject ? ". Restoring opens it as a new draft — use Save As to keep it on the server." : "."}
+        {moreCount > 0 && ` ${moreCount} more after this one.`}
       </p>
       <div className="draft-banner-actions">
         <button type="button" onClick={onDiscard}>Discard</button>

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch } from "react";
 import { loadProject, StorageAuthError } from "../core/storage/index";
 import { isEmptySharedView, mergeSharedView, parseSharedView, type SharedView } from "../core/share/viewUrl";
+import type { BrowserDraft } from "../core/storage/draft";
 import { resolveDomains } from "../core/model/domains";
+import { createArrangedSample } from "../diagram/sample";
 import { applySharedView, buildViewSearch } from "../diagram/sharedView";
 import type { CameraMove } from "../diagram/camera";
 import type { LinkStatus } from "../components/LinkNotice";
@@ -22,15 +24,16 @@ interface Options {
  * Keeps the address bar and the view in step.
  *
  * A link opened with `?project=` loads that project first. The rest of the link
- * is applied once that project is open. A link without a project shows a local
- * draft, so it is applied when the draft is restored after a reload. A view is
- * never applied to any other document. Until then the URL is left alone.
+ * is applied once that project is open. `?sample=` opens the built-in sample the
+ * same way. A link with neither shows a local draft, so it is applied when the
+ * draft is restored after a reload. A view is never applied to any other
+ * document. Until then the URL is left alone.
  */
 export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissingTables }: Options) {
   const [initialView] = useState<SharedView>(() => parseSharedView(window.location.search));
   const pendingRef = useRef<SharedView | null>(isEmptySharedView(initialView) ? null : initialView);
-  /** True once the document that `pendingRef` describes is being opened. */
-  const expectedRef = useRef(false);
+  /** Set once the document that `pendingRef` describes is being opened: by the link, or from a draft. */
+  const expectedRef = useRef<"link" | "draft" | null>(null);
   const [link, setLink] = useState<{ project: string; status: Exclude<LinkStatus, "offline"> } | null>(
     initialView.project ? { project: initialView.project, status: "loading" } : null,
   );
@@ -60,7 +63,7 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
         if (now.documentGeneration !== generation || now.persistence.dirty) {
           setLink(null);
         } else if (loaded) {
-          expectedRef.current = true;
+          expectedRef.current = "link";
           if (loaded.entities.length === 0) pendingRef.current = null; // nothing to apply it to
           setLink(null);
           dispatch({ type: "LOAD_SCHEMA", schema: loaded });
@@ -78,11 +81,19 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
     // Unlocking changes `isEditor`, which retries a private project.
   }, [linkProject, serverReachable, isEditor, attempt, dispatch]);
 
+  useEffect(() => {
+    if (!pendingRef.current?.sample || latest.current.schema.entities.length > 0) return;
+    expectedRef.current = "link";
+    dispatch({ type: "LOAD_SAMPLE", schema: createArrangedSample() });
+  }, [dispatch]);
+
   useLayoutEffect(() => {
     const pending = pendingRef.current;
     if (!pending || isEmpty) return;
+    const expected = expectedRef.current;
     pendingRef.current = null;
-    if (!expectedRef.current) return; // the view belongs to another document than this one
+    expectedRef.current = null;
+    if (!expected) return; // the view belongs to another document than this one
     const applied = applySharedView(pending, schema, resolveDomains(schema.entities));
     dispatch({ type: "SET_VIEW", changes: applied.view });
     dispatch({ type: "SET_SELECTION", selection: applied.selection });
@@ -90,21 +101,22 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
       dispatch({ type: "TOGGLE_INFERRED_RELATIONS" });
     }
     moveCamera(applied.camera);
-    if (applied.missing.length > 0) onMissingTables(applied.missing);
+    if (expected === "link" && applied.missing.length > 0) onMissingTables(applied.missing);
   }, [dispatch, isEmpty, moveCamera, onMissingTables, schema]);
 
-  const { viewport, selection, view, ui } = state;
+  const { viewport, selection, view, ui, isSample } = state;
   useEffect(() => {
-    if (pendingRef.current) return;
+    // An empty project that was opened instead of the linked one has nothing to apply a view to.
+    if (pendingRef.current && !(isEmpty && persistence.hasPersistedProject)) return;
     const timer = window.setTimeout(() => {
       const { search, pathname, hash } = window.location;
       const next = isEmpty
         ? mergeSharedView(search, persistence.hasPersistedProject ? { project: schema.name } : {})
-        : buildViewSearch({ schema, viewport, selection, view, ui, persistence }, getCanvasSize(), search);
+        : buildViewSearch({ schema, viewport, selection, view, ui, persistence, isSample }, getCanvasSize(), search);
       if (next !== search) window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
     }, URL_SYNC_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [getCanvasSize, isEmpty, persistence, schema, selection, ui, view, viewport]);
+  }, [getCanvasSize, isEmpty, isSample, persistence, schema, selection, ui, view, viewport]);
 
   /** The link to what is on screen right now, without waiting for the address bar to catch up. */
   const getShareUrl = useCallback(() => {
@@ -112,10 +124,18 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
     return `${origin}${pathname}${buildViewSearch(latest.current, getCanvasSize(), search)}`;
   }, [getCanvasSize]);
 
-  /** The draft about to be restored is what the view in the URL was showing, unless that names a saved project. */
-  const expectDraft = useCallback(() => {
-    expectedRef.current = pendingRef.current !== null && !pendingRef.current.project;
-  }, []);
+  /**
+   * Call before restoring a draft. After a reload the address bar still describes
+   * what was on screen, so the view is applied if it was showing this draft.
+   */
+  const expectDraft = useCallback((draft: BrowserDraft) => {
+    const { project, sample } = initialView;
+    if (isEmptySharedView(initialView) || sample || draft.schema.entities.length === 0) return;
+    // Opening the saved project already used the view, but on a version without the unsaved tables.
+    if (project ? !draft.fromServerProject || draft.schema.name !== project : !pendingRef.current) return;
+    pendingRef.current = initialView;
+    expectedRef.current = "draft";
+  }, [initialView]);
 
   const dismissLink = useCallback(() => {
     pendingRef.current = null;

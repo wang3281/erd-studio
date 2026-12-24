@@ -61,4 +61,12 @@ describe("resolveEmphasis", () => {
     expect(names(emphasis!.entityIds)).toEqual(["order_items", "orders", "payments"]);
     expect(emphasis!.relationIds.size).toBe(2);
   });
+
+  it("lets go of a selected relation that is no longer shown", () => {
+    const [relation, ...others] = sample.relations;
+    const inferred = { ...sample, relations: [{ ...relation, source: "inferred" as const }, ...others] };
+    const selection = { type: "relation" as const, relationId: relation.id };
+    expect(resolve({ schema: inferred, selection, showInferredRelations: true }).emphasis?.relationIds).toEqual(new Set([relation.id]));
+    expect(resolve({ schema: inferred, selection, showInferredRelations: false }).emphasis).toBeNull();
+  });
 });

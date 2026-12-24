@@ -370,7 +370,8 @@ kbd {
   padding: var(--space-4) var(--space-3);
   border-bottom: var(--border-width-hairline) solid var(--color-border-subtle);
   background: var(--color-bg-surface-raised);
-  z-index: var(--z-sticky);
+  /* Above the columns that scroll under it, but below the explorer when that floats. */
+  z-index: 1;
 }
 
 .column-search span,
@@ -1514,6 +1515,7 @@ code {
 }
 
 .chip {
+  max-width: 100%;
   min-height: 28px;
   padding: 0 10px;
   gap: 6px;
@@ -1835,8 +1837,6 @@ code {
   min-height: 0;
   border-left: var(--border-width-hairline) solid var(--color-border-subtle);
   background: var(--color-bg-surface-raised);
-  /* Keeps the sticky column search inside from covering the explorer when that floats. */
-  isolation: isolate;
 }
 
 /* The heading only takes the focus after a jump from table to table. */
@@ -1978,7 +1978,7 @@ code {
 .column-type {
   max-width: 50%;
   margin-left: auto;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
   text-align: right;
@@ -2094,18 +2094,26 @@ code {
   gap: 6px;
 }
 
+/* The name keeps its room, and leaves some for the cardinality. The comment is cut short. */
 .link-name code {
+  min-width: 0;
   overflow-wrap: anywhere;
   font-weight: var(--font-weight-medium);
 }
 
 .link-name > span {
-  flex-shrink: 0;
+  flex-shrink: 1000;
+  min-width: 3em;
+  overflow: hidden;
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .link-name .cardinality {
+  flex-shrink: 0;
+  min-width: auto;
   margin-left: auto;
   padding: 1px 8px;
   border: var(--border-width-hairline) solid var(--color-border-strong);
@@ -2117,6 +2125,15 @@ code {
   overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: 11px;
+}
+
+/* Names and comments can be long words without a space to break at. */
+.column-note,
+.chip,
+.tree-label,
+.path-banner,
+.draft-banner-message {
+  overflow-wrap: anywhere;
 }
 
 .path-start + .hint {
@@ -2151,6 +2168,11 @@ code {
 
 /* Narrow screens: the explorer floats over the canvas and the drawer becomes a bottom sheet. */
 @media (max-width: 960px) {
+  /* The domain is in the panel as well. The two names get its room. */
+  .breadcrumb li:has(+ li[aria-current]):not(:first-child) {
+    display: none;
+  }
+
   .app-header {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }

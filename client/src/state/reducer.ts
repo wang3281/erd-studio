@@ -57,6 +57,7 @@ export function createInitialState(): AppState {
     authUserEmail: null,
     aiAccessStatus: null,
     documentGeneration: 0,
+    isSample: false,
     persistence: {
       serverReachable: null,
       dirty: false,
@@ -336,11 +337,30 @@ function reduceCore(state: AppState, action: Action): AppState {
         mode: "select",
         addRelationState: null,
         documentGeneration: state.documentGeneration + 1,
+        isSample: false,
         persistence: {
           ...state.persistence,
           dirty: false,
           hasPersistedProject: true,
           saveState: "saved",
+        },
+      };
+
+    case "LOAD_SAMPLE":
+      return {
+        ...state,
+        schema: recalcAllEntities(action.schema),
+        view: resetView(state.view),
+        selection: { type: "none" },
+        mode: "select",
+        addRelationState: null,
+        documentGeneration: state.documentGeneration + 1,
+        isSample: true,
+        persistence: {
+          ...state.persistence,
+          dirty: false,
+          hasPersistedProject: false,
+          saveState: "idle",
         },
       };
 
@@ -356,6 +376,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         mode: "select",
         addRelationState: null,
         documentGeneration: state.documentGeneration + 1,
+        isSample: false,
         persistence: {
           ...state.persistence,
           dirty: true,
@@ -450,6 +471,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       return {
         ...state,
         schema,
+        isSample: false,
         persistence: {
           ...state.persistence,
           dirty: isCurrent ? false : true,
@@ -490,6 +512,7 @@ export function reducer(state: AppState, action: Action): AppState {
   return {
     ...next,
     view: tablesMayBeGone ? pruneView(next.view, next.schema) : next.view,
+    isSample: false,
     persistence: {
       ...next.persistence,
       dirty: true,

@@ -26,6 +26,13 @@ describe("shared view URL", () => {
     expect(parseSharedView(`?${serializeSharedView(view)}`)).toEqual(view);
   });
 
+  it("opens the sample only without a project", () => {
+    expect(parseSharedView("?sample=ecommerce&focus=orders")).toEqual({ sample: true, focus: "orders" });
+    expect(parseSharedView("?sample=ecommerce&project=shop")).toEqual({ project: "shop" });
+    expect(parseSharedView("?sample=other")).toEqual({});
+    expect(serializeSharedView({ sample: true })).toBe("sample=ecommerce");
+  });
+
   it("leaves defaults out", () => {
     expect(serializeSharedView({ mode: "auto", notation: "arrow", inferred: false, domains: [], hide: [] })).toBe("");
   });

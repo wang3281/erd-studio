@@ -63,19 +63,23 @@ export function useDiagram({ schema, viewport, selection, view, ui, mode }: Diag
     return getDomainBoxes(display.entities, domains, selected.size > 0 ? selected : undefined);
   }, [display, domains, level, view.domains]);
 
-  const emphasis = useMemo(
+  const resolved = useMemo(
     () => resolveEmphasis({
       // Paths and neighbours are looked up in the full model, not the projection,
       // so hiding a table never changes the join path that is reported.
       schema: { entities, relations },
-      selection: pickingColumns ? { type: "none" } : selection,
+      selection,
       depth: view.depth,
-      path: pickingColumns ? null : view.path,
-      domainKeys: new Set(pickingColumns ? [] : view.domains),
+      path: view.path,
+      domainKeys: new Set(view.domains),
       domains,
       showInferredRelations,
     }),
-    [entities, relations, pickingColumns, selection, view.depth, view.path, view.domains, domains, showInferredRelations],
+    [entities, relations, selection, view.depth, view.path, view.domains, domains, showInferredRelations],
+  );
+  const emphasis = useMemo<EmphasisResult>(
+    () => (pickingColumns ? { ...resolved, emphasis: null, focusIds: new Set() } : resolved),
+    [pickingColumns, resolved],
   );
 
   return useMemo(

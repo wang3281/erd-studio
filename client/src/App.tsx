@@ -29,14 +29,13 @@ import { useViewUrl } from "./hooks/useViewUrl";
 import { saveProject, StorageAuthError, StorageConflictError } from "./core/storage/index";
 import { getSessionGeneration, getSessionInfo } from "./core/auth/index";
 import { generateSelectTemplate } from "./core/generator/select";
-import { layoutByDomain } from "./core/layout/domain";
 import { findJoinPath } from "./core/model/graph";
 import type { Entity } from "./core/model/types";
-import { createEcommerceSample, SAMPLE_FOCUS_TABLE } from "./core/samples/ecommerce";
+import { SAMPLE_FOCUS_TABLE } from "./core/samples/ecommerce";
 import { copyText } from "./core/share/clipboard";
 import { serializeSharedView } from "./core/share/viewUrl";
-import { recalcEntityDimensions } from "./canvas/measure";
 import type { CameraMove } from "./diagram/camera";
+import { createArrangedSample } from "./diagram/sample";
 import { useDiagram } from "./diagram/useDiagram";
 import {
   loadDisplayName,
@@ -192,9 +191,14 @@ function AppInner() {
     setCameraRequest((current) => ({ id: (current?.id ?? 0) + 1, move }));
   }, []);
 
+  const { offers } = browserDraft;
   const reportMissingTables = useCallback((names: string[]) => {
-    showToast("링크에 있던 일부 테이블을 찾을 수 없습니다", "warning", names.slice(0, 5).join(", "));
-  }, [showToast]);
+    // After a reload, a table that was never saved is in the draft offered above the canvas.
+    const unsaved = new Set(offers.flatMap(({ schema }) => schema.entities.map((entity) => entity.name)));
+    const missing = names.filter((name) => !unsaved.has(name));
+    if (missing.length === 0) return;
+    showToast("링크에 있던 일부 테이블을 찾을 수 없습니다", "warning", missing.slice(0, 5).join(", "));
+  }, [offers, showToast]);
   const viewUrl = useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissingTables: reportMissingTables });
   const [showWelcome, setShowWelcome] = useState(() => !viewUrl.openedFromLink && !isWelcomeDismissed());
 
@@ -297,10 +301,8 @@ function AppInner() {
   };
 
   const loadSample = () => {
-    const sample = createEcommerceSample();
-    const measured = sample.entities.map(recalcEntityDimensions);
-    const schema = { ...sample, entities: layoutByDomain(measured, sample.relations) };
-    dispatch({ type: "IMPORT_SCHEMA", schema });
+    const schema = createArrangedSample();
+    dispatch({ type: "LOAD_SAMPLE", schema });
     const focus = schema.entities.find((entity) => entity.name === SAMPLE_FOCUS_TABLE);
     if (focus) dispatch({ type: "SET_SELECTION", selection: { type: "entity", entityId: focus.id } });
     moveCamera({ kind: "fit" });
@@ -314,7 +316,7 @@ function AppInner() {
   const shareView = () => void copyWithToast(
     viewUrl.getShareUrl(),
     "현재 포커스 화면 링크가 복사되었습니다",
-    !hasPersistedProject
+    !hasPersistedProject && !state.isSample
       ? "아직 서버에 저장하지 않은 초안이라 다른 사람은 이 링크로 열 수 없습니다."
       : dirty
         ? "저장하지 않은 변경 내용은 링크를 받은 사람에게 보이지 않습니다."
@@ -649,14 +651,15 @@ function AppInner() {
           onDismiss={viewUrl.dismissLink}
         />
       )}
-      {browserDraft.offer.status === "offer" && (
+      {offers.length > 0 && (
         <DraftRestoreBanner
-          draft={browserDraft.offer.draft}
+          draft={offers[0]}
+          moreCount={offers.length - 1}
           onRestore={() => {
-            viewUrl.expectDraft();
-            browserDraft.restore();
+            viewUrl.expectDraft(offers[0]);
+            browserDraft.restore(offers[0]);
           }}
-          onDiscard={browserDraft.discard}
+          onDiscard={() => browserDraft.discard(offers[0])}
         />
       )}
       <div className="main-area">
@@ -674,7 +677,14 @@ function AppInner() {
             onToggleTheme={toggleTheme}
           />
         )}
-        <main className="canvas-container" ref={canvasContainerRef}>
+        <main
+          className="canvas-container"
+          ref={canvasContainerRef}
+          onPointerDown={() => {
+            // The explorer floats over the canvas here, and over the drawer a tap may open.
+            if (window.matchMedia(NARROW_SCREEN).matches) setSidebarOpen(false);
+          }}
+        >
           <CanvasView
             diagram={diagram}
             cameraRequest={cameraRequest}

@@ -14,6 +14,8 @@ export type RelationNotation = "arrow" | "crow";
 
 export interface SharedView {
   project?: string;
+  /** Opens the built-in sample. Only without a project. */
+  sample?: boolean;
   domains?: string[];
   focus?: string;
   depth?: number;
@@ -34,10 +36,11 @@ export interface SharedView {
 }
 
 export const VIEW_PARAM_KEYS = [
-  "project", "domain", "focus", "depth", "relation", "zoom", "x", "y", "mode", "line", "hide", "only", "path", "inferred",
+  "project", "sample", "domain", "focus", "depth", "relation", "zoom", "x", "y", "mode", "line", "hide", "only", "path", "inferred",
 ] as const;
 
 export const MAX_FOCUS_DEPTH = 3;
+const SAMPLE_NAME = "ecommerce";
 const MAX_NAME_LENGTH = 256;
 const MAX_LIST_ITEMS = 1_000;
 const MAX_COORDINATE = 1_000_000;
@@ -83,6 +86,7 @@ export function parseSharedView(search: string): SharedView {
 
   const project = readName(params.get("project"));
   if (project) view.project = project;
+  else if (params.get("sample") === SAMPLE_NAME) view.sample = true;
   const domains = readList(params.get("domain"));
   if (domains) view.domains = domains;
   const focus = readName(params.get("focus"));
@@ -120,6 +124,7 @@ export function serializeSharedView(view: SharedView): string {
   const list = (items: string[]) => items.map(encodeItem).join(",");
 
   if (view.project) pairs.push(["project", view.project]);
+  else if (view.sample) pairs.push(["sample", SAMPLE_NAME]);
   if (view.domains?.length) pairs.push(["domain", list(view.domains)]);
   if (view.focus) {
     pairs.push(["focus", view.focus]);

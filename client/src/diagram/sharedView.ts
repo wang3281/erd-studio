@@ -5,7 +5,7 @@ import type { AppState, Selection, ViewState } from "../state/types";
 import { screenToWorld } from "../canvas/viewport";
 import type { CameraMove } from "./camera";
 
-type SharedState = Pick<AppState, "schema" | "viewport" | "selection" | "view" | "ui" | "persistence">;
+type SharedState = Pick<AppState, "schema" | "viewport" | "selection" | "view" | "ui" | "persistence" | "isSample">;
 
 /**
  * Tables from different database schemas can have the same name. In a link the
@@ -36,7 +36,7 @@ function createTableNaming(entities: readonly Entity[]) {
 
 /** Describe what is on screen. Table ids are turned into names. */
 export function describeView(state: SharedState, canvas: { width: number; height: number }): SharedView {
-  const { schema, viewport, selection, view, ui, persistence } = state;
+  const { schema, viewport, selection, view, ui, persistence, isSample } = state;
   const { nameOf } = createTableNaming(schema.entities);
   const namesOf = (entities: Entity[]) => entities.flatMap((entity) => nameOf(entity.id) ?? []);
   const columnOf = (entityId: string, columnId: string) => schema.entities
@@ -44,6 +44,7 @@ export function describeView(state: SharedState, canvas: { width: number; height
   const shared: SharedView = {};
 
   if (persistence.hasPersistedProject) shared.project = schema.name;
+  else if (isSample) shared.sample = true;
   if (view.domains.length > 0) shared.domains = view.domains;
   if (selection.type === "entity" || selection.type === "column") {
     shared.focus = nameOf(selection.entityId);

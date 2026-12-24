@@ -99,6 +99,11 @@ describe("resolveCameraMove", () => {
     const beside = resolveCameraMove(move, { ...context, minimap, viewport: at(740, 500) })!;
     expect(drawnCards(beside, context).find((card) => card.id === orders.id)!.right).toBeLessThanOrEqual(minimap.x);
 
+    // Jumping there from the search centers the table, but keeps clear in the same way.
+    const jumped = resolveCameraMove({ kind: "entity", entityId: orders.id, zoom: 1.5 }, { ...context, minimap })!;
+    const card = drawnCards(jumped, context).find((item) => item.id === orders.id)!;
+    expect(card.right <= minimap.x || card.bottom <= minimap.y).toBe(true);
+
     const below = resolveCameraMove(move, { ...context, minimap, viewport: at(300, 20) })!;
     expect(orders.position.y + below.offsetY).toBeGreaterThanOrEqual(48);
     expect(below.offsetX).toBe(at(300, 20).offsetX);

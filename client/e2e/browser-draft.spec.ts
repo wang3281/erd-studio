@@ -21,13 +21,21 @@ async function importSmallSchema(page: Page) {
   await expect(page.getByRole("status")).toContainText("Entities: 2");
 }
 
-async function readDraftSlot(page: Page): Promise<unknown> {
-  return page.evaluate(() => new Promise((resolve) => {
+/** Names of the backed-up schemas with their tables, or null when there are none. */
+async function readDraftSlot(page: Page): Promise<string[] | null> {
+  return page.evaluate(() => new Promise<string[] | null>((resolve) => {
     const req = indexedDB.open("erd-studio", 1);
     req.onsuccess = () => {
       const db = req.result;
-      const get = db.transaction("drafts", "readonly").objectStore("drafts").get("current");
-      get.onsuccess = () => { db.close(); resolve(get.result ?? null); };
+      const get = db.transaction("drafts", "readonly").objectStore("drafts").getAll();
+      get.onsuccess = () => {
+        db.close();
+        const names = (get.result as Array<{ schemaJSON: string }>).map(({ schemaJSON }) => {
+          const { entities } = JSON.parse(schemaJSON) as { entities: Array<{ name: string }> };
+          return entities.map((entity) => entity.name).join(" ");
+        });
+        resolve(names.length > 0 ? names.sort() : null);
+      };
       get.onerror = () => { db.close(); resolve(null); };
     };
     req.onerror = () => resolve(null);
@@ -120,5 +128,62 @@ test("a confirmed server save clears the browser draft", async ({ page }) => {
 
   await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toBeNull();
   await page.reload();
+  await expect(page.getByRole("region", { name: "Unsaved draft" })).toHaveCount(0);
+});
+
+test("work done while an older draft is offered is backed up, and restoring that one keeps it", async ({ page }) => {
+  await page.goto("/");
+  await importSmallSchema(page);
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders"]);
+
+  // The banner is ignored and something else is started.
+  await page.reload();
+  const banner = page.getByRole("region", { name: "Unsaved draft" });
+  await expect(banner).toContainText("(2 tables)");
+  await page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1", "users orders"]);
+
+  await page.reload();
+  await expect(banner).toContainText("(1 table)");
+  await expect(banner).toContainText("1 more after this one.");
+  await banner.getByRole("button", { name: "Restore draft", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Entities: 1");
+
+  // Restoring the older one swaps the two. Neither is lost.
+  await expect(banner).toContainText("(2 tables)");
+  await banner.getByRole("button", { name: "Restore draft", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Entities: 2");
+  await expect(banner).toContainText("(1 table)");
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1", "users orders"]);
+
+  await banner.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(banner).toHaveCount(0);
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders"]);
+});
+
+test("a draft restored in a second tab is not overwritten by the tab that wrote it", async ({ page, context }) => {
+  await page.goto("/");
+  await importSmallSchema(page);
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders"]);
+
+  const second = await context.newPage();
+  await second.goto("/");
+  await second.getByRole("button", { name: "Restore draft", exact: true }).click();
+  await second.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders table_3"]);
+
+  for (let i = 0; i < 2; i++) await page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 })
+    .toEqual(["users orders table_3", "users orders table_3 table_4"]);
+});
+
+test("looking at the sample leaves nothing behind", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "이커머스 샘플 보기" }).click();
+  await expect(page.getByRole("status")).toContainText("Entities: 7");
+  await page.waitForTimeout(1_500);
+  expect(await readDraftSlot(page)).toBeNull();
+  await page.goto("/");
+  await expect(page.getByRole("status")).toContainText("Entities: 0");
   await expect(page.getByRole("region", { name: "Unsaved draft" })).toHaveCount(0);
 });

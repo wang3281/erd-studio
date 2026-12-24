@@ -56,23 +56,22 @@ function TableDetails({
 }: TableDrawerProps & { entity: Entity; selectedColumnId: string | null }) {
   const { isEditor, theme } = useAppState();
   const baseId = useId();
-  // The tab stays put while walking from table to table. A table without
+  // The chosen tab stays put while walking from table to table. A table without
   // columns has nothing to read yet, so it opens where columns are added.
-  const initialTab = (previous: Tab): Tab => (isEditor && entity.columns.length === 0 ? "edit" : previous);
-  const [current, setCurrent] = useState<{ entityId: string; tab: Tab }>(() => ({
+  const opened = (chosen: Tab) => ({
     entityId: entity.id,
-    tab: initialTab("columns"),
-  }));
-  if (current.entityId !== entity.id) {
-    setCurrent({ entityId: entity.id, tab: initialTab(current.tab) });
-  }
+    chosen,
+    tab: isEditor && entity.columns.length === 0 ? "edit" as const : chosen,
+  });
+  const [current, setCurrent] = useState<{ entityId: string; chosen: Tab; tab: Tab }>(() => opened("columns"));
+  if (current.entityId !== entity.id) setCurrent(opened(current.chosen));
   const tabs: Array<{ key: Tab; label: string }> = [
     { key: "columns", label: "컬럼 정보" },
     { key: "flow", label: "관계 흐름" },
     ...(isEditor ? [{ key: "edit" as const, label: "편집" }] : []),
   ];
   const tab = tabs.some(({ key }) => key === current.tab) ? current.tab : "columns";
-  const select = (next: Tab) => setCurrent({ entityId: entity.id, tab: next });
+  const select = (next: Tab) => setCurrent({ entityId: entity.id, chosen: next, tab: next });
 
   // Going to another table from in here, or from the join path, removes the
   // button that was pressed. The new table's name takes over the focus.

@@ -77,6 +77,7 @@ https://erd.example.com/?project=shop&domain=order&focus=orders&depth=1&zoom=85
 | `hide` / `only` | Tables left out, or the only ones shown. |
 | `path` | Two tables to join, as in `path=users,discount_coupons`. |
 | `inferred` | `1` also shows inferred relations. |
+| `sample` | `ecommerce` opens the built-in sample instead of a project. |
 
 When two tables have the same name, the second one is written `users~2`.
 
@@ -118,9 +119,8 @@ CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2
 - Shared editor/admin passwords are instance-wide; per-user project ACLs are not included.
 - DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement.
 - Smart Merge is partial by design and never deletes tables omitted from the incoming DDL. Use Replace for a full replacement.
-- Changes not yet saved to the server are backed up in this browser's IndexedDB (one draft slot) and offered for restore on the next visit; the backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
-- A restored draft opens as a new draft; use Save As to store it on the server. If several tabs edit at once, the last write wins the browser backup.
-
+- Changes not yet saved to the server are backed up in this browser's IndexedDB and offered for restore on the next visit. Every tab keeps its own backup, the ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
+- A restored draft opens as a new draft; use Save As to store it on the server. Edits you had not saved before restoring stay on offer.
 - Domain grouping is a guess for names it does not know, and those tables land in 기타 (other).
 
 The client bundles the [Pretendard](https://github.com/orioncactus/pretendard) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) fonts, both under the SIL Open Font License 1.1, so no font is fetched from a third party.

@@ -57,6 +57,20 @@ describe("view state", () => {
     expect(moved.view).toBe(state.view);
   });
 
+  it("treats the sample as nobody's work until it is changed", () => {
+    const history = withHistory(reducer);
+    const sample = { ...createInitialState().schema, name: "sample", entities: [users] };
+    const opened = history(createInitialState(), { type: "LOAD_SAMPLE", schema: sample });
+    expect(opened).toMatchObject({ isSample: true, persistence: { dirty: false, hasPersistedProject: false } });
+    expect(history(opened, { type: "SET_SELECTION", selection: { type: "entity", entityId: users.id } }).isSample).toBe(true);
+
+    const edited = history(opened, { type: "ADD_ENTITY", entity: orders });
+    expect(edited).toMatchObject({ isSample: false, persistence: { dirty: true } });
+    expect(history(edited, { type: "UNDO" }).isSample).toBe(false);
+    expect(history(opened, { type: "MARK_SAVED" }).isSample).toBe(false);
+    expect(history(opened, { type: "LOAD_SCHEMA", schema: sample }).isSample).toBe(false);
+  });
+
   it("leaves relation mode when editing is locked", () => {
     let state = reducer({ ...loaded(), isEditor: true }, { type: "SET_MODE", mode: "addRelation" });
     state = reducer(state, { type: "SET_ADD_RELATION_STATE", state: { cardinality: "1:N" } });

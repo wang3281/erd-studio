@@ -95,18 +95,18 @@ export function Toolbar({ onSave, onSaveAs, onOpenNavigator, onAutoLayout, onNot
     const frame = window.requestAnimationFrame(() => {
       exportRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
     });
-    const handleMouseDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       if (exportRef.current && !exportRef.current.contains(event.target as Node)) {
         setShowExportMenu(false);
       }
     };
     const toolbar = exportRef.current?.closest(".toolbar");
-    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("resize", updatePosition);
     toolbar?.addEventListener("scroll", updatePosition);
     return () => {
       window.cancelAnimationFrame(frame);
-      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("resize", updatePosition);
       toolbar?.removeEventListener("scroll", updatePosition);
     };

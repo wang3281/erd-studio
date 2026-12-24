@@ -74,6 +74,14 @@ describe("sharing a view", () => {
     expect(buildViewSearch(draft, CANVAS, "")).not.toContain("project=");
   });
 
+  it("names the built-in sample, which everybody has", () => {
+    const { schema } = sampleState();
+    const state = reducer(createInitialState(), { type: "LOAD_SAMPLE", schema });
+    expect(buildViewSearch(state, CANVAS, "")).toMatch(/^\?sample=ecommerce&/);
+    const edited = reducer(state, { type: "SET_SCHEMA_NAME", name: "mine" });
+    expect(buildViewSearch(edited, CANVAS, "")).not.toContain("sample=");
+  });
+
   it("writes whichever table list is shorter", () => {
     const state = sampleState();
     const hiddenEntityIds = state.schema.entities.filter((entity) => entity.name !== "orders").map((entity) => entity.id);

@@ -194,12 +194,12 @@ export function render(
   }
 
   // Layer 5: cardinality badges and endpoint names
-  const occupied: Bounds[] = [...labels];
   const pinned = level === "overview" || viewport.zoom < RELATION_PIN_MIN_ZOOM ? [] : relations.filter((item) => item.hovered || item.selected);
-  for (const { rel, route } of pinned) {
+  const pins = pinned.flatMap(({ rel, route }) => {
     const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
-    occupied.push(...getRelationPinPairBounds(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport));
-  }
+    return getRelationPinPairBounds(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport);
+  });
+  const occupied: Bounds[] = [...labels, ...pins];
   const badges: Bounds[] = [];
   // Strongest first, so when two badges collide the relevant one stays.
   for (const item of [...relations].reverse()) {
@@ -217,7 +217,7 @@ export function render(
     const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
     drawRelationPinPair(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport, colors);
   }
-  return [...labels, ...badges];
+  return [...labels, ...pins, ...badges];
 }
 
 /** Routes run source → target. True when that is also the parent → child direction. */

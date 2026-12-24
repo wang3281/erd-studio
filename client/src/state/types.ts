@@ -46,6 +46,8 @@ export interface AppState {
   authUserEmail: string | null;
   aiAccessStatus: string | null;
   documentGeneration: number;
+  /** True while the built-in sample is open and unchanged. Nobody made it, so it is never backed up. */
+  isSample: boolean;
   persistence: {
     serverReachable: boolean | null;
     dirty: boolean;
@@ -95,6 +97,7 @@ export type Action =
   | { type: "TOGGLE_INFERRED_RELATIONS" }
   | { type: "SET_SCHEMA_NAME"; name: string }
   | { type: "LOAD_SCHEMA"; schema: ERDSchema }
+  | { type: "LOAD_SAMPLE"; schema: ERDSchema }
   | { type: "RESTORE_DRAFT"; schema: ERDSchema }
   | { type: "SET_BROWSER_DRAFT_AVAILABLE"; available: boolean }
   | { type: "AUTO_LAYOUT" }

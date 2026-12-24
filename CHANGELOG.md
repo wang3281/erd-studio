@@ -14,7 +14,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - Presence: avatars of the people who have the same project open, over a new in-memory `POST /api/presence/:name` endpoint. An invite link and a display name.
 - Minimap, zoom buttons, pinch to zoom on touch screens, three detail levels that follow the zoom, and crow's foot as an option.
 - Search also matches logical names and comments.
-- A seven-table e-commerce sample on the empty canvas.
+- A seven-table e-commerce sample on the empty canvas, which can be linked to with `?sample=ecommerce`.
 
 ### Changed
 
@@ -23,7 +23,14 @@ All notable changes will be documented in this file. The project follows Semanti
 - Relations are drawn from parent to child with `1 : N`, `1 : 1` and `N : M` badges.
 - Auto layout and Replace imports arrange tables in one group per domain.
 - The canvas can zoom out to 10%.
+- Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another, and restoring one keeps what you had on the canvas.
 - Pretendard and JetBrains Mono (SIL OFL 1.1) are bundled with the client.
+
+### Fixed
+
+- PNG export no longer cuts off relation lines that run outside the tables.
+- Closing a dialog returns the keyboard focus to where it was.
+- Moving through search results with the arrow keys keeps the current one in view.
 
 ## 0.1.0-alpha.2 — 2026-11-01
 

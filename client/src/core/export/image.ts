@@ -1,5 +1,6 @@
 import type { ERDSchema } from "../model/types";
 import { createPrintView, render } from "../../canvas/renderer";
+import { getAllRelationRoutes } from "../../canvas/routing";
 import { resolveDomains } from "../model/domains";
 import type { RelationNotation } from "../share/viewUrl";
 import type { Theme } from "../../canvas/constants";
@@ -44,6 +45,17 @@ export async function exportToImage(
     minY = Math.min(minY, y);
     maxX = Math.max(maxX, x + safeW);
     maxY = Math.max(maxY, y + safeH);
+  }
+
+  // Lines and the badges on them run around the tables, not only between them.
+  const routes = getAllRelationRoutes(schema);
+  for (const { points } of routes.values()) {
+    for (const { x, y } of points) {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
   }
 
   const contentW = maxX - minX + PADDING * 2;
@@ -94,7 +106,7 @@ export async function exportToImage(
     domains: resolveDomains(schema.entities),
     theme,
   });
-  render(ctx, schema, viewport, noSelection, canvasW, canvasH, getColors(theme), true, undefined, undefined, view);
+  render(ctx, schema, viewport, noSelection, canvasW, canvasH, getColors(theme), true, undefined, routes, view);
 
   return new Promise<Blob | null>((resolve) => {
     canvas.toBlob((blob) => resolve(blob), "image/png");

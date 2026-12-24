@@ -32,6 +32,12 @@ export function EntityNavigator({
   if (!open) return null;
   const safeActiveIndex = Math.min(activeIndex, Math.max(results.length - 1, 0));
 
+  /** From the keyboard, the list has to follow. */
+  const moveTo = (index: number) => {
+    setActiveIndex(index);
+    document.getElementById(`entity-result-${results[index].entity.id}`)?.scrollIntoView({ block: "nearest" });
+  };
+
   const selectResult = (index: number) => {
     const result = results[index];
     if (!result) return;
@@ -74,10 +80,10 @@ export function EntityNavigator({
           if (results.length === 0) return;
           if (event.key === "ArrowDown") {
             event.preventDefault();
-            setActiveIndex((current) => (current + 1) % results.length);
+            moveTo((safeActiveIndex + 1) % results.length);
           } else if (event.key === "ArrowUp") {
             event.preventDefault();
-            setActiveIndex((current) => (current - 1 + results.length) % results.length);
+            moveTo((safeActiveIndex - 1 + results.length) % results.length);
           } else if (event.key === "Enter") {
             event.preventDefault();
             selectResult(safeActiveIndex);

@@ -72,7 +72,7 @@ export function resolveEmphasis({
 
   if (selection.type === "relation") {
     const relation = schema.relations.find((candidate) => candidate.id === selection.relationId);
-    if (relation) {
+    if (relation && isRelationVisible(relation, showInferredRelations)) {
       return {
         emphasis: {
           kind: "focus",

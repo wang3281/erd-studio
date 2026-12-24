@@ -73,6 +73,17 @@ function overlaps(box: ScreenBox, other: ScreenBox): boolean {
     && box.y < other.y + other.height && box.y + box.height > other.y;
 }
 
+/** The move that takes a box out from under the minimap: to the left, or else up. */
+function clearOfMinimap(box: ScreenBox, minimap: ScreenBox | null, minTop: number): { dx: number; dy: number } {
+  if (minimap && overlaps(box, minimap)) {
+    const dx = minimap.x - MINIMAP_GAP - (box.x + box.width);
+    const dy = minimap.y - MINIMAP_GAP - (box.y + box.height);
+    if (box.x + dx >= REVEAL_MARGIN) return { dx, dy: 0 };
+    if (box.y + dy >= minTop) return { dx: 0, dy };
+  }
+  return { dx: 0, dy: 0 };
+}
+
 /** How far to move the span [start, end] so that it, or else `anchor`, lies within [min, max]. */
 function shiftIntoRange(start: number, end: number, min: number, max: number, anchor?: number): number {
   if (end - start > max - min) {
@@ -101,7 +112,9 @@ export function resolveCameraMove(move: CameraMove, context: CameraContext): Vie
       const centered = createViewportCenteredOn(entity, width, height - topInset, zoom, 0);
       // A card taller than the canvas starts at its name, not somewhere in its middle.
       const top = Math.max(FIT_PADDING, entity.position.y * zoom + centered.offsetY);
-      return { ...centered, offsetY: topInset + top - entity.position.y * zoom };
+      const next = { ...centered, offsetY: topInset + top - entity.position.y * zoom };
+      const { dx, dy } = clearOfMinimap(toScreenBox(entity, next), minimap, topInset + FIT_PADDING);
+      return { ...next, offsetX: next.offsetX + dx, offsetY: next.offsetY + dy };
     }
 
     case "reveal": {
@@ -110,16 +123,13 @@ export function resolveCameraMove(move: CameraMove, context: CameraContext): Vie
       const box = toScreenBox(entity, viewport);
       const anchor = move.point && worldToScreen(viewport, move.point.x, move.point.y);
       const minTop = Math.max(REVEAL_MARGIN, topInset + FIT_PADDING);
-      let dx = shiftIntoRange(box.x, box.x + box.width, REVEAL_MARGIN, width - REVEAL_MARGIN, anchor?.x);
-      let dy = shiftIntoRange(box.y, box.y + box.height, minTop, height - REVEAL_MARGIN, anchor?.y);
-      if (minimap && overlaps({ ...box, x: box.x + dx, y: box.y + dy }, minimap)) {
-        const beside = minimap.x - MINIMAP_GAP - (box.x + box.width);
-        const above = minimap.y - MINIMAP_GAP - (box.y + box.height);
-        if (box.x + beside >= REVEAL_MARGIN) dx = beside;
-        else if (box.y + above >= minTop) dy = above;
-      }
-      if (dx === 0 && dy === 0) return null;
-      return { ...viewport, offsetX: viewport.offsetX + dx, offsetY: viewport.offsetY + dy };
+      const dx = shiftIntoRange(box.x, box.x + box.width, REVEAL_MARGIN, width - REVEAL_MARGIN, anchor?.x);
+      const dy = shiftIntoRange(box.y, box.y + box.height, minTop, height - REVEAL_MARGIN, anchor?.y);
+      const clear = clearOfMinimap({ ...box, x: box.x + dx, y: box.y + dy }, minimap, minTop);
+      const moveX = dx + clear.dx;
+      const moveY = dy + clear.dy;
+      if (moveX === 0 && moveY === 0) return null;
+      return { ...viewport, offsetX: viewport.offsetX + moveX, offsetY: viewport.offsetY + moveY };
     }
 
     case "fit": {

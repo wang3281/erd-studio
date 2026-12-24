@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 
 const TABLES = ["users", "shipping_addresses", "orders", "order_items", "payments", "products", "discount_coupons"];
@@ -17,22 +18,22 @@ const table = (page: Page, name: string) => page.locator(".tree-table button", {
 const drawer = (page: Page) => page.getByRole("complementary", { name: "테이블 상세 정보" });
 const param = (page: Page, key: string) => new URL(page.url()).searchParams.get(key);
 
-/** Where the header of a table is on screen, from the shared camera and the saved draft. */
+/** Table positions in world coordinates, read from a JSON export. */
+async function readPositions(page: Page): Promise<Map<string, { x: number; y: number }>> {
+  await page.locator(".toolbar").getByRole("button", { name: "Export" }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("menuitem", { name: "JSON (.json)" }).click(),
+  ]);
+  const { entities } = JSON.parse(readFileSync(await download.path(), "utf8")) as {
+    entities: Array<{ name: string; position: { x: number; y: number } }>;
+  };
+  return new Map(entities.map((entity) => [entity.name, entity.position]));
+}
+
+/** Where the header of a table is on screen, from its position and the camera in the address bar. */
 async function headerPoint(page: Page, name: string) {
-  const readPosition = () => page.evaluate((tableName) => new Promise<{ x: number; y: number } | null>((resolve) => {
-    const open = indexedDB.open("erd-studio", 1);
-    open.onsuccess = () => {
-      const get = open.result.transaction("drafts", "readonly").objectStore("drafts").get("current");
-      get.onsuccess = () => {
-        open.result.close();
-        const entities = JSON.parse(get.result?.schemaJSON ?? "{}").entities as
-          Array<{ name: string; position: { x: number; y: number } }> | undefined;
-        resolve(entities?.find((entity) => entity.name === tableName)?.position ?? null);
-      };
-    };
-  }), name);
-  await expect.poll(readPosition).not.toBeNull();
-  const position = (await readPosition())!;
+  const position = (await readPositions(page)).get(name)!;
   await page.waitForTimeout(500); // the address bar follows after a short delay
   const [x, y, zoom] = ["x", "y", "zoom"].map((key) => Number(param(page, key)));
   const box = (await page.locator(".canvas-container > canvas").boundingBox())!;
@@ -132,9 +133,22 @@ test("sharing: the link is copied with a notice, and a reload brings the view ba
   await page.getByRole("button", { name: "전체", exact: true }).last().click();
   await drawer(page).getByRole("button", { name: "이 상태로 링크 복사" }).click();
   await expect(page.locator(".toast")).toContainText("현재 포커스 화면 링크가 복사되었습니다");
-  // Offline there is no server copy, and the notice says so.
+  // Everybody has the sample, so there is nothing to warn about.
+  await expect(page.locator(".toast")).not.toContainText("다른 사람은 이 링크로 열 수 없습니다");
+  const sampleLink = await page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(() => page.url()).toBe(sampleLink);
+  await page.reload();
+  await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("users");
+  await expect.poll(() => page.url()).toBe(sampleLink);
+
+  // Once it is changed it is a draft. Offline there is no server copy, and the notice says so.
+  await page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+  // The new, empty table opened on the edit tab. That is not carried over.
+  await table(page, "users").click();
+  await drawer(page).getByRole("button", { name: "이 상태로 링크 복사" }).click();
   await expect(page.locator(".toast")).toContainText("다른 사람은 이 링크로 열 수 없습니다");
   const link = await page.evaluate(() => navigator.clipboard.readText());
+  expect(link).not.toContain("sample=");
   await expect.poll(() => page.url()).toBe(link);
 
   await drawer(page).getByRole("button", { name: "SELECT 쿼리 템플릿 복사" }).click();
@@ -204,6 +218,36 @@ test("keyboard: focus is never lost when a panel closes, and shortcuts work afte
 
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("a tap only does what was tapped, although the drawer opens under the finger", async ({ page }) => {
+    await openSample(page);
+    await page.getByRole("button", { name: "뷰 초기화" }).click();
+    const point = await headerPoint(page, "payments");
+    // Bring payments to where the + button will be once the drawer is open.
+    const spot = { x: 354, y: 439 };
+    const zoom = param(page, "zoom");
+    const client = await page.context().newCDPSession(page);
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", at?: { x: number; y: number }) =>
+      client.send("Input.dispatchTouchEvent", { type, touchPoints: at ? [at] : [] });
+    const from = { x: 60, y: 500 };
+    await touch("touchStart", from);
+    for (let step = 1; step <= 12; step++) {
+      await touch("touchMove", {
+        x: from.x + ((spot.x - point.x) * step) / 12,
+        y: from.y + ((spot.y - point.y) * step) / 12,
+      });
+      await page.waitForTimeout(16);
+    }
+    // Chromium leaves out the click of a tap that comes right after a fast swipe.
+    await page.waitForTimeout(300);
+    await touch("touchEnd");
+    await page.waitForTimeout(600);
+    await page.touchscreen.tap(spot.x, spot.y);
+    await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("payments");
+    await expect(drawer(page).getByRole("tab", { name: "컬럼 정보" })).toHaveAttribute("aria-selected", "true");
+    await page.waitForTimeout(500);
+    expect(param(page, "zoom")).toBe(zoom);
+  });
 
   test("two fingers zoom around their middle, and never select a table", async ({ page }) => {
     await openSample(page);

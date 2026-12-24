@@ -19,7 +19,6 @@ export function ModalFrame({
 }: ModalFrameProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(containerRef, onClose);
 
   // 모달이 열린 동안 배경 콘텐츠를 inert 처리 (포커스/스크린리더 누출 방지)
   useEffect(() => {
@@ -27,6 +26,10 @@ export function ModalFrame({
     if (!overlay) return;
     return applyInertToSiblings(overlay);
   }, []);
+
+  // After the effect above, because cleanups run in the same order: the page has
+  // to stop being inert before the focus can go back to where it was.
+  useFocusTrap(containerRef, onClose);
 
   const classes = ["modal", className].filter(Boolean).join(" ");
 

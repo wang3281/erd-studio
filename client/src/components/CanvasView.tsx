@@ -245,12 +245,7 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
       return;
     }
     const hit = hitAt(x, y);
-    if (state.mode === "addRelation") {
-      pickRelationColumn(hit);
-      return;
-    }
-
-    const grabbed = state.isEditor && !event.shiftKey && (hit.type === "entity" || hit.type === "column")
+    const grabbed = state.isEditor && state.mode === "select" && !event.shiftKey && (hit.type === "entity" || hit.type === "column")
       ? state.schema.entities.find((entity) => entity.id === hit.entityId)
       : undefined;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -348,8 +343,14 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
     if (drag.moved) return;
+    // A tap has no mousedown (see onTouchEnd), which would have moved the focus.
+    if (drag.pointerType === "touch") event.currentTarget.focus({ preventScroll: true });
 
     const { hit } = drag;
+    if (state.mode === "addRelation") {
+      pickRelationColumn(hit);
+      return;
+    }
     if (hit.type === "entity" || hit.type === "column") {
       if (drag.shiftKey) onPickPathTable(hit.entityId);
       else {
@@ -421,6 +422,9 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        // Selecting opens the drawer, which moves the page. The mouse events a
+        // browser adds after a tap would then press whatever is under the finger now.
+        onTouchEnd={(event) => event.preventDefault()}
         onPointerCancel={(event) => {
           if (!endPinch(event.pointerId) && dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
         }}

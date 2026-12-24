@@ -2,7 +2,9 @@ import { useAppState } from "../state/hooks";
 
 export function StatusBar() {
   const state = useAppState();
-  const persistenceLabel = state.persistence.serverReachable === null
+  const persistenceLabel = state.isSample
+    ? "Sample — nothing to save yet"
+    : state.persistence.serverReachable === null
     ? "Checking server…"
     : state.persistence.serverReachable === false
       ? state.persistence.browserDraftAvailable === false
