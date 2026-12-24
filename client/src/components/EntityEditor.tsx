@@ -4,6 +4,7 @@ import { createColumn } from "../core/model/factory";
 import { DOMAIN_SUGGESTIONS, MAX_DOMAIN_LENGTH, resolveDomains } from "../core/model/domains";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { COLORS } from "../canvas/constants";
+import { MAX_COLUMNS_PER_ENTITY } from "../core/storage/index";
 
 export function EntityEditor({ entityId }: { entityId: string }) {
   const state = useAppState();
@@ -170,10 +171,13 @@ export function EntityEditor({ entityId }: { entityId: string }) {
         {filteredColumns.length === 0 && (
           <p className="column-search-empty">No matching columns.</p>
         )}
-        <button onClick={() => {
-          const col = createColumn({ name: "", type: "VARCHAR(255)" });
-          dispatch({ type: "ADD_COLUMN", entityId, column: col });
-        }}>
+        <button
+          disabled={entity.columns.length >= MAX_COLUMNS_PER_ENTITY}
+          onClick={() => {
+            const col = createColumn({ name: "", type: "VARCHAR(255)" });
+            dispatch({ type: "ADD_COLUMN", entityId, column: col });
+          }}
+        >
           + Column
         </button>
 

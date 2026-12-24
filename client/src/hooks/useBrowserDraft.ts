@@ -4,11 +4,13 @@ import type { ERDSchema } from "../core/model/types";
 import {
   createDraftKey,
   deleteBrowserDraft,
+  forgetDraftOnLeave,
   isBlankDraft,
   isBrowserDraftStorageAvailable,
   loadBrowserDraft,
   loadBrowserDrafts,
   saveBrowserDraft,
+  saveDraftOnLeave,
   type BrowserDraft,
 } from "../core/storage/draft";
 import {
@@ -24,6 +26,8 @@ export const BROWSER_DRAFT_DEBOUNCE_MS = 1000;
 export interface DraftOffer extends BrowserDraft {
   /** True for what this tab was showing before it was reloaded. */
   fromThisTab: boolean;
+  /** True when the browser refused to store it, so that it is gone after a reload. */
+  unstored?: boolean;
 }
 
 interface Work {
@@ -71,6 +75,11 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
     timerRef.current = null;
   }, []);
 
+  const release = useCallback(() => {
+    releaseRef.current?.();
+    releaseRef.current = null;
+  }, []);
+
   /** Writes to this tab's record. An empty canvas clears it instead. */
   const write = useCallback((draft: Pick<BrowserDraft, "schema" | "fromServerProject">) => {
     cancelWrite();
@@ -83,7 +92,7 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
 
   const writeNow = useCallback(() => {
     const work = latest.current;
-    void write({ schema: work.schema, fromServerProject: work.hasPersistedProject });
+    return write({ schema: work.schema, fromServerProject: work.hasPersistedProject });
   }, [write]);
 
   /** Offers unsaved work that is about to leave the canvas. What comes next gets a record of its own. */
@@ -91,13 +100,16 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
     const draft = { schema: work.schema, fromServerProject: work.hasPersistedProject };
     const key = keyRef.current;
     const written = write(draft);
-    releaseRef.current?.();
-    releaseRef.current = null;
+    release();
     keyRef.current = createDraftKey();
     if (isBlankDraft(draft)) return;
     const offer = { ...draft, key, savedAt: new Date().toISOString(), fromThisTab: false };
-    void written.then(() => setOffers((current) => [...current, offer]));
-  }, [write]);
+    setOffers((current) => [...current, offer]);
+    void written.then((ok) => {
+      if (ok) return;
+      setOffers((current) => current.map((other) => other.key === key ? { ...other, unstored: true } : other));
+    });
+  }, [release, write]);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,25 +149,40 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
 
   useEffect(() => {
     cancelWrite();
-    if (dirty) timerRef.current = window.setTimeout(writeNow, BROWSER_DRAFT_DEBOUNCE_MS);
+    if (dirty) timerRef.current = window.setTimeout(() => void writeNow(), BROWSER_DRAFT_DEBOUNCE_MS);
   }, [cancelWrite, dirty, schema, writeNow]);
 
   useEffect(() => {
     // Written even if nothing changed since the last time: where locks are
     // missing, another tab may have taken the record for an abandoned one.
     const onPageHide = () => {
-      if (latest.current.dirty) writeNow();
+      const { dirty: unsaved, schema: work, hasPersistedProject: fromServerProject } = latest.current;
+      if (unsaved && !isBlankDraft({ schema: work, fromServerProject })) {
+        const key = keyRef.current;
+        saveTabDraftKey(key);
+        if (!saveDraftOnLeave(key, work, { fromServerProject })) void saveBrowserDraft(key, work, { fromServerProject });
+      }
+      // A page in the back/forward cache would keep its lock for minutes, and
+      // hide the draft from the next visit.
+      release();
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || !latest.current.dirty) return;
+      const key = keyRef.current;
+      void writeNow().then((ok) => ok && forgetDraftOnLeave(key)); // takes the lock again
     };
     const onVisibility = () => {
-      if (document.visibilityState === "hidden" && timerRef.current !== null) writeNow();
+      if (document.visibilityState === "hidden" && timerRef.current !== null) void writeNow();
     };
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [writeNow]);
+  }, [release, writeNow]);
 
   useEffect(() => cancelWrite, [cancelWrite]);
 

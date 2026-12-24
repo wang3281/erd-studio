@@ -3,9 +3,11 @@ import { IDBFactory } from "fake-indexeddb";
 import {
   createDraftKey,
   deleteBrowserDraft,
+  forgetDraftOnLeave,
   loadBrowserDraft as loadOne,
   loadBrowserDrafts,
   saveBrowserDraft as saveRecord,
+  saveDraftOnLeave,
   setDraftStorageFactory,
 } from "../draft";
 import { createColumn, createEntity, createSchema } from "../../model/factory";
@@ -106,6 +108,56 @@ describe("browser draft storage", () => {
     await saveRecord("emptied", empty, { fromServerProject: true });
     expect((await loadBrowserDrafts()).map(({ key }) => key)).toEqual(["emptied"]);
     expect(await loadOne("blank")).toBeNull();
+  });
+
+  describe("on the way out of a page", () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 13, minute));
+    const named = (name: string) => ({ ...sampleSchema(), name });
+    const options = { fromServerProject: false };
+    let items: Record<string, string>;
+
+    beforeEach(() => {
+      items = {};
+      const methods = {
+        getItem: (name: string) => items[name] ?? null,
+        setItem: (name: string, value: string) => {
+          if (value.includes("huge")) throw new DOMException("full", "QuotaExceededError");
+          items[name] = value;
+        },
+        removeItem: (name: string) => { delete items[name]; },
+      };
+      vi.stubGlobal("window", {
+        localStorage: new Proxy(methods, { ownKeys: () => Object.keys(items), getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }),
+      });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("keeps the last edits until the next visit moves them to the other drafts", async () => {
+      await saveRecord("a", named("before"), { ...options, now: at(1) });
+      expect(saveDraftOnLeave("a", named("last"), { ...options, now: at(2) })).toBe(true);
+      expect(saveDraftOnLeave("b", named("only here"), { ...options, now: at(3) })).toBe(true);
+      expect((await loadBrowserDrafts()).map(({ key, schema }) => [key, schema.name])).toEqual([["b", "only here"], ["a", "last"]]);
+      expect(items).toEqual({});
+      expect((await loadOne("a"))?.schema.name).toBe("last");
+    });
+
+    it("does not bring back an older version, or touch what an open tab wrote", async () => {
+      saveDraftOnLeave("a", named("older"), { ...options, now: at(1) });
+      await saveRecord("a", named("newer"), { ...options, now: at(2) });
+      saveDraftOnLeave("open", named("open"), { ...options, now: at(3) });
+      expect((await loadBrowserDrafts({ inUse: new Set(["open"]) })).map(({ schema }) => schema.name)).toEqual(["newer"]);
+      expect(Object.keys(items)).toHaveLength(1);
+      forgetDraftOnLeave("open");
+      expect(items).toEqual({});
+    });
+
+    it("says when a draft does not fit, and drops what cannot be read", async () => {
+      expect(saveDraftOnLeave("a", named("huge"), options)).toBe(false);
+      saveDraftOnLeave("b", named("fine"), options);
+      items[Object.keys(items)[0]] = "{";
+      expect(await loadBrowserDrafts()).toEqual([]);
+      expect(items).toEqual({});
+    });
   });
 
   it("clears the slot", async () => {

@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, type ButtonHTMLAttributes, ty
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { createEntity } from "../core/model/factory";
 import { findEmptyPosition } from "../core/layout/index";
-import { saveProject, exportToJSON, importFromJSONFile } from "../core/storage/index";
+import { saveProject, exportToJSON, getSizeProblem, importFromJSONFile } from "../core/storage/index";
 import { generateDDL, type SQLDialect } from "../core/generator/ddl";
 import { generateMermaid } from "../core/generator/mermaid";
 import { generateDBML } from "../core/generator/dbml";
@@ -145,7 +145,13 @@ export function Toolbar({
     const entity = createEntity({
       name: `table_${state.schema.entities.length + 1}`,
     });
-    entity.position = findEmptyPosition(state.schema.entities, entity);
+    const { entities, relations } = state.schema;
+    const problem = getSizeProblem({ entities: [...entities, entity], relations });
+    if (problem) {
+      onNotify?.(problem, "warning");
+      return;
+    }
+    entity.position = findEmptyPosition(entities, entity);
     dispatch({ type: "ADD_ENTITY", entity });
     dispatch({ type: "SET_SELECTION", selection: { type: "entity", entityId: entity.id } });
     onEntityAdded?.(entity.id);

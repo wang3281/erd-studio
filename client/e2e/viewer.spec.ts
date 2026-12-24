@@ -231,17 +231,27 @@ test("canvas: a new table and an imported file are brought into view", async ({ 
   expect(added.y).toBeGreaterThan(visible.y);
   expect(added.y).toBeLessThan(visible.y + visible.height);
 
+  // Nor does a join path that is on screen dim it.
+  await table(page, "users").click();
+  await drawer(page).getByRole("tab", { name: "관계 흐름" }).click();
+  await drawer(page).getByRole("button", { name: "여기서 조인 경로 찾기" }).click();
+  await table(page, "payments").click();
+  await expect.poll(() => param(page, "path")).toBe("users,payments");
+  await page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+  await expect.poll(() => param(page, "focus")).toBe("table_9");
+  expect(param(page, "path")).toBeNull();
+
   // Far away from everything, then a file is imported.
   await page.mouse.move(canvas.x + 300, canvas.y + 300); // from the export menu
   await page.mouse.wheel(20_000, 20_000);
   await expect.poll(() => Number(param(page, "x"))).toBeGreaterThan(10_000);
-  const table = { id: "e", name: "imported", position: { x: 0, y: 0 }, width: 200, height: 68, columns: [] };
+  const imported = { id: "e", name: "imported", position: { x: 0, y: 0 }, width: 200, height: 68, columns: [] };
   const choosing = page.waitForEvent("filechooser");
   await page.locator(".toolbar").getByRole("button", { name: "Import", exact: true }).click();
   await (await choosing).setFiles({
     name: "small.json",
     mimeType: "application/json",
-    buffer: Buffer.from(JSON.stringify({ version: 1, name: "small", entities: [table], relations: [] })),
+    buffer: Buffer.from(JSON.stringify({ version: 1, name: "small", entities: [imported], relations: [] })),
   });
   await expect(page.getByRole("status")).toContainText("Entities: 1");
   await expect.poll(() => Number(param(page, "x"))).toBeLessThan(1_000);

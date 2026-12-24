@@ -16,7 +16,7 @@ export function DraftRestoreBanner({
   onRestore,
   onDiscard,
 }: {
-  draft: BrowserDraft;
+  draft: BrowserDraft & { unstored?: boolean };
   /** Drafts that are offered after this one. */
   moreCount?: number;
   onRestore: () => void;
@@ -34,6 +34,7 @@ export function DraftRestoreBanner({
         <strong>Unsaved changes found in this browser.</strong>{" "}
         “{draft.schema.name}” ({tables} {tables === 1 ? "table" : "tables"}), kept {formatSavedAt(draft.savedAt)}
         {draft.fromServerProject ? ". Restoring opens it as a new draft — use Save As to keep it on the server." : "."}
+        {draft.unstored && " The browser could not store it: restore it and export JSON or use Save As before you reload."}
         {moreCount > 0 && ` ${moreCount} more after this one.`}
       </p>
       <div className="draft-banner-actions">

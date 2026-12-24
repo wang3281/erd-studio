@@ -300,8 +300,12 @@ function AppInner() {
     moveCamera({ kind: "fit" });
   };
 
+  const restoringRef = useRef<string | null>(null);
   const restoreDraft = async (offer: DraftOffer) => {
+    if (restoringRef.current === offer.key) return; // still being read
+    restoringRef.current = offer.key;
     const draft = await browserDraft.refresh(offer);
+    restoringRef.current = null;
     viewUrl.expectDraft(draft);
     browserDraft.restore(draft);
   };
@@ -645,7 +649,10 @@ function AppInner() {
               dispatch({ type: "AUTO_LAYOUT" });
               moveCamera({ kind: "fit" });
             }}
-            onEntityAdded={(entityId) => moveCamera({ kind: "reveal", entityId })}
+            onEntityAdded={(entityId) => {
+              dispatch({ type: "SET_VIEW", changes: { path: null } }); // it would dim the new table
+              moveCamera({ kind: "reveal", entityId });
+            }}
             onImported={() => moveCamera({ kind: "fit" })}
             onNotify={showToast}
           />
@@ -661,7 +668,6 @@ function AppInner() {
       )}
       {offers.length > 0 && (
         <DraftRestoreBanner
-          key={offers[0].key}
           draft={offers[0]}
           moreCount={offers.length - 1}
           onRestore={() => void restoreDraft(offers[0])}

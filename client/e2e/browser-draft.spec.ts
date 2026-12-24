@@ -197,6 +197,29 @@ test("work in a tab that is still open is not offered to another one", async ({ 
   await expect(bannerOf(third)).not.toContainText("more after this one");
 });
 
+test("a page in the back/forward cache does not hide its work from the next visit", async ({ page, context }) => {
+  await page.goto("/");
+  await addEntity(page);
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1"]);
+  // Playwright runs without that cache. These are the events a page gets on its way in and out.
+  const leave = (type: "pagehide" | "pageshow") =>
+    page.evaluate((name) => { dispatchEvent(new PageTransitionEvent(name, { persisted: true })); }, type);
+  const visit = async () => {
+    const tab = await context.newPage();
+    await tab.goto("/");
+    await expect(tab.getByRole("status")).toContainText("Entities: 0");
+    await tab.waitForTimeout(500);
+    const offered = await bannerOf(tab).count();
+    await tab.close();
+    return offered;
+  };
+  expect(await visit()).toBe(0);
+  await leave("pagehide");
+  expect(await visit()).toBe(1);
+  await leave("pageshow");
+  expect(await visit()).toBe(0);
+});
+
 test("after a reload a tab is offered its own work first, with the view it had", async ({ page, context }) => {
   await page.goto("/");
   await importSmallSchema(page);
@@ -237,9 +260,48 @@ test("every draft can be reached, and a double click acts on one of them only", 
   await bannerOf(page).getByRole("button", { name: "Discard", exact: true }).dblclick();
   await expect(bannerOf(page)).toContainText("(1 table)");
   await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1", "table_1 table_2 table_3"]);
+
+  // From the keyboard, the next draft is answered from the same place.
+  await addEntity(page);
+  await page.waitForTimeout(1_200);
+  await restore(page);
+  await expect(bannerOf(page)).toContainText("(4 tables)");
+  await bannerOf(page).getByRole("button", { name: "Restore draft", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(bannerOf(page)).toContainText("(1 table)");
+  await expect(bannerOf(page).getByRole("button", { name: "Restore draft", exact: true })).toBeFocused();
 });
 
-test("opening a saved project keeps the unsaved work it replaces on offer", async ({ page }) => {
+test("an edit made while the one before it is being stored survives a reload", async ({ page }) => {
+  // A slow disk: every transaction reports back late.
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, "oncomplete")!;
+    Object.defineProperty(IDBTransaction.prototype, "oncomplete", {
+      ...descriptor,
+      set(handler: () => void) {
+        descriptor.set!.call(this, () => setTimeout(handler, 700));
+      },
+    });
+  });
+  await page.goto("/");
+  await addEntity(page);
+  await page.waitForTimeout(1_150);
+  await addEntity(page);
+  await addEntity(page);
+  await page.reload();
+  await expect(bannerOf(page)).toContainText("(3 tables)", { timeout: 10_000 });
+});
+
+test("says so when the browser cannot store the work that a project replaces", async ({ page }) => {
+  await page.addInitScript(() => {
+    IDBObjectStore.prototype.put = () => { throw new DOMException("full", "QuotaExceededError"); };
+  });
+  await openShopOverUnsavedWork(page);
+  await expect(bannerOf(page)).toContainText("(2 tables)");
+  await expect(bannerOf(page)).toContainText("The browser could not store it");
+});
+
+async function openShopOverUnsavedWork(page: Page) {
   await page.route("**/api/auth/me", (route) => route.fulfill({
     json: { ok: true, canEdit: true, editorRole: "editor", canUseAI: false, user: null },
   }));
@@ -257,7 +319,12 @@ test("opening a saved project keeps the unsaved work it replaces on offer", asyn
   await page.locator(".toolbar").getByRole("button", { name: "Open", exact: true }).click();
   await page.getByRole("button", { name: "Open shop" }).click();
   await expect(page.locator(".statusbar")).toContainText("Entities: 0");
+}
+
+test("opening a saved project keeps the unsaved work it replaces on offer", async ({ page }) => {
+  await openShopOverUnsavedWork(page);
   await expect(bannerOf(page)).toContainText("(2 tables)");
+  await expect(bannerOf(page)).not.toContainText("could not store");
   await restore(page);
   await expect(page.locator(".statusbar")).toContainText("Entities: 2");
   await expect(bannerOf(page)).toHaveCount(0);
