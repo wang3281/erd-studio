@@ -71,11 +71,11 @@ test("T1-F02-04: server lockfile resolves patched semver, tsx, and @types/node",
   assert.ok(typesNode && gte(typesNode, "24.19.5"), `Expected @types/node >= 24.19.5, got ${typesNode}`);
 });
 
-test("T1-F02-05: server lockfile updates @openai/codex-sdk to >= 0.178.0", () => {
+test("T1-F02-05: server lockfile updates @openai/codex-sdk to >= 0.180.0", () => {
   const lock = readJson(lockPath);
   const sdk = getTopLevelVersion(lock, "@openai/codex-sdk");
   assert.ok(sdk, "node_modules/@openai/codex-sdk must exist in server/package-lock.json");
-  assert.ok(gte(sdk, "0.178.0"), `Expected @openai/codex-sdk >= 0.178.0, got ${sdk}`);
+  assert.ok(gte(sdk, "0.180.0"), `Expected @openai/codex-sdk >= 0.180.0, got ${sdk}`);
 });
 
 test("T1-F02-06: npm audit --package-lock-only --audit-level=low passes with 0 vulns in server/", () => {

@@ -17,18 +17,18 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.1",
-    "@openai/codex-sdk": "0.179.0",
-    "better-sqlite3": "^11.7.0",
-    "dotenv": "^16.4.5",
+    "@openai/codex-sdk": "0.180.0",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
     "fastify": "^5.12.10"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.19.5",
     "tsx": "^4.23.16",
-    "typescript": "~5.9.3"
+    "typescript": "~6.0.3"
   },
   "allowScripts": {
-    "better-sqlite3@11.10.0": true
+    "better-sqlite3@13.2.0": true
   }
 }

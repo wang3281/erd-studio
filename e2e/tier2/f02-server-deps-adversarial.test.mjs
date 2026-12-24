@@ -50,7 +50,11 @@ test("T2-F02-02: server/package.json declared semver floors prevent downgrade on
   const floors = [
     ["fastify", "5.12.10"],
     ["@fastify/rate-limit", "11.3.1"],
+    ["better-sqlite3", "13.2.0"],
+    ["dotenv", "18.0.10"],
     ["tsx", "4.23.16"],
+    ["typescript", "6.0.3"],
+    ["@types/better-sqlite3", "9.6.0"],
     ["@types/node", "24.19.5"],
   ];
   for (const [name, minVer] of floors) {
@@ -91,14 +95,22 @@ test("T2-F02-04: server lockfile cryptographic integrity and HTTPS registry hygi
   assert.deepEqual(badEntries, [], "Lockfile integrity/resolved violations in server/package-lock.json");
 });
 
-test("T2-F02-05: Node 22+ engine and deferred semver-major compatibility guard", () => {
+test("T2-F02-05: Node 22+ engine, upgraded majors, allowScripts pin, and deferred major guard", () => {
   const pkg = readJson(pkgPath);
   const lock = readJson(lockPath);
 
   assert.equal(pkg.engines?.node, ">=22", "server/package.json must require engines.node >=22");
-  assert.ok(parseSemver(getTopLevelVersion(lock, "better-sqlite3")).major < 13, "better-sqlite3 must stay < 13");
-  assert.ok(parseSemver(getTopLevelVersion(lock, "dotenv")).major < 18, "dotenv must stay < 18");
+  const betterSqliteVer = getTopLevelVersion(lock, "better-sqlite3");
+  assert.ok(betterSqliteVer && parseSemver(betterSqliteVer).major >= 13, "better-sqlite3 must be >= 13");
+  assert.equal(
+    pkg.allowScripts?.[`better-sqlite3@${betterSqliteVer}`],
+    true,
+    `server/package.json allowScripts must pin exact better-sqlite3@${betterSqliteVer}`,
+  );
+  assert.ok(parseSemver(getTopLevelVersion(lock, "dotenv")).major >= 18, "dotenv must be >= 18");
   assert.equal(parseSemver(getTopLevelVersion(lock, "fastify")).major, 5, "fastify must stay 5.x");
+  assert.equal(parseSemver(getTopLevelVersion(lock, "typescript")).major, 6, "typescript must stay 6.x (< 7)");
+  assert.ok(parseSemver(getTopLevelVersion(lock, "@types/node")).major < 26, "@types/node must stay < 26 for Node 22/24 targets");
 });
 
 test("T2-F02-06: CI-exact npm audit --package-lock-only --audit-level=moderate exits 0 in server/", () => {
