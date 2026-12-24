@@ -8,7 +8,7 @@ const ciPath = join(WORKFLOWS_DIR, "ci.yml");
 const codeqlPath = join(WORKFLOWS_DIR, "codeql.yml");
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 
-test("T1-F04-01: all 8 branch-protected GitHub check names are preserved verbatim", () => {
+test("T1-F04-01: all branch-protected GitHub check names and Security E2E job are configured verbatim", () => {
   const ci = parseWorkflow(ciPath);
   const codeql = parseWorkflow(codeqlPath);
 
@@ -16,14 +16,20 @@ test("T1-F04-01: all 8 branch-protected GitHub check names are preserved verbati
   assert.ok(ciJobNames.includes("Client / Node ${{ matrix.node }}"), `Missing Client matrix check name: ${ciJobNames}`);
   assert.ok(ciJobNames.includes("Server / Node ${{ matrix.node }}"), `Missing Server matrix check name: ${ciJobNames}`);
   assert.ok(ciJobNames.includes("Browser E2E / Node 22"), `Missing Browser E2E check name: ${ciJobNames}`);
+  assert.ok(ciJobNames.includes("Security E2E / Node 22"), `Missing Security E2E check name: ${ciJobNames}`);
   assert.ok(ciJobNames.includes("Dependency audit"), `Missing Dependency audit check name: ${ciJobNames}`);
   assert.ok(ciJobNames.includes("Gitleaks"), `Missing Gitleaks check name: ${ciJobNames}`);
 
   // Confirm matrix covers both Node 20 and Node 22 for client & server
   const clientJob = Object.values(ci.jobs).find((j) => j.name === "Client / Node ${{ matrix.node }}");
   const serverJob = Object.values(ci.jobs).find((j) => j.name === "Server / Node ${{ matrix.node }}");
+  const securityE2eJob = Object.values(ci.jobs).find((j) => j.name === "Security E2E / Node 22");
   assert.match(stripYamlComments(clientJob.text), /node:\s*\[\s*20\s*,\s*22\s*\]/, "Client matrix must retain Node [20, 22]");
   assert.match(stripYamlComments(serverJob.text), /node:\s*\[\s*20\s*,\s*22\s*\]/, "Server matrix must retain Node [20, 22]");
+  assert.ok(
+    securityE2eJob.steps.some((s) => /\bnode\s+e2e\/run\.mjs\s+--tier=all\b/.test(s.run ?? "")),
+    "Security E2E job must execute `node e2e/run.mjs --tier=all`",
+  );
 
   const codeqlJobNames = Object.values(codeql.jobs).map((j) => j.name);
   assert.ok(
@@ -40,7 +46,7 @@ test("T1-F04-02: all GitHub Actions across ci.yml and codeql.yml are pinned to 4
     ...codeql.uses.map((u) => ({ file: "codeql.yml", ...u })),
   ];
 
-  assert.ok(allUses.length >= 13, `Expected >= 13 action uses across workflows, found ${allUses.length}`);
+  assert.ok(allUses.length >= 15, `Expected >= 15 action uses across workflows, found ${allUses.length}`);
   const unpinned = allUses.filter((u) => !FULL_SHA_RE.test(u.version));
   assert.deepEqual(
     unpinned.map((u) => `${u.file}:${u.lineNumber} ${u.ref}`),
