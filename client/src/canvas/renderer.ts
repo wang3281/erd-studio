@@ -336,23 +336,27 @@ function drawEntityStatusBadge(
   colors: ColorScheme,
   vp: Viewport,
 ): void {
-  if (!status) return;
+  if (!status || !Object.hasOwn(colors.entityStatus, status)) return;
 
   const badge = getStatusBadgeMetrics(ctx, status, colors, vp);
+  if (!badge) return;
   const boxY = centerY - badge.height / 2;
   const radius = badge.height / 2;
 
   ctx.save();
-  ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = badge.bg;
-  ctx.beginPath();
-  ctx.roundRect(x, boxY, badge.width, badge.height, radius);
-  ctx.fill();
+  try {
+    ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = badge.bg;
+    ctx.beginPath();
+    ctx.roundRect(x, boxY, badge.width, badge.height, radius);
+    ctx.fill();
 
-  ctx.fillStyle = badge.fg;
-  ctx.fillText(badge.label, x + badge.padX, centerY);
-  ctx.restore();
+    ctx.fillStyle = badge.fg;
+    ctx.fillText(badge.label, x + badge.padX, centerY);
+  } finally {
+    ctx.restore();
+  }
 }
 
 function getStatusBadgeMetrics(
@@ -360,19 +364,25 @@ function getStatusBadgeMetrics(
   status: NonNullable<Entity["status"]>,
   colors: ColorScheme,
   vp: Viewport,
-): { label: string; bg: string; fg: string; width: number; height: number; padX: number } {
+): { label: string; bg: string; fg: string; width: number; height: number; padX: number } | null {
+  if (!Object.hasOwn(colors.entityStatus, status)) return null;
+  const style = colors.entityStatus[status];
+
   ctx.save();
-  ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
-  const label = colors.entityStatus[status].label;
-  const labelWidth = ctx.measureText(label).width;
-  ctx.restore();
+  let labelWidth: number;
+  try {
+    ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
+    labelWidth = ctx.measureText(style.label).width;
+  } finally {
+    ctx.restore();
+  }
 
   const padX = 6 * vp.zoom;
   const height = 18 * vp.zoom;
   return {
-    label,
-    bg: colors.entityStatus[status].bg,
-    fg: colors.entityStatus[status].fg,
+    label: style.label,
+    bg: style.bg,
+    fg: style.fg,
     width: labelWidth + padX * 2,
     height,
     padX,
@@ -600,41 +610,44 @@ function drawRelationCardinalityLabel(
   if (!anchor) return null;
 
   ctx.save();
-  ctx.font = scaledFont(FONTS.columnType, vp.zoom);
-  const textW = ctx.measureText(cardinality).width;
-  const padX = 6 * vp.zoom;
-  const boxW = textW + padX * 2;
-  const boxH = 18 * vp.zoom;
-  const radius = 6 * vp.zoom;
-  const offset = 10 * vp.zoom;
-  const boxX = anchor.orientation === "vertical"
-    ? anchor.x + offset - boxW / 2
-    : anchor.x - boxW / 2;
-  const boxY = anchor.orientation === "vertical"
-    ? anchor.y - boxH / 2
-    : anchor.y - offset - boxH / 2;
-  const bounds = { x: boxX, y: boxY, width: boxW, height: boxH };
-  const reservedBounds = expandBounds(bounds, RELATION_LABEL_COLLISION_PADDING * vp.zoom);
-  if (avoidBounds.some((avoid) => rectsOverlap(reservedBounds, avoid))) {
-    return null;
+  try {
+    ctx.font = scaledFont(FONTS.columnType, vp.zoom);
+    const textW = ctx.measureText(cardinality).width;
+    const padX = 6 * vp.zoom;
+    const boxW = textW + padX * 2;
+    const boxH = 18 * vp.zoom;
+    const radius = 6 * vp.zoom;
+    const offset = 10 * vp.zoom;
+    const boxX = anchor.orientation === "vertical"
+      ? anchor.x + offset - boxW / 2
+      : anchor.x - boxW / 2;
+    const boxY = anchor.orientation === "vertical"
+      ? anchor.y - boxH / 2
+      : anchor.y - offset - boxH / 2;
+    const bounds = { x: boxX, y: boxY, width: boxW, height: boxH };
+    const reservedBounds = expandBounds(bounds, RELATION_LABEL_COLLISION_PADDING * vp.zoom);
+    if (avoidBounds.some((avoid) => rectsOverlap(reservedBounds, avoid))) {
+      return null;
+    }
+
+    ctx.fillStyle = colors.entityBg;
+    ctx.beginPath();
+    ctx.roundRect(boxX, boxY, boxW, boxH, radius);
+    ctx.fill();
+
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = Math.max(1, vp.zoom);
+    ctx.beginPath();
+    ctx.roundRect(boxX, boxY, boxW, boxH, radius);
+    ctx.stroke();
+
+    ctx.fillStyle = colors.columnText;
+    ctx.textBaseline = "middle";
+    ctx.fillText(cardinality, boxX + padX, boxY + boxH / 2);
+    return reservedBounds;
+  } finally {
+    ctx.restore();
   }
-
-  ctx.fillStyle = colors.entityBg;
-  ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, radius);
-  ctx.fill();
-
-  ctx.strokeStyle = lineColor;
-  ctx.lineWidth = Math.max(1, vp.zoom);
-  ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, radius);
-  ctx.stroke();
-
-  ctx.fillStyle = colors.columnText;
-  ctx.textBaseline = "middle";
-  ctx.fillText(cardinality, boxX + padX, boxY + boxH / 2);
-  ctx.restore();
-  return reservedBounds;
 }
 
 function expandBounds(bounds: Bounds, padding: number): Bounds {

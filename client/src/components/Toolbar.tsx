@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, type ButtonHTMLAttributes, ty
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { createEntity } from "../core/model/factory";
 import { findEmptyPosition } from "../core/layout/index";
-import { saveProject, exportToJSON, importFromJSON } from "../core/storage/index";
+import { saveProject, exportToJSON, importFromJSONFile } from "../core/storage/index";
 import { generateDDL, type SQLDialect } from "../core/generator/ddl";
 import { generateMermaid } from "../core/generator/mermaid";
 import { generateDBML } from "../core/generator/dbml";
@@ -12,12 +12,14 @@ import { loadAIConfig, getDefaultAIConfig } from "../core/ai/config";
 import { logoutSession, startOAuthLogin } from "../core/auth/index";
 import { Tooltip } from "./Tooltip";
 import { LockToggle } from "./LockToggle";
+import type { ToastTone } from "./Toast";
 import type { Cardinality } from "../core/model/types";
 
 interface ToolbarProps {
   onSave?: () => void | Promise<void>;
   onSaveAs?: () => void;
   onOpenNavigator?: () => void;
+  onNotify?: (message: string, tone?: ToastTone) => void;
 }
 
 function ToolbarIcon({ children }: { children: ReactNode }) {
@@ -98,7 +100,7 @@ function ToolbarButton({
   );
 }
 
-export function Toolbar({ onSave, onSaveAs, onOpenNavigator }: ToolbarProps) {
+export function Toolbar({ onSave, onSaveAs, onOpenNavigator, onNotify }: ToolbarProps) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const canEdit = state.isEditor;
@@ -253,16 +255,28 @@ export function Toolbar({ onSave, onSaveAs, onOpenNavigator }: ToolbarProps) {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".json";
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const text = await file.text();
-      const result = importFromJSON(text);
-      if (result.error) {
-        alert(`Import error: ${result.error}`);
-        return;
+    const reportImportError = (message: string) => {
+      if (onNotify) {
+        onNotify(message, "danger");
+      } else {
+        alert(message);
       }
-      dispatch({ type: "IMPORT_SCHEMA", schema: result.schema });
+    };
+    input.onchange = async () => {
+      try {
+        const file = input.files?.[0];
+        if (!file) return;
+        const result = await importFromJSONFile(file);
+        if (result.error) {
+          reportImportError(`Import error: ${result.error}`);
+          return;
+        }
+        dispatch({ type: "IMPORT_SCHEMA", schema: result.schema });
+      } catch {
+        reportImportError("Import error: Failed to import file");
+      } finally {
+        input.value = "";
+      }
     };
     input.click();
   };
@@ -316,12 +330,23 @@ export function Toolbar({ onSave, onSaveAs, onOpenNavigator }: ToolbarProps) {
 
   const handleSignOut = useCallback(async () => {
     if (!await logoutSession()) {
-      alert("Failed to sign out. Please try again.");
+      const message = "Failed to sign out. Please try again.";
+      if (onNotify) {
+        onNotify(message, "danger");
+      } else {
+        alert(message);
+      }
       return;
     }
-    dispatch({ type: "SET_AI_ACCESS", canUseAI: false, authUserEmail: null, aiAccessStatus: null });
+    dispatch({
+      type: "SET_AI_ACCESS",
+      canUseAI: false,
+      hasOAuthAIAccess: false,
+      authUserEmail: null,
+      aiAccessStatus: null,
+    });
     dispatch({ type: "SET_AUTH", isEditor: false, isAdmin: false });
-  }, [dispatch]);
+  }, [dispatch, onNotify]);
 
   const activeCardinality = state.mode === "addRelation" ? state.addRelationState?.cardinality : null;
 
@@ -492,7 +517,7 @@ export function Toolbar({ onSave, onSaveAs, onOpenNavigator }: ToolbarProps) {
           })
         }
       />
-      <LockToggle />
+      <LockToggle onNotify={onNotify} />
     </div>
   );
 }

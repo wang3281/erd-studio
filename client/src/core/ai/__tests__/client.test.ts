@@ -77,7 +77,7 @@ describe("inferRelationsWithAI", () => {
     await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow("Rate limit");
   });
 
-  it("notifies the app when the AI proxy rejects the cookie session", async () => {
+  it("notifies the app with scope 'all' when the AI proxy rejects the cookie session", async () => {
     const dispatchSpy = vi.spyOn(window, "dispatchEvent");
     globalThis.fetch = mockFetchResponse({ error: "bad api key" }, 401);
 
@@ -85,7 +85,11 @@ describe("inferRelationsWithAI", () => {
       "Sign in or unlock an editor session to use AI infer.",
     );
 
-    expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "erd-auth-fail" }));
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    const event = dispatchSpy.mock.calls[0][0];
+    expect(event).toBeInstanceOf(CustomEvent);
+    expect(event.type).toBe("erd-auth-fail");
+    expect((event as CustomEvent<{ scope: string }>).detail).toEqual({ scope: "all" });
   });
 
   it("does not invalidate the editor session when AI proxy requires a stronger permission", async () => {
@@ -169,5 +173,62 @@ describe("inferRelationsWithAI", () => {
 
     const result = await inferRelationsWithAI(config, makeEntities(), []);
     expect(result.suggestions).toHaveLength(1);
+  });
+
+  it("throws clean format error instead of raw SyntaxError on non-JSON HTTP 200 bodies", async () => {
+    for (const rawBody of ["<html>502 Bad Gateway</html>", "OK", ""]) {
+      globalThis.fetch = vi.fn().mockResolvedValue(
+        new Response(rawBody, { status: 200, headers: { "content-type": "text/html" } }),
+      );
+
+      await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow(
+        "Unexpected API response format",
+      );
+    }
+  });
+
+  it("rejects unexpected JSON envelope shapes cleanly", async () => {
+    for (const badEnvelope of [
+      null,
+      [],
+      {},
+      { choices: null },
+      { choices: "bad" },
+      { choices: [{ message: { content: 123 } }] },
+    ]) {
+      globalThis.fetch = mockFetchResponse(badEnvelope);
+      await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow(
+        "Unexpected API response format",
+      );
+    }
+  });
+
+  it("maps mid-body AbortError thrown during response.json() to timeout/cancel guidance", async () => {
+    const abortError = new DOMException("The body stream was aborted.", "AbortError");
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      json: () => Promise.reject(abortError),
+      text: () => Promise.resolve(""),
+    });
+
+    await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow(
+      "The AI request was cancelled or timed out. Please try again.",
+    );
+  });
+
+  it("throws clear guidance on HTTP 402 and rejects JSON array content", async () => {
+    globalThis.fetch = mockFetchResponse({ error: "disabled" }, 402);
+    await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow(
+      "AI access is not enabled for this account.",
+    );
+
+    globalThis.fetch = mockFetchResponse({
+      choices: [{ message: { content: "[]" } }],
+    });
+    await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow(
+      "AI response is not a valid object",
+    );
   });
 });

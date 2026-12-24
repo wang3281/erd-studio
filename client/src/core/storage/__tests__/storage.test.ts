@@ -6,9 +6,15 @@ import {
   deleteProject,
   exportToJSON,
   importFromJSON,
+  importFromJSONFile,
+  MAX_IMPORT_FILE_BYTES,
+  StorageAuthError,
   StorageConflictError,
 } from "../index";
 import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
+import { generateDDL } from "../../generator/ddl";
+import { generateDBML } from "../../generator/dbml";
+import { generateMermaid } from "../../generator/mermaid";
 import type { ERDSchema } from "../../model/types";
 
 const store: Record<string, string> = {};
@@ -461,5 +467,657 @@ describe("storage", () => {
 
     expect(result.error).toBeNull();
     expect(result.schema.entities[0].columns[0].isUnique).toBeUndefined();
+  });
+
+  describe("SEC-05 JSON import validation & allowlist sanitization", () => {
+    it("rejects viewport: null and invalid viewport shapes cleanly without throwing", async () => {
+      const base = createSchema({ name: "vp-test" });
+
+      const nullVp = importFromJSON(JSON.stringify({ ...base, viewport: null }));
+      expect(nullVp.error).toBe("Invalid viewport geometry");
+      expect(nullVp.schema).toBeNull();
+
+      for (const badViewport of [
+        [],
+        "bad",
+        { x: 0, y: 0, zoom: 0 },
+        { x: 0, y: 0, zoom: -1 },
+        { x: 1e7, y: 0, zoom: 1 },
+        { x: 0, y: -1e7, zoom: 1 },
+        { x: 0, y: 0, zoom: 1e9 },
+      ]) {
+        const res = importFromJSON(JSON.stringify({ ...base, viewport: badViewport }));
+        expect(res.error).toMatch(/viewport/i);
+        expect(res.schema).toBeNull();
+      }
+
+      vi.stubGlobal("fetch", vi.fn(async () =>
+        jsonResponse({ schema: { ...base, viewport: null }, updatedAt: "t1", version: 1 }),
+      ));
+      await expect(loadProject("vp-server-null")).rejects.toThrow(/Invalid project schema:.*viewport/i);
+
+      vi.stubGlobal("fetch", vi.fn(async () =>
+        jsonResponse({ schema: { ...base, version: 2 }, updatedAt: "t1", version: 1 }),
+      ));
+      await expect(loadProject("version-server-bad")).rejects.toThrow(/Invalid project schema:.*version/i);
+    });
+
+    it("rejects root arrays, non-array relations, extreme coordinates/dimensions, and DoS counts", () => {
+      expect(importFromJSON("[]").error).toBe("Invalid schema structure");
+      expect(importFromJSON("null").error).toBe("Invalid schema structure");
+
+      const base = createSchema({ name: "bounds-test" });
+      expect(importFromJSON(JSON.stringify({ ...base, relations: null })).error).toMatch(/relations/i);
+      expect(importFromJSON(JSON.stringify({ ...base, relations: "bad" })).error).toMatch(/relations/i);
+
+      const entity = createEntity({ name: "users" });
+      for (const badEntity of [
+        { ...entity, position: null },
+        { ...entity, position: [] },
+        { ...entity, position: { x: 1_000_001, y: 0 } },
+        { ...entity, position: { x: 0, y: -1_000_001 } },
+        { ...entity, width: 100_001 },
+        { ...entity, height: 100_001 },
+      ]) {
+        const s = { ...base, entities: [badEntity] };
+        expect(importFromJSON(JSON.stringify(s)).error).toMatch(/geometry/i);
+      }
+
+      // > 1,000 entities
+      const tooManyEntities = {
+        ...base,
+        entities: Array.from({ length: 1_001 }, (_, i) => ({
+          id: `e-${i}`,
+          name: `t_${i}`,
+          columns: [],
+          position: { x: 0, y: 0 },
+          width: 200,
+          height: 40,
+        })),
+      };
+      expect(importFromJSON(JSON.stringify(tooManyEntities)).error).toMatch(/too many entities/i);
+
+      // > 500 columns in one entity
+      const tooManyCols = {
+        ...base,
+        entities: [{
+          id: "e-1",
+          name: "wide",
+          columns: Array.from({ length: 501 }, (_, i) => ({
+            id: `c-${i}`,
+            name: `col_${i}`,
+            type: "INT",
+            nullable: true,
+            isPrimaryKey: false,
+            isForeignKey: false,
+          })),
+          position: { x: 0, y: 0 },
+          width: 200,
+          height: 40,
+        }],
+      };
+      expect(importFromJSON(JSON.stringify(tooManyCols)).error).toMatch(/too many columns/i);
+
+      // > 20,000 total columns across valid per-entity counts (41 * 500 = 20,500)
+      const tooManyTotalCols = {
+        ...base,
+        entities: Array.from({ length: 41 }, (_, ei) => ({
+          id: `e-${ei}`,
+          name: `t_${ei}`,
+          columns: Array.from({ length: 500 }, (_, ci) => ({
+            id: `c-${ei}-${ci}`,
+            name: `col_${ci}`,
+            type: "INT",
+            nullable: true,
+            isPrimaryKey: false,
+            isForeignKey: false,
+          })),
+          position: { x: 0, y: 0 },
+          width: 200,
+          height: 40,
+        })),
+      };
+      expect(importFromJSON(JSON.stringify(tooManyTotalCols)).error).toMatch(/too many total columns/i);
+
+      // > 5,000 relations
+      const tooManyRels = {
+        ...base,
+        entities: [entity],
+        relations: Array.from({ length: 5_001 }, (_, i) => ({
+          id: `r-${i}`,
+          sourceEntityId: entity.id,
+          sourceColumnId: "c1",
+          targetEntityId: entity.id,
+          targetColumnId: "c1",
+          cardinality: "1:N",
+          source: "manual",
+        })),
+      };
+      expect(importFromJSON(JSON.stringify(tooManyRels)).error).toMatch(/too many relations/i);
+    });
+
+    it("strips unknown and prototype-pollution keys and coerces/drops malformed optional fields safely for exporters", () => {
+      const raw = `{
+        "version": 1,
+        "name": "strict-sanitize",
+        "__proto__": { "pollutedRoot": true },
+        "constructor": "evil",
+        "extraRoot": 123,
+        "viewport": { "x": 10, "y": 20, "zoom": 1.5, "__proto__": { "pollutedVp": true }, "extraVp": true },
+        "entities": [
+          {
+            "id": "e1",
+            "name": "users",
+            "comment": 12345,
+            "headerColor": "#112233",
+            "status": "modified",
+            "__proto__": { "pollutedEntity": true },
+            "extraEntity": "strip-me",
+            "position": { "x": 5, "y": 15, "extraPos": 99 },
+            "width": 220,
+            "height": 80,
+            "columns": [
+              {
+                "id": "c1",
+                "name": "id",
+                "type": "INT",
+                "nullable": "false",
+                "isPrimaryKey": "yes",
+                "isForeignKey": 1,
+                "isUnique": 1,
+                "isAutoIncrement": "yes",
+                "defaultValue": { "bad": true },
+                "comment": 999,
+                "__proto__": { "pollutedCol": true },
+                "extraCol": "drop-me"
+              },
+              {
+                "id": "c2",
+                "name": "email",
+                "type": "VARCHAR(255)",
+                "nullable": false,
+                "isPrimaryKey": false,
+                "isForeignKey": false,
+                "isUnique": true,
+                "isAutoIncrement": false,
+                "defaultValue": "none",
+                "comment": "User email"
+              }
+            ]
+          },
+          {
+            "id": "e2",
+            "name": "orders",
+            "comment": "Customer orders",
+            "position": { "x": 300, "y": 15 },
+            "width": 220,
+            "height": 80,
+            "columns": [
+              {
+                "id": "c3",
+                "name": "user_id",
+                "type": "INT",
+                "nullable": false,
+                "isPrimaryKey": false,
+                "isForeignKey": true
+              }
+            ]
+          }
+        ],
+        "relations": [
+          null,
+          [],
+          { "id": "bad-card", "sourceEntityId": "e2", "sourceColumnId": "c3", "targetEntityId": "e1", "targetColumnId": "c1", "cardinality": "9:9", "source": "manual" },
+          {
+            "id": "r1",
+            "name": 999,
+            "sourceEntityId": "e2",
+            "sourceColumnId": "c3",
+            "targetEntityId": "e1",
+            "targetColumnId": "c1",
+            "cardinality": "N:1",
+            "source": "ddl",
+            "__proto__": { "pollutedRel": true },
+            "extraRel": "strip-me"
+          }
+        ]
+      }`;
+
+      const result = importFromJSON(raw);
+      expect(result.error).toBeNull();
+      const s = result.schema;
+
+      // No prototype pollution and no extra keys survive
+      expect(({} as Record<string, unknown>).pollutedRoot).toBeUndefined();
+      expect(Object.keys(s).sort()).toEqual(["entities", "name", "relations", "version", "viewport"]);
+      expect(Object.keys(s.viewport).sort()).toEqual(["x", "y", "zoom"]);
+      expect(Object.prototype.hasOwnProperty.call(s, "__proto__")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(s, "constructor")).toBe(false);
+
+      const users = s.entities[0];
+      expect(Object.prototype.hasOwnProperty.call(users, "extraEntity")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(users, "__proto__")).toBe(false);
+      expect(Object.keys(users.position).sort()).toEqual(["x", "y"]);
+      expect(users.comment).toBeUndefined();
+      expect(users.headerColor).toBe("#112233");
+      expect(users.status).toBe("modified");
+      expect(s.entities[1].comment).toBe("Customer orders");
+
+      const c1 = users.columns[0];
+      expect(Object.prototype.hasOwnProperty.call(c1, "extraCol")).toBe(false);
+      expect(c1.nullable).toBe(true);
+      expect(c1.isPrimaryKey).toBe(false);
+      expect(c1.isForeignKey).toBe(false);
+      expect(c1.isUnique).toBeUndefined();
+      expect(c1.isAutoIncrement).toBeUndefined();
+      expect(c1.defaultValue).toBeUndefined();
+      expect(c1.comment).toBeUndefined();
+
+      const c2 = users.columns[1];
+      expect(c2.nullable).toBe(false);
+      expect(c2.isUnique).toBe(true);
+      expect(c2.isAutoIncrement).toBe(false);
+      expect(c2.defaultValue).toBe("none");
+      expect(c2.comment).toBe("User email");
+
+      expect(s.relations).toHaveLength(1);
+      expect(s.relations[0].name).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(s.relations[0], "extraRel")).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(s.relations[0], "__proto__")).toBe(false);
+
+      // Downstream exporters succeed with zero TypeErrors
+      expect(() => generateDDL(s, { dialect: "postgresql" })).not.toThrow();
+      expect(() => generateDDL(s, { dialect: "mysql" })).not.toThrow();
+      expect(() => generateDBML(s)).not.toThrow();
+      expect(() => generateMermaid(s)).not.toThrow();
+    });
+
+    it("importFromJSONFile enforces the 5 MB size cap before calling file.text() and catches read errors", async () => {
+      const textSpy = vi.fn(async () => JSON.stringify(createSchema({ name: "oversize" })));
+      const oversized = await importFromJSONFile({
+        size: MAX_IMPORT_FILE_BYTES + 1,
+        text: textSpy,
+      });
+      expect(oversized.error).toMatch(/5 MB|size limit/i);
+      expect(oversized.schema).toBeNull();
+      expect(textSpy).not.toHaveBeenCalled();
+
+      const validAtLimit = await importFromJSONFile({
+        size: MAX_IMPORT_FILE_BYTES,
+        text: async () => JSON.stringify(createSchema({ name: "at-limit" })),
+      });
+      expect(validAtLimit.error).toBeNull();
+      expect(validAtLimit.schema.name).toBe("at-limit");
+
+      const readFailed = await importFromJSONFile({
+        size: 128,
+        text: async () => { throw new Error("disk read failure"); },
+      });
+      expect(readFailed.error).toBe("Failed to read file");
+      expect(readFailed.schema).toBeNull();
+    });
+
+    it("rejects non-finite, negative, or undefined file.size without reading, spoofed small file.size, maxBytes=NaN, and subnormal viewport zoom", async () => {
+      for (const badSize of [Number.NaN, -1, Number.NEGATIVE_INFINITY, undefined]) {
+        const textSpy = vi.fn(async () => JSON.stringify(createSchema({ name: "bad-size" })));
+        const res = await importFromJSONFile({
+          size: badSize as unknown as number,
+          text: textSpy,
+        });
+        expect(res.error).toBe("Invalid file size");
+        expect(res.schema).toBeNull();
+        expect(textSpy).not.toHaveBeenCalled();
+      }
+
+      // Spoofed small file.size whose actual text exceeds 5 MiB UTF-8
+      const hugePayload = JSON.stringify({
+        ...createSchema({ name: "a".repeat(MAX_IMPORT_FILE_BYTES + 128) }),
+      });
+      const spoofed = await importFromJSONFile({
+        size: 10,
+        text: async () => hugePayload,
+      });
+      expect(spoofed.error).toBe("File exceeds the 5 MB size limit");
+      expect(spoofed.schema).toBeNull();
+
+      // Invalid maxBytes falls back to MAX_IMPORT_FILE_BYTES
+      const textSpyNaN = vi.fn(async () => JSON.stringify(createSchema({ name: "nan-max" })));
+      const nanMaxRes = await importFromJSONFile(
+        { size: MAX_IMPORT_FILE_BYTES + 1, text: textSpyNaN },
+        Number.NaN,
+      );
+      expect(nanMaxRes.error).toBe("File exceeds the 5 MB size limit");
+      expect(nanMaxRes.schema).toBeNull();
+      expect(textSpyNaN).not.toHaveBeenCalled();
+
+      // Subnormal viewport.zoom rejected, realistic tiny zoom (1e-5) accepted
+      const base = createSchema({ name: "zoom-floor" });
+      const subnormal = importFromJSON(JSON.stringify({ ...base, viewport: { x: 0, y: 0, zoom: 1e-320 } }));
+      expect(subnormal.error).toBe("Invalid viewport geometry");
+      expect(subnormal.schema).toBeNull();
+
+      const tinyValid = importFromJSON(JSON.stringify({ ...base, viewport: { x: 0, y: 0, zoom: 1e-5 } }));
+      expect(tinyValid.error).toBeNull();
+      expect(tinyValid.schema.viewport.zoom).toBe(1e-5);
+    });
+  });
+
+  describe("BUG-08 ETag fallback, weak ETags & requested-name cache keying", () => {
+    it("preserves :version fallback when reverse proxy strips ETag header on load and save", async () => {
+      const schema = createSchema({ name: "no-etag-proxy" });
+      projects.set(schema.name, { schema, updatedAt: "t1", version: 3 });
+
+      const baseFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await baseFetch(input, init);
+        const strippedHeaders = new Headers(res.headers);
+        strippedHeaders.delete("ETag");
+        return new Response(await res.text(), {
+          status: res.status,
+          headers: strippedHeaders,
+        });
+      }));
+
+      const loaded = await loadProject(schema.name);
+      expect(loaded).not.toBeNull();
+
+      await expect(saveProject({ ...loaded!, viewport: { x: 10, y: 0, zoom: 1 } })).resolves.toBeUndefined();
+      expect(projects.get(schema.name)?.version).toBe(4);
+
+      await expect(saveProject({ ...loaded!, viewport: { x: 20, y: 0, zoom: 1 } })).resolves.toBeUndefined();
+      expect(projects.get(schema.name)?.version).toBe(5);
+    });
+
+    it("unwraps weak W/ ETags cleanly on load and save", async () => {
+      const schema = createSchema({ name: "weak-etag-proj" });
+      projects.set(schema.name, { schema, updatedAt: "t1", version: 1 });
+
+      const baseFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await baseFetch(input, init);
+        const headers = new Headers(res.headers);
+        const etag = headers.get("ETag");
+        if (etag) headers.set("ETag", `W/${etag}`);
+        return new Response(await res.text(), {
+          status: res.status,
+          headers,
+        });
+      }));
+
+      const loaded = await loadProject(schema.name);
+      expect(loaded).not.toBeNull();
+      await expect(saveProject({ ...loaded!, viewport: { x: 42, y: 0, zoom: 1 } })).resolves.toBeUndefined();
+      expect(projects.get(schema.name)?.version).toBe(2);
+    });
+
+    it("keys loaded validator by requested project name rather than internal schema.name", async () => {
+      const internalSchema = createSchema({ name: "other-internal-name" });
+      projects.set("requested-key", { schema: internalSchema, updatedAt: "t-req", version: 1 });
+      projects.set("other-internal-name", {
+        schema: createSchema({ name: "other-internal-name" }),
+        updatedAt: "t-req",
+        version: 1,
+      });
+
+      const loaded = await loadProject("requested-key");
+      expect(loaded).not.toBeNull();
+
+      // Saving back to "requested-key" uses the cached validator and succeeds
+      await expect(saveProject({ ...loaded!, name: "requested-key" })).resolves.toBeUndefined();
+      expect(projects.get("requested-key")?.version).toBe(2);
+
+      // "other-internal-name" must NOT have received "requested-key"'s validator
+      await expect(saveProject(internalSchema)).rejects.toBeInstanceOf(StorageConflictError);
+      expect(projects.get("other-internal-name")?.version).toBe(1);
+    });
+
+    it("falls back to { updatedAt, version } when ETag is quoted whitespace, wildcard, or malformed", async () => {
+      const malformedETags = [
+        '"   "',
+        'W/"   "',
+        '"unterminated',
+        '"abc\\"',
+        '"a"b"',
+        "*",
+        "W/bare",
+      ];
+
+      const baseFetch = globalThis.fetch;
+      for (let i = 0; i < malformedETags.length; i++) {
+        const badEtag = malformedETags[i];
+        const projName = `malformed-etag-${i}`;
+        const schema = createSchema({ name: projName });
+        projects.set(projName, { schema, updatedAt: `t-init-${i}`, version: 2 });
+
+        vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const res = await baseFetch(input, init);
+          const headers = new Headers(res.headers);
+          headers.set("ETag", badEtag);
+          return new Response(await res.text(), {
+            status: res.status,
+            headers,
+          });
+        }));
+
+        const loaded = await loadProject(projName);
+        expect(loaded).not.toBeNull();
+
+        await expect(
+          saveProject({ ...loaded!, viewport: { x: i + 1, y: 0, zoom: 1 } }),
+        ).resolves.toBeUndefined();
+        expect(projects.get(projName)?.version).toBe(3);
+      }
+    });
+
+    it("clears stale cached validator when saveProject receives 200 without valid ETag or updatedAt", async () => {
+      const schema = createSchema({ name: "no-validator-save" });
+      await saveProject(schema);
+      const loaded = await loadProject(schema.name);
+      expect(loaded).not.toBeNull();
+
+      let observedHeaders: Headers | null = null;
+      const baseFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "PUT") {
+          observedHeaders = new Headers(init?.headers);
+          if (observedHeaders.has("If-Match")) {
+            // Simulate a 200 save response stripped of ETag and updatedAt
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+        }
+        return baseFetch(input, init);
+      }));
+
+      await saveProject({ ...loaded!, viewport: { x: 11, y: 0, zoom: 1 } });
+
+      // Next save must NOT reuse the stale pre-save If-Match validator
+      await expect(
+        saveProject({ ...loaded!, viewport: { x: 22, y: 0, zoom: 1 } }),
+      ).rejects.toBeInstanceOf(StorageConflictError);
+      expect(observedHeaders!.get("If-Match")).toBeNull();
+      expect(observedHeaders!.get("If-None-Match")).toBe("*");
+    });
+  });
+
+  describe("BUG-01 separated loaded/listed caches and createOnly saves", () => {
+    it("listProjects() never authorizes saveProject() to overwrite an unloaded server project", async () => {
+      const existing = createSchema({ name: "listed-only-proj" });
+      projects.set(existing.name, { schema: existing, updatedAt: "t1", version: 1 });
+
+      await listProjects();
+
+      const replacement = { ...existing, viewport: { x: 555, y: 0, zoom: 1 } };
+      await expect(saveProject(replacement)).rejects.toBeInstanceOf(StorageConflictError);
+      expect(projects.get(existing.name)?.schema.viewport.x).toBe(0);
+    });
+
+    it("listProjects() never overwrites an already-loaded project validator", async () => {
+      const schema = createSchema({ name: "loaded-vs-listed" });
+      await saveProject(schema);
+      const loaded = await loadProject(schema.name);
+      expect(loaded).not.toBeNull();
+
+      // External update happens on server, then user opens project list
+      projects.set(schema.name, {
+        schema: { ...schema, viewport: { x: 300, y: 0, zoom: 1 } },
+        updatedAt: "external",
+        version: 2,
+      });
+      await listProjects();
+
+      // Saving the stale loaded copy must still reject with StorageConflictError
+      await expect(saveProject({ ...loaded!, viewport: { x: 99, y: 0, zoom: 1 } })).rejects.toBeInstanceOf(
+        StorageConflictError,
+      );
+      expect(projects.get(schema.name)?.schema.viewport.x).toBe(300);
+    });
+
+    it("saveProject with { createOnly: true } rejects existing loaded project without corrupting its loaded validator", async () => {
+      const schema = createSchema({ name: "existing-create-only" });
+      await saveProject(schema);
+      const loaded = await loadProject(schema.name);
+      expect(loaded).not.toBeNull();
+
+      // createOnly must send If-None-Match: * and fail with 409 even though it is loaded
+      await expect(
+        saveProject({ ...loaded!, viewport: { x: 777, y: 0, zoom: 1 } }, { createOnly: true }),
+      ).rejects.toBeInstanceOf(StorageConflictError);
+      expect(projects.get(schema.name)?.schema.viewport.x).toBe(0);
+
+      // Subsequent normal save still succeeds using the preserved loaded validator
+      await expect(
+        saveProject({ ...loaded!, viewport: { x: 88, y: 0, zoom: 1 } }),
+      ).resolves.toBeUndefined();
+      expect(projects.get(schema.name)?.schema.viewport.x).toBe(88);
+    });
+
+    it("saveProject syncs listedProjectVersions and deleteProject clears both caches", async () => {
+      const schema = createSchema({ name: "sync-and-delete" });
+      projects.set(schema.name, { schema, updatedAt: "t0", version: 1 });
+      await listProjects();
+      const loaded = await loadProject(schema.name);
+      expect(loaded).not.toBeNull();
+
+      // Save bumps version to 2
+      await saveProject({ ...loaded!, viewport: { x: 12, y: 0, zoom: 1 } });
+      // Delete succeeds with updated validator
+      await deleteProject(schema.name);
+      expect(projects.has(schema.name)).toBe(false);
+
+      // Recreating with same name succeeds as create-only (both caches cleared)
+      await expect(saveProject(schema)).resolves.toBeUndefined();
+      expect(projects.get(schema.name)?.version).toBe(1);
+    });
+
+    it("deleteProject uses fresh listedProjectVersions after external update while saveProject stays isolated on stale loadedProjectVersions", async () => {
+      const schema = createSchema({ name: "projA" });
+      projects.set("projA", { schema, updatedAt: "t1", version: 1 });
+
+      const loaded = await loadProject("projA");
+      expect(loaded).not.toBeNull();
+
+      // External update bumps projA to v2
+      projects.set("projA", {
+        schema: { ...schema, viewport: { x: 50, y: 0, zoom: 1 } },
+        updatedAt: "t2",
+        version: 2,
+      });
+
+      // Refresh project list -> listedProjectVersions updates to v2, loadedProjectVersions remains v1
+      await listProjects();
+
+      // Saving stale loaded projA MUST still send v1 and fail with 409
+      await expect(
+        saveProject({ ...loaded!, viewport: { x: 99, y: 0, zoom: 1 } }),
+      ).rejects.toBeInstanceOf(StorageConflictError);
+      expect(projects.get("projA")?.version).toBe(2);
+
+      // Deleting projA uses fresh listedProjectVersions (v2) and succeeds
+      await expect(deleteProject("projA")).resolves.toBeUndefined();
+      expect(projects.has("projA")).toBe(false);
+    });
+
+    it("handles null entries in /api/projects cleanly without throwing in listProjects or deleteProject", async () => {
+      const okSchema = createSchema({ name: "ok" });
+      projects.set("ok", { schema: okSchema, updatedAt: "t1", version: 1 });
+
+      const baseFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/api/projects" && (init?.method ?? "GET") === "GET") {
+          return jsonResponse({
+            projects: [null, { name: "ok", updatedAt: "t1", version: 1 }],
+          });
+        }
+        return baseFetch(input, init);
+      }));
+
+      await expect(deleteProject("uncached")).resolves.toBeUndefined();
+      await expect(deleteProject("ok")).resolves.toBeUndefined();
+      expect(projects.has("ok")).toBe(false);
+    });
+
+    it("CLI-BUG-02 & CLI-GAP-02: HTTP 401 on saveProject, deleteProject, and listProjects dispatches scope='editor' CustomEvent and preserves cached validators", async () => {
+      const dispatchedEvents: Event[] = [];
+      const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: {
+          dispatchEvent: (event: Event) => {
+            dispatchedEvents.push(event);
+            return true;
+          },
+        },
+      });
+
+      try {
+        // Seed and load a project so both loadedProjectVersions and listedProjectVersions are populated
+        const schema = createSchema({ name: "auth-401-proj" });
+        await saveProject(schema);
+        await listProjects();
+        const loaded = await loadProject(schema.name);
+        expect(loaded).not.toBeNull();
+
+        const baseFetch = globalThis.fetch;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => jsonResponse({ ok: false, error: "editor permission required" }, 401)),
+        );
+
+        // 1. saveProject 401 -> StorageAuthError + CustomEvent('erd-auth-fail', { detail: { scope: 'editor' } })
+        await expect(
+          saveProject({ ...loaded!, viewport: { x: 11, y: 22, zoom: 1 } }),
+        ).rejects.toBeInstanceOf(StorageAuthError);
+
+        // 2. deleteProject 401 -> StorageAuthError + CustomEvent('erd-auth-fail', { detail: { scope: 'editor' } })
+        await expect(deleteProject(schema.name)).rejects.toBeInstanceOf(StorageAuthError);
+
+        // 3. listProjects 401 -> Error + CustomEvent('erd-auth-fail', { detail: { scope: 'editor' } })
+        await expect(listProjects()).rejects.toThrow("Failed to list projects (401)");
+
+        expect(dispatchedEvents).toHaveLength(3);
+        for (const event of dispatchedEvents) {
+          expect(event).toBeInstanceOf(CustomEvent);
+          expect(event.type).toBe("erd-auth-fail");
+          expect((event as CustomEvent<{ scope: string }>).detail).toEqual({ scope: "editor" });
+        }
+
+        // Restoring healthy server proves cached validators were NOT corrupted by the 401 failures
+        vi.stubGlobal("fetch", baseFetch);
+        await expect(
+          saveProject({ ...loaded!, viewport: { x: 44, y: 55, zoom: 1 } }),
+        ).resolves.toBeUndefined();
+        expect(projects.get(schema.name)?.schema.viewport.x).toBe(44);
+        expect(projects.get(schema.name)?.version).toBe(2);
+      } finally {
+        if (originalWindowDescriptor) {
+          Object.defineProperty(globalThis, "window", originalWindowDescriptor);
+        } else {
+          Reflect.deleteProperty(globalThis, "window");
+        }
+      }
+    });
   });
 });

@@ -48,6 +48,11 @@ export function withHistory(
         mode: "select",
         addRelationState: null,
         selection: { type: "none" },
+        persistence: {
+          ...state.persistence,
+          dirty: true,
+          saveState: "idle",
+        },
       };
     }
 
@@ -62,13 +67,25 @@ export function withHistory(
         mode: "select",
         addRelationState: null,
         selection: { type: "none" },
+        persistence: {
+          ...state.persistence,
+          dirty: true,
+          saveState: "idle",
+        },
       };
     }
 
     const newState = baseReducer(state, action);
+    if (newState === state) return state;
 
-    if (action.type === "SET_SCHEMA_NAME") {
-      const rebaseName = (schema: AppState["schema"]) => ({ ...schema, name: action.name });
+    const rebasedName =
+      action.type === "SET_SCHEMA_NAME"
+        ? action.name
+        : action.type === "MARK_SAVED"
+          ? action.name
+          : undefined;
+    if (rebasedName !== undefined) {
+      const rebaseName = (schema: AppState["schema"]) => ({ ...schema, name: rebasedName });
       return {
         ...newState,
         history: state.history.map(rebaseName),

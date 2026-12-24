@@ -7,11 +7,30 @@ import { COLORS } from "../constants";
 function createMockContext() {
   const fillTextCalls: Array<{ text: string; fillStyle: string; font: string; args: unknown[] }> = [];
   const fillRectCalls: Array<{ fillStyle: string; args: unknown[] }> = [];
+  const stateStack: Array<{ fillStyle: string; strokeStyle: string; font: string }> = [];
+  const stackMetrics = { saveCount: 0, restoreCount: 0, depth: 0, minDepth: 0 };
   const roundRect = vi.fn();
   const arc = vi.fn();
   let fillStyle = "";
   let strokeStyle = "";
   let font = "";
+
+  const save = vi.fn(() => {
+    stateStack.push({ fillStyle, strokeStyle, font });
+    stackMetrics.saveCount += 1;
+    stackMetrics.depth += 1;
+  });
+  const restore = vi.fn(() => {
+    stackMetrics.restoreCount += 1;
+    stackMetrics.depth -= 1;
+    stackMetrics.minDepth = Math.min(stackMetrics.minDepth, stackMetrics.depth);
+    const saved = stateStack.pop();
+    if (saved) {
+      fillStyle = saved.fillStyle;
+      strokeStyle = saved.strokeStyle;
+      font = saved.font;
+    }
+  });
 
   const fillText = vi.fn((...args: unknown[]) => {
     fillTextCalls.push({ text: String(args[0]), fillStyle, font, args });
@@ -26,8 +45,8 @@ function createMockContext() {
     beginPath: vi.fn(),
     roundRect,
     fill: vi.fn(),
-    restore: vi.fn(),
-    save: vi.fn(),
+    restore,
+    save,
     stroke: vi.fn(),
     clip: vi.fn(),
     moveTo: vi.fn(),
@@ -58,7 +77,15 @@ function createMockContext() {
     set: (value: string) => { font = value; },
   });
 
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, fillText, fillTextCalls, fillRectCalls, roundRect, arc };
+  return {
+    ctx: ctx as unknown as CanvasRenderingContext2D,
+    fillText,
+    fillTextCalls,
+    fillRectCalls,
+    roundRect,
+    arc,
+    stackMetrics,
+  };
 }
 
 function buildTwoEntitySchema(opts: { cardinality?: "1:N" | "N:1" | "N:M" | "1:1" } = {}) {
@@ -352,5 +379,80 @@ describe("render", () => {
     expect(fillTextCalls.some((call) => call.text === "2 columns" && call.font.includes("10px"))).toBe(true);
     expect(fillTextCalls.some((call) => call.text === "customer_id")).toBe(false);
     expect(fillTextCalls.some((call) => call.text === "uuid")).toBe(false);
+  });
+
+  it("balances ctx.save() and ctx.restore() when overlapping cardinality labels are skipped (BUG-05)", () => {
+    const { schema } = buildParallelRelationSchema();
+    const { ctx, fillTextCalls, stackMetrics } = createMockContext();
+    ctx.font = "16px sentinel-font";
+
+    render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
+
+    expect(fillTextCalls.filter((call) => call.text === "N:1")).toHaveLength(1);
+    expect(stackMetrics.saveCount).toBeGreaterThan(0);
+    expect(stackMetrics.saveCount).toBe(stackMetrics.restoreCount);
+    expect(stackMetrics.depth).toBe(0);
+    expect(stackMetrics.minDepth).toBe(0);
+  });
+
+  it("does not leak canvas context stack across repeated frames with identical colliding routes", () => {
+    const { schema, relations } = buildParallelRelationSchema();
+    const { ctx, stackMetrics } = createMockContext();
+
+    const injected = new Map<string, RouteResult>();
+    for (const rel of relations) {
+      injected.set(rel.id, {
+        srcSide: "right",
+        tgtSide: "left",
+        points: [
+          { x: 100, y: 200 },
+          { x: 300, y: 200 },
+        ],
+      });
+    }
+
+    for (let frame = 0; frame < 5; frame++) {
+      render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800, COLORS, true, undefined, injected);
+      expect(stackMetrics.saveCount).toBe(stackMetrics.restoreCount);
+      expect(stackMetrics.depth).toBe(0);
+      expect(stackMetrics.minDepth).toBe(0);
+    }
+  });
+
+  it("balances ctx.save() and ctx.restore() when a hovered relation pin overlaps its cardinality label", () => {
+    const { schema, relation } = buildTwoEntitySchema();
+    const { ctx, stackMetrics } = createMockContext();
+
+    const injected = new Map<string, RouteResult>();
+    injected.set(relation.id, {
+      srcSide: "right",
+      tgtSide: "left",
+      points: [
+        { x: 100, y: 200 },
+        { x: 140, y: 200 },
+      ],
+    });
+
+    render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1200, 800, COLORS, true, relation.id, injected);
+
+    expect(stackMetrics.saveCount).toBe(stackMetrics.restoreCount);
+    expect(stackMetrics.depth).toBe(0);
+    expect(stackMetrics.minDepth).toBe(0);
+  });
+
+  it("ignores invalid or prototype-key runtime entity.status values without throwing or leaking context stack", () => {
+    for (const badStatus of ["unknown", "toString", "__proto__", "constructor"]) {
+      const { schema, entity } = buildSingleEntitySchema();
+      entity.status = badStatus as never;
+      const { ctx, fillTextCalls, stackMetrics } = createMockContext();
+
+      expect(() =>
+        render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1200, 800),
+      ).not.toThrow();
+      expect(fillTextCalls.some((call) => call.text === "undefined")).toBe(false);
+      expect(stackMetrics.saveCount).toBe(stackMetrics.restoreCount);
+      expect(stackMetrics.depth).toBe(0);
+      expect(stackMetrics.minDepth).toBe(0);
+    }
   });
 });

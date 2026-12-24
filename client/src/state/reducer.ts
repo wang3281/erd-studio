@@ -19,8 +19,32 @@ function detectSystemTheme(): "light" | "dark" {
   return "light";
 }
 
-function aiAccessGrantAllowsAI(status: string | null): boolean {
-  return status === "enabled";
+export interface OAuthAIAccessSessionLike {
+  serverReachable: boolean;
+  canUseAI: boolean;
+  editorRole: "admin" | "editor" | null;
+  aiAccessGrant: { status: string; expiresAt?: string | null } | null;
+}
+
+function isActiveOAuthGrant(
+  grant: OAuthAIAccessSessionLike["aiAccessGrant"],
+  nowMs = Date.now(),
+): boolean {
+  if (!grant || grant.status !== "enabled") return false;
+  if (!grant.expiresAt) return true;
+  const expiresAtMs = Date.parse(grant.expiresAt);
+  return Number.isFinite(expiresAtMs) && expiresAtMs > nowMs;
+}
+
+export function deriveOAuthAIAccess(
+  info: OAuthAIAccessSessionLike,
+  nowMs = Date.now(),
+): boolean {
+  if (!info.serverReachable || !info.canUseAI) return false;
+  if (info.editorRole === "admin") {
+    return isActiveOAuthGrant(info.aiAccessGrant, nowMs);
+  }
+  return true;
 }
 
 export function createInitialState(): AppState {
@@ -32,9 +56,11 @@ export function createInitialState(): AppState {
     theme: detectSystemTheme(),
     isEditor: false,
     isAdmin: false,
+    hasOAuthAIAccess: false,
     canUseAI: false,
     authUserEmail: null,
     aiAccessStatus: null,
+    documentGeneration: 0,
     persistence: {
       serverReachable: null,
       dirty: false,
@@ -219,6 +245,11 @@ function reduceCore(state: AppState, action: Action): AppState {
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
+        documentGeneration: state.documentGeneration + 1,
+        persistence: {
+          ...state.persistence,
+          hasPersistedProject: false,
+        },
       };
 
     case "APPLY_SCHEMA_DIFF":
@@ -295,6 +326,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
+        documentGeneration: state.documentGeneration + 1,
         persistence: {
           ...state.persistence,
           dirty: false,
@@ -313,6 +345,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
+        documentGeneration: state.documentGeneration + 1,
         persistence: {
           ...state.persistence,
           dirty: true,
@@ -346,16 +379,24 @@ function reduceCore(state: AppState, action: Action): AppState {
         ...state,
         isEditor: action.isEditor,
         isAdmin: action.isAdmin,
-        canUseAI: action.isAdmin || aiAccessGrantAllowsAI(state.aiAccessStatus),
+        canUseAI: action.isAdmin || state.hasOAuthAIAccess,
       };
 
-    case "SET_AI_ACCESS":
+    case "SET_AI_ACCESS": {
+      const hasOAuthAIAccess =
+        action.hasOAuthAIAccess ??
+        (action.canUseAI &&
+          (action.aiAccessStatus === null
+            ? !state.isAdmin
+            : action.aiAccessStatus === "enabled"));
       return {
         ...state,
-        canUseAI: action.canUseAI || state.isAdmin,
+        hasOAuthAIAccess,
+        canUseAI: hasOAuthAIAccess || state.isAdmin,
         authUserEmail: action.authUserEmail,
         aiAccessStatus: action.aiAccessStatus,
       };
+    }
 
     case "SET_SERVER_REACHABLE":
       return {
@@ -367,6 +408,12 @@ function reduceCore(state: AppState, action: Action): AppState {
       };
 
     case "SET_SAVE_STATE":
+      if (
+        action.documentGeneration !== undefined &&
+        action.documentGeneration !== state.documentGeneration
+      ) {
+        return state;
+      }
       return {
         ...state,
         persistence: {
@@ -375,16 +422,29 @@ function reduceCore(state: AppState, action: Action): AppState {
         },
       };
 
-    case "MARK_SAVED":
+    case "MARK_SAVED": {
+      if (
+        action.documentGeneration !== undefined &&
+        action.documentGeneration !== state.documentGeneration
+      ) {
+        return state;
+      }
+      const isCurrent = !action.savedSchema || state.schema === action.savedSchema;
+      const schema =
+        action.name !== undefined && action.name !== state.schema.name
+          ? { ...state.schema, name: action.name }
+          : state.schema;
       return {
         ...state,
+        schema,
         persistence: {
           ...state.persistence,
-          dirty: false,
+          dirty: isCurrent ? false : true,
           hasPersistedProject: true,
-          saveState: "saved",
+          saveState: isCurrent ? "saved" : "idle",
         },
       };
+    }
 
     default:
       return state;
@@ -407,8 +467,6 @@ const SCHEMA_MUTATION_ACTIONS = new Set<Action["type"]>([
   "SET_SCHEMA_NAME",
   "AUTO_LAYOUT",
   "APPLY_AI_RELATIONS",
-  "UNDO",
-  "REDO",
 ]);
 
 export function reducer(state: AppState, action: Action): AppState {

@@ -9,6 +9,7 @@ const SHORTCUTS = [
   ["Save", "Cmd/Ctrl + S"],
   ["Save As", "Cmd/Ctrl + Shift + S"],
   ["Open projects", "Cmd/Ctrl + O"],
+  ["Find entity", "Cmd/Ctrl + K"],
   ["Undo", "Cmd/Ctrl + Z"],
   ["Redo", "Cmd/Ctrl + Shift + Z"],
   ["Help", "?"],

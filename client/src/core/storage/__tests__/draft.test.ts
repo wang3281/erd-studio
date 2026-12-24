@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import {
   clearBrowserDraft,
@@ -102,5 +102,147 @@ describe("browser draft storage", () => {
     });
     expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(false);
     expect(await loadBrowserDraft()).toBeNull();
+  });
+
+  it("CLI-GAP-04: resets failed open cache on request.onerror so subsequent opens retry cleanly", async () => {
+    let openCalls = 0;
+    const realFactory = new IDBFactory();
+    setDraftStorageFactory({
+      open: (name, version) => {
+        openCalls += 1;
+        if (openCalls === 1) {
+          const req = {} as IDBOpenDBRequest;
+          queueMicrotask(() => {
+            req.onerror?.(new Event("error"));
+          });
+          return req;
+        }
+        return realFactory.open(name, version);
+      },
+    });
+
+    expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(false);
+    expect(openCalls).toBe(1);
+
+    // Cached promise was cleared on failed open, so the second attempt opens the healthy DB
+    expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: true })).toBe(true);
+    expect(openCalls).toBe(2);
+    const loaded = await loadBrowserDraft();
+    expect(loaded?.fromServerProject).toBe(true);
+  });
+
+  it("CLI-GAP-04: degrades cleanly without hanging on request.onblocked", async () => {
+    let openCalls = 0;
+    setDraftStorageFactory({
+      open: () => {
+        openCalls += 1;
+        const req = {} as IDBOpenDBRequest;
+        queueMicrotask(() => {
+          req.onblocked?.(new Event("blocked") as IDBVersionChangeEvent);
+        });
+        return req;
+      },
+    });
+
+    expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(false);
+    expect(await loadBrowserDraft()).toBeNull();
+    expect(openCalls).toBe(2);
+  });
+
+  it("CLI-GAP-04: resolves false cleanly on tx.onerror and tx.onabort (QuotaExceededError)", async () => {
+    for (const eventKind of ["onerror", "onabort"] as const) {
+      setDraftStorageFactory({
+        open: () => {
+          const fakeDb = {
+            transaction: () => {
+              const tx = {
+                objectStore: () => ({
+                  put: () => ({ result: undefined }) as IDBRequest,
+                }),
+                oncomplete: null as ((ev: Event) => void) | null,
+                onerror: null as ((ev: Event) => void) | null,
+                onabort: null as ((ev: Event) => void) | null,
+                error: new DOMException("Quota exceeded", "QuotaExceededError"),
+              };
+              queueMicrotask(() => {
+                tx[eventKind]?.(new Event(eventKind === "onerror" ? "error" : "abort"));
+              });
+              return tx as unknown as IDBTransaction;
+            },
+            close: () => {},
+            onversionchange: null as ((ev: IDBVersionChangeEvent) => void) | null,
+          } as unknown as IDBDatabase;
+          const req = { result: fakeDb } as unknown as IDBOpenDBRequest;
+          queueMicrotask(() => {
+            req.onsuccess?.(new Event("success"));
+          });
+          return req;
+        },
+      });
+
+      expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(false);
+    }
+  });
+
+  it("CLI-GAP-04: closes DB and re-opens cleanly after db.onversionchange", async () => {
+    let openCalls = 0;
+    const closeSpy = vi.fn();
+    let capturedDb: IDBDatabase | null = null;
+    const realFactory = new IDBFactory();
+
+    setDraftStorageFactory({
+      open: (name, version) => {
+        openCalls += 1;
+        const req = realFactory.open(name, version);
+        const callIndex = openCalls;
+        req.addEventListener("success", () => {
+          if (callIndex === 1) {
+            capturedDb = req.result;
+            const origClose = capturedDb.close.bind(capturedDb);
+            capturedDb.close = () => {
+              closeSpy();
+              origClose();
+            };
+          }
+        });
+        return req;
+      },
+    });
+
+    expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(true);
+    expect(openCalls).toBe(1);
+    expect(capturedDb).not.toBeNull();
+
+    // Simulate another tab upgrading the database version
+    capturedDb!.onversionchange?.(new Event("versionchange") as IDBVersionChangeEvent);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // Next write must open a fresh connection
+    expect(await saveBrowserDraft({ ...sampleSchema(), name: "after-upgrade" }, { fromServerProject: true })).toBe(true);
+    expect(openCalls).toBe(2);
+    expect((await loadBrowserDraft())?.schema.name).toBe("after-upgrade");
+  });
+
+  it("CLI-GAP-04: resolves false cleanly when db.transaction() throws synchronously (InvalidStateError)", async () => {
+    setDraftStorageFactory({
+      open: () => {
+        const fakeDb = {
+          transaction: () => {
+            throw new DOMException("The database connection is closing.", "InvalidStateError");
+          },
+          close: () => {},
+          onversionchange: null,
+        } as unknown as IDBDatabase;
+        const req = { result: fakeDb } as unknown as IDBOpenDBRequest;
+        queueMicrotask(() => {
+          req.onsuccess?.(new Event("success"));
+        });
+        return req;
+      },
+    });
+
+    expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(false);
+    expect(await loadBrowserDraft()).toBeNull();
+    expect(await clearBrowserDraft()).toBe(false);
   });
 });

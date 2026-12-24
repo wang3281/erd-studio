@@ -337,8 +337,8 @@ export function CanvasView() {
         title={pendingDelete?.type === "entity" ? "Delete entity?" : "Delete relation?"}
         message={
           pendingDelete?.type === "entity"
-            ? `Remove "${pendingDelete.name}" and its connected relations? This cannot be undone.`
-            : "Remove this relation from the diagram? This cannot be undone."
+            ? `Remove "${pendingDelete.name}" and its connected relations? You can undo this with Cmd/Ctrl+Z.`
+            : "Remove this relation from the diagram? You can undo this with Cmd/Ctrl+Z."
         }
         confirmLabel="Delete"
         cancelLabel="Keep"
