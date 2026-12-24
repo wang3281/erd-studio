@@ -20,7 +20,7 @@ ERD Studio는 로컬 우선 방식의 시각적 데이터베이스 설계 도구
 
 ## 빠른 시작
 
-Node.js 20 또는 22를 지원합니다.
+Node.js 22 또는 24를 지원합니다.
 
 ```bash
 git clone <your-fork-url>
@@ -61,17 +61,17 @@ ERD 스키마와 AI 프롬프트에는 민감한 업무 정보가 포함될 수 
 cd client
 npm ci
 npm run verify
-npm audit --audit-level=high
+npm audit --audit-level=moderate
 
 cd ../server
 npm ci
 npm run typecheck
 npm test
 npm run build
-npm audit --audit-level=high
+npm audit --audit-level=moderate
 ```
 
-CI는 Node.js 20과 22에서 위 검사를 실행하며, CodeQL, 비밀정보 스캔 및 High/Critical 의존성 게이트도 함께 실행합니다.
+CI는 Node.js 22와 24에서 위 검사를 실행하며, Browser E2E, Security E2E, CodeQL, 비밀정보 스캔 및 Moderate 이상 의존성 게이트도 함께 실행합니다.
 
 ## 지원 범위와 제한사항
 

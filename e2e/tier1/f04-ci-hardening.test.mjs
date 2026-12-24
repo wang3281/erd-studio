@@ -20,12 +20,12 @@ test("T1-F04-01: all branch-protected GitHub check names and Security E2E job ar
   assert.ok(ciJobNames.includes("Dependency audit"), `Missing Dependency audit check name: ${ciJobNames}`);
   assert.ok(ciJobNames.includes("Gitleaks"), `Missing Gitleaks check name: ${ciJobNames}`);
 
-  // Confirm matrix covers both Node 20 and Node 22 for client & server
+  // Confirm matrix covers both Node 22 and Node 24 for client & server
   const clientJob = Object.values(ci.jobs).find((j) => j.name === "Client / Node ${{ matrix.node }}");
   const serverJob = Object.values(ci.jobs).find((j) => j.name === "Server / Node ${{ matrix.node }}");
   const securityE2eJob = Object.values(ci.jobs).find((j) => j.name === "Security E2E / Node 22");
-  assert.match(stripYamlComments(clientJob.text), /node:\s*\[\s*20\s*,\s*22\s*\]/, "Client matrix must retain Node [20, 22]");
-  assert.match(stripYamlComments(serverJob.text), /node:\s*\[\s*20\s*,\s*22\s*\]/, "Server matrix must retain Node [20, 22]");
+  assert.match(stripYamlComments(clientJob.text), /node:\s*\[\s*22\s*,\s*24\s*\]/, "Client matrix must cover Node [22, 24]");
+  assert.match(stripYamlComments(serverJob.text), /node:\s*\[\s*22\s*,\s*24\s*\]/, "Server matrix must cover Node [22, 24]");
   assert.ok(
     securityE2eJob.steps.some((s) => /\bnode\s+e2e\/run\.mjs\s+--tier=all\b/.test(s.run ?? "")),
     "Security E2E job must execute `node e2e/run.mjs --tier=all`",

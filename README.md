@@ -20,7 +20,7 @@ The public example in [`examples/marketplace-platform.sql`](examples/marketplace
 
 ## Quick start
 
-Node.js 20 or 22 is supported.
+Node.js 22 or 24 is supported.
 
 ```bash
 git clone <your-fork-url>
@@ -61,17 +61,17 @@ ERD schemas and AI prompts may contain sensitive business information. Read [SEC
 cd client
 npm ci
 npm run verify
-npm audit --audit-level=high
+npm audit --audit-level=moderate
 
 cd ../server
 npm ci
 npm run typecheck
 npm test
 npm run build
-npm audit --audit-level=high
+npm audit --audit-level=moderate
 ```
 
-CI runs these checks on Node.js 20 and 22 and also runs CodeQL, secret scanning, and High/Critical dependency gates.
+CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2E, CodeQL, secret scanning, and Moderate+ dependency gates.
 
 ## Supported scope and limitations
 
