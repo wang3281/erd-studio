@@ -49,6 +49,7 @@ function stubCanvasEnvironment(options: { nullContext?: boolean } = {}) {
       clip: () => {},
       moveTo: () => {},
       lineTo: () => {},
+      arcTo: () => {},
       arc: () => {},
       setLineDash: () => {},
       fillText: () => {},
@@ -174,7 +175,7 @@ describe("exportToImage", () => {
     await exportToImage(schema, "dark");
 
     expect(canvases[0].fillRectCalls[0].fillStyle).toBe("#F8FAFC");
-    expect(canvases[1].fillRectCalls[0].fillStyle).toBe("#0F172A");
+    expect(canvases[1].fillRectCalls[0].fillStyle).toBe("#0D1117");
   });
 
   it("preserves full 2x scale for a single entity far from origin (x=1e9, y=1e9)", async () => {

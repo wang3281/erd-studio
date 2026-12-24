@@ -44,6 +44,7 @@ export function createEntity(params: {
   comment?: string;
   headerColor?: string;
   status?: EntityStatus;
+  domain?: string;
   columns?: Column[];
   position?: { x: number; y: number };
 }): Entity {
@@ -54,6 +55,7 @@ export function createEntity(params: {
     comment: params.comment,
     headerColor: params.headerColor,
     status: params.status,
+    ...(params.domain ? { domain: params.domain } : {}),
     columns,
     position: params.position ?? { x: 0, y: 0 },
     width: DEFAULT_WIDTH,

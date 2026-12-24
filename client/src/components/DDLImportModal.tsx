@@ -1,9 +1,8 @@
 import { useState, useMemo } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { parseDDL } from "../core/parser/index";
-import { layoutGrid } from "../core/layout/index";
+import { layoutByDomain } from "../core/layout/domain";
 import { recalcEntityDimensions } from "../canvas/measure";
-import { createViewportToFit } from "../canvas/viewport";
 import { ModalFrame } from "./ModalFrame";
 import { DiffPreviewModal } from "./DiffPreviewModal";
 import { diffSchema, isAllUnchanged, prepareSmartMergeInput } from "../core/merge";
@@ -29,7 +28,7 @@ CREATE TABLE orders (
 
 type ImportMode = "replace" | "smartMerge";
 
-export function DDLImportModal() {
+export function DDLImportModal({ onImported }: { onImported: () => void }) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const [ddl, setDDL] = useState("");
@@ -45,17 +44,6 @@ export function DDLImportModal() {
 
   if (!state.ui.showDDLModal) return null;
 
-  const fitViewportToSchema = (entities: ERDSchema["entities"]) => {
-    const canvas = document.querySelector(".canvas-container canvas");
-    const rect = canvas?.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) {
-      dispatch({
-        type: "SET_VIEWPORT",
-        viewport: createViewportToFit(entities, rect.width, rect.height),
-      });
-    }
-  };
-
   const handleImport = () => {
     if (!preview || !canApplyDDLImport(state.isEditor, preview)) return;
     setSmartMergeNotice(null);
@@ -66,10 +54,10 @@ export function DDLImportModal() {
         setSmartMergeNotice("ALTER-only imports require Smart Merge.");
         return;
       }
-      const laid = layoutGrid(normalized);
+      const laid = layoutByDomain(normalized, preview.schema.relations);
       const schema = { ...preview.schema, entities: laid };
       dispatch({ type: "IMPORT_SCHEMA", schema });
-      fitViewportToSchema(schema.entities);
+      onImported();
       closeAll();
       return;
     }
@@ -96,7 +84,7 @@ export function DDLImportModal() {
   const handleApplyMerge = (mergedSchema: ERDSchema) => {
     if (!state.isEditor) return;
     dispatch({ type: "APPLY_SCHEMA_DIFF", schema: mergedSchema });
-    fitViewportToSchema(mergedSchema.entities);
+    onImported();
     closeAll();
   };
 

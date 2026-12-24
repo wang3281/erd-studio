@@ -11,9 +11,11 @@ import {
 
 export interface LockToggleProps {
   onNotify?: (message: string, tone?: ToastTone) => void;
+  /** Each increase opens the unlock dialog, for buttons elsewhere that need editing rights. */
+  openRequest?: number;
 }
 
-export function LockToggle({ onNotify }: LockToggleProps = {}) {
+export function LockToggle({ onNotify, openRequest = 0 }: LockToggleProps = {}) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const [showPwd, setShowPwd] = useState(false);
@@ -22,7 +24,16 @@ export function LockToggle({ onNotify }: LockToggleProps = {}) {
   const [submitting, setSubmitting] = useState(false);
   const [locking, setLocking] = useState(false);
   const [prevIsEditor, setPrevIsEditor] = useState(state.isEditor);
+  const [prevOpenRequest, setPrevOpenRequest] = useState(openRequest);
   const loginAbortRef = useRef<AbortController | null>(null);
+
+  if (openRequest !== prevOpenRequest) {
+    setPrevOpenRequest(openRequest);
+    if (!state.isEditor) {
+      setError(null);
+      setShowPwd(true);
+    }
+  }
 
   if (state.isEditor !== prevIsEditor) {
     setPrevIsEditor(state.isEditor);

@@ -1,51 +1,98 @@
-import { useRef, useEffect, useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
-import { render } from "../canvas/renderer";
-import { hitTest } from "../canvas/hitTest";
-import { getAllRelationRoutes } from "../canvas/routing";
-import { attachNonPassiveWheelListener, shouldRecordDragMove } from "../canvas/events";
-import { clampZoom } from "../canvas/viewport";
+import { render, type Bounds, type RenderView } from "../canvas/renderer";
+import { hitTest, type HitTarget } from "../canvas/hitTest";
+import { attachNonPassiveWheelListener, getWheelZoomFactor, shouldRecordDragMove } from "../canvas/events";
+import { clampZoom, type Viewport } from "../canvas/viewport";
 import { createRelation, createEntity } from "../core/model/factory";
 import { getColors } from "../canvas/constants";
 import { findEmptyPosition } from "../core/layout/index";
+import { resolveCameraMove, type CameraMove } from "../diagram/camera";
+import type { Diagram } from "../diagram/useDiagram";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { FlowOverlay } from "./FlowOverlay";
+import { SchemaOutline } from "./SchemaOutline";
 
-export function CanvasView() {
+/** Pointer travel, in pixels, that turns a click into a drag. */
+const DRAG_THRESHOLD = 3;
+
+export interface CameraRequest {
+  id: number;
+  move: CameraMove;
+}
+
+interface CanvasViewProps {
+  diagram: Diagram;
+  cameraRequest: CameraRequest | null;
+  onSelectTable: (entityId: string, columnId?: string) => void;
+  onPickPathTable: (entityId: string) => void;
+  onLoadSample: () => void;
+}
+
+interface Drag {
+  pointerId: number;
+  hit: HitTarget;
+  /** The table being moved, or null when the canvas is being panned. */
+  entityId: string | null;
+  shiftKey: boolean;
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+  moved: boolean;
+  historyRecorded: boolean;
+  historyStartDepth: number;
+}
+
+export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTable, onLoadSample }: CanvasViewProps) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [pendingDelete, setPendingDelete] = useState<
     { type: "entity"; id: string; name: string } | { type: "relation"; id: string } | null
   >(null);
-  const [hoveredRelationId, setHoveredRelationId] = useState<string | null>(null);
-  const dragRef = useRef<{
-    type: "entity" | "pan";
-    entityId?: string;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-    historyRecorded?: boolean;
-    historyStartDepth?: number;
-  } | null>(null);
+  const [hovered, setHovered] = useState<HitTarget>({ type: "canvas" });
+  const dragRef = useRef<Drag | null>(null);
+  const handledRequestRef = useRef(0);
+  // Several wheel or pointer events can arrive before React renders again, so
+  // each one continues from the viewport the previous one asked for.
+  const viewportRef = useRef(state.viewport);
+  useLayoutEffect(() => {
+    viewportRef.current = state.viewport;
+  }, [state.viewport]);
+
+  const setViewport = useCallback((viewport: Viewport) => {
+    viewportRef.current = viewport;
+    dispatch({ type: "SET_VIEWPORT", viewport });
+  }, [dispatch]);
 
   const colors = useMemo(() => getColors(state.theme), [state.theme]);
+  // 화면에 그리는 투영(display)과 라우트를 render와 hitTest가 공유한다 → 보이는 선과 클릭 판정이 일치한다.
+  const { display, routes, level, emphasis, focusIds, domains, domainBoxes } = diagram;
+  const { showInferredRelations } = state.ui;
+  const hoveredRelationId = hovered.type === "relation" ? hovered.relationId : undefined;
 
-  // 관계 라우트는 schema가 바뀔 때만 계산해 render와 hitTest가 공유한다.
-  // → 보이는 선과 클릭 판정선이 일치하고, 호버(빈 공간 mousemove)에서는 재계산이 없다.
-  //   (드래그는 schema가 매 프레임 바뀌므로 여전히 재계산됨 — 필요 시 rAF 스로틀 고려)
-  const routes = useMemo(() => getAllRelationRoutes(state.schema), [state.schema]);
+  const renderView = useMemo<RenderView>(
+    () => ({
+      level,
+      notation: state.view.notation,
+      emphasis,
+      focusIds,
+      domains,
+      domainBoxes,
+      theme: state.theme,
+    }),
+    [level, state.view.notation, emphasis, focusIds, domains, domainBoxes, state.theme],
+  );
 
-  // 최신 그리기 로직을 ref로 보관해 ResizeObserver가 항상 최신 상태로 그리게 한다
+  // 최신 그리기 로직을 ref로 보관해 ResizeObserver와 폰트 로드 이벤트가 항상 최신 상태로 그리게 한다
+  const badgesRef = useRef<readonly Bounds[]>([]);
   const drawRef = useRef<() => void>(() => {});
 
-  // render loop — 상태 변경 시 이 이펙트만 그린다 (이전: ResizeObserver가 deps마다 재등록되어
-  // 변경마다 2회 렌더). 마운트 직후 옵저버의 최초 콜백 1회는 의도된 초기 동기화.
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
 
     const draw = () => {
       const dpr = window.devicePixelRatio || 1;
@@ -53,11 +100,14 @@ export function CanvasView() {
       canvas.width = rect.width * dpr;
       canvas.height = rect.height * dpr;
       ctx.scale(dpr, dpr);
-      render(ctx, state.schema, state.viewport, state.selection, rect.width, rect.height, colors, state.ui.showInferredRelations, hoveredRelationId ?? undefined, routes);
+      badgesRef.current = render(
+        ctx, display, state.viewport, state.selection, rect.width, rect.height,
+        colors, showInferredRelations, hoveredRelationId, routes, renderView,
+      );
     };
     drawRef.current = draw;
     draw();
-  }, [state.schema, state.viewport, state.selection, colors, state.ui.showInferredRelations, hoveredRelationId, routes]);
+  }, [display, state.viewport, state.selection, colors, showInferredRelations, hoveredRelationId, routes, renderView]);
 
   // resize observer — 마운트 시 1회만 등록, 콜백은 ref로 최신 draw를 호출
   useEffect(() => {
@@ -68,170 +118,180 @@ export function CanvasView() {
     return () => observer.disconnect();
   }, []);
 
-  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+  // Web fonts arrive after the first paint, in pieces for Korean. Card widths
+  // were measured with a fallback font until then.
+  useEffect(() => {
+    const fonts = document.fonts;
+    if (!fonts?.addEventListener) return;
+    const onLoaded = () => {
+      dispatch({ type: "REMEASURE" });
+      drawRef.current();
+    };
+    fonts.addEventListener("loadingdone", onLoaded);
+    return () => fonts.removeEventListener("loadingdone", onLoaded);
+  }, [dispatch]);
+
+  // Runs after layout, so the canvas already has its size with the drawer open.
+  useLayoutEffect(() => {
+    if (!cameraRequest || cameraRequest.id === handledRequestRef.current) return;
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0) return;
+    handledRequestRef.current = cameraRequest.id;
+    const next = resolveCameraMove(cameraRequest.move, {
+      schema: state.schema,
+      hiddenEntityIds: diagram.hiddenEntityIds,
+      detail: state.view.detail,
+      viewport: state.viewport,
+      width: rect.width,
+      height: rect.height,
+    });
+    if (next) setViewport(next);
+  }, [cameraRequest, diagram.hiddenEntityIds, setViewport, state.schema, state.view.detail, state.viewport]);
+
+  const locate = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  }, []);
 
-    const hit = hitTest(state.schema, state.viewport, sx, sy, routes, { showInferredRelations: state.ui.showInferredRelations });
+  const hitAt = useCallback(
+    (x: number, y: number) => hitTest(display, state.viewport, x, y, routes, { showInferredRelations }),
+    [display, state.viewport, routes, showInferredRelations],
+  );
 
+  const pickRelationColumn = (hit: HitTarget) => {
+    if (!state.isEditor || hit.type !== "column" || !state.addRelationState) return;
+    const { sourceEntityId, sourceColumnId, cardinality } = state.addRelationState;
+    if (!sourceEntityId || !sourceColumnId) {
+      dispatch({
+        type: "SET_ADD_RELATION_STATE",
+        state: { cardinality, sourceEntityId: hit.entityId, sourceColumnId: hit.columnId },
+      });
+      return;
+    }
+    const joins = (aEntity: string, aColumn: string, bEntity: string, bColumn: string) =>
+      state.schema.relations.some((relation) =>
+        relation.sourceEntityId === aEntity && relation.sourceColumnId === aColumn &&
+        relation.targetEntityId === bEntity && relation.targetColumnId === bColumn);
+    if (
+      !joins(sourceEntityId, sourceColumnId, hit.entityId, hit.columnId) &&
+      !joins(hit.entityId, hit.columnId, sourceEntityId, sourceColumnId)
+    ) {
+      dispatch({
+        type: "ADD_RELATION",
+        relation: createRelation({
+          sourceEntityId,
+          sourceColumnId,
+          targetEntityId: hit.entityId,
+          targetColumnId: hit.columnId,
+          cardinality,
+        }),
+      });
+    }
+    dispatch({ type: "SET_ADD_RELATION_STATE", state: null });
+    dispatch({ type: "SET_MODE", mode: "select" });
+  };
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (event.button !== 0 || dragRef.current) return;
+    const { x, y } = locate(event);
+    const hit = hitAt(x, y);
     if (state.mode === "addRelation") {
-      if (!state.isEditor) return;
-      if (hit.type === "column") {
-        if (!state.addRelationState?.sourceEntityId) {
-          dispatch({ type: "SET_ADD_RELATION_STATE", state: { ...state.addRelationState!, sourceEntityId: hit.entityId, sourceColumnId: hit.columnId } });
-        } else {
-          const srcEId = state.addRelationState.sourceEntityId;
-          const srcCId = state.addRelationState.sourceColumnId!;
-          const tgtEId = hit.entityId;
-          const tgtCId = hit.columnId;
-
-          const duplicate = state.schema.relations.some(
-            (r) =>
-              (r.sourceEntityId === srcEId && r.sourceColumnId === srcCId && r.targetEntityId === tgtEId && r.targetColumnId === tgtCId) ||
-              (r.sourceEntityId === tgtEId && r.sourceColumnId === tgtCId && r.targetEntityId === srcEId && r.targetColumnId === srcCId),
-          );
-
-          if (!duplicate) {
-            const rel = createRelation({
-              sourceEntityId: srcEId,
-              sourceColumnId: srcCId,
-              targetEntityId: tgtEId,
-              targetColumnId: tgtCId,
-              cardinality: state.addRelationState.cardinality,
-            });
-            dispatch({ type: "ADD_RELATION", relation: rel });
-          }
-          dispatch({ type: "SET_ADD_RELATION_STATE", state: null });
-          dispatch({ type: "SET_MODE", mode: "select" });
-        }
-      }
+      pickRelationColumn(hit);
       return;
     }
 
+    const grabbed = state.isEditor && !event.shiftKey && (hit.type === "entity" || hit.type === "column")
+      ? state.schema.entities.find((entity) => entity.id === hit.entityId)
+      : undefined;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      hit,
+      entityId: grabbed?.id ?? null,
+      shiftKey: event.shiftKey,
+      startX: x,
+      startY: y,
+      origX: grabbed ? grabbed.position.x : viewportRef.current.offsetX,
+      origY: grabbed ? grabbed.position.y : viewportRef.current.offsetY,
+      moved: false,
+      historyRecorded: false,
+      historyStartDepth: state.history.length,
+    };
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const { x, y } = locate(event);
+    const drag = dragRef.current;
+    if (!drag) {
+      const hit = hitAt(x, y);
+      setHovered((previous) => (sameTarget(previous, hit) ? previous : hit));
+      return;
+    }
+    if (drag.pointerId !== event.pointerId) return;
+
+    const dx = x - drag.startX;
+    const dy = y - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) <= DRAG_THRESHOLD) return;
+    drag.moved = true;
+
+    if (drag.entityId === null) {
+      setViewport({ ...viewportRef.current, offsetX: drag.origX + dx, offsetY: drag.origY + dy });
+      return;
+    }
+    if (!state.isEditor) {
+      dragRef.current = null; // the editing session ended during the drag
+      return;
+    }
+    const recordHistory = shouldRecordDragMove(drag.historyRecorded, drag.historyStartDepth, state.history.length);
+    drag.historyRecorded = true;
+    dispatch({
+      type: "MOVE_ENTITY",
+      entityId: drag.entityId,
+      position: { x: drag.origX + dx / state.viewport.zoom, y: drag.origY + dy / state.viewport.zoom },
+      recordHistory,
+    });
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (drag.moved) return;
+
+    const { hit } = drag;
     if (hit.type === "entity" || hit.type === "column") {
-      dispatch({
-        type: "SET_SELECTION",
-        selection: hit.type === "column"
-          ? { type: "column", entityId: hit.entityId, columnId: hit.columnId }
-          : { type: "entity", entityId: hit.entityId },
-      });
-      const entity = state.schema.entities.find((en) => en.id === hit.entityId);
-      if (entity && state.isEditor) {
-        dragRef.current = {
-          type: "entity",
-          entityId: hit.entityId,
-          startX: sx,
-          startY: sy,
-          origX: entity.position.x,
-          origY: entity.position.y,
-          historyRecorded: false,
-          historyStartDepth: state.history.length,
-        };
-      }
-    } else if (hit.type === "relation") {
-      dispatch({ type: "SET_SELECTION", selection: { type: "relation", relationId: hit.relationId } });
-    } else {
-      dispatch({ type: "SET_SELECTION", selection: { type: "none" } });
-      dragRef.current = {
-        type: "pan",
-        startX: sx,
-        startY: sy,
-        origX: state.viewport.offsetX,
-        origY: state.viewport.offsetY,
-      };
-    }
-  }, [state, dispatch, routes]);
-
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-
-    if (!dragRef.current) {
-      const hit = hitTest(state.schema, state.viewport, sx, sy, routes, { showInferredRelations: state.ui.showInferredRelations });
-      const nextHovered = hit.type === "relation" ? hit.relationId : null;
-      setHoveredRelationId((prev) => (prev === nextHovered ? prev : nextHovered));
+      if (drag.shiftKey) onPickPathTable(hit.entityId);
+      else onSelectTable(hit.entityId, hit.type === "column" ? hit.columnId : undefined);
       return;
     }
+    if (drag.shiftKey) return; // a missed Shift+click should not throw the path away
+    dispatch({ type: "SET_VIEW", changes: { path: null } });
+    dispatch({
+      type: "SET_SELECTION",
+      selection: hit.type === "relation" ? { type: "relation", relationId: hit.relationId } : { type: "none" },
+    });
+  };
 
-    if (!state.isEditor && dragRef.current?.type === "entity") {
-      dragRef.current = null;
-      return;
-    }
-
-    const dx = sx - dragRef.current.startX;
-    const dy = sy - dragRef.current.startY;
-
-    if (dragRef.current.type === "entity") {
-      const recordHistory = shouldRecordDragMove(
-        dragRef.current.historyRecorded ?? false,
-        dragRef.current.historyStartDepth ?? state.history.length,
-        state.history.length,
-      );
-      dragRef.current.historyRecorded = true;
-      dispatch({
-        type: "MOVE_ENTITY",
-        entityId: dragRef.current.entityId!,
-        position: {
-          x: dragRef.current.origX + dx / state.viewport.zoom,
-          y: dragRef.current.origY + dy / state.viewport.zoom,
-        },
-        recordHistory,
+  const handleWheel = useCallback((event: WheelEvent) => {
+    event.preventDefault();
+    const viewport = viewportRef.current;
+    if (event.ctrlKey || event.metaKey) {
+      const { x, y } = locate(event);
+      const zoom = clampZoom(viewport.zoom * getWheelZoomFactor(event));
+      const ratio = zoom / viewport.zoom;
+      setViewport({
+        offsetX: x - (x - viewport.offsetX) * ratio,
+        offsetY: y - (y - viewport.offsetY) * ratio,
+        zoom,
       });
     } else {
-      dispatch({
-        type: "SET_VIEWPORT",
-        viewport: {
-          ...state.viewport,
-          offsetX: dragRef.current.origX + dx,
-          offsetY: dragRef.current.origY + dy,
-        },
+      setViewport({
+        ...viewport,
+        offsetX: viewport.offsetX - event.deltaX,
+        offsetY: viewport.offsetY - event.deltaY,
       });
     }
-  }, [state, dispatch, routes]);
-
-  const handleMouseUp = useCallback(() => {
-    dragRef.current = null;
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    dragRef.current = null;
-    setHoveredRelationId(null);
-  }, []);
-
-  // 네이티브 WheelEvent 핸들러 — JSX onWheel(passive)이 아닌 passive:false 리스너로 등록된다
-  const handleWheel = useCallback((e: WheelEvent) => {
-    e.preventDefault();
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-
-    if (e.ctrlKey || e.metaKey) {
-      // zoom
-      const delta = e.deltaY > 0 ? 0.9 : 1.1;
-      const newZoom = clampZoom(state.viewport.zoom * delta);
-      const ratio = newZoom / state.viewport.zoom;
-      dispatch({
-        type: "SET_VIEWPORT",
-        viewport: {
-          offsetX: sx - (sx - state.viewport.offsetX) * ratio,
-          offsetY: sy - (sy - state.viewport.offsetY) * ratio,
-          zoom: newZoom,
-        },
-      });
-    } else {
-      // pan
-      dispatch({
-        type: "SET_VIEWPORT",
-        viewport: {
-          ...state.viewport,
-          offsetX: state.viewport.offsetX - e.deltaX,
-          offsetY: state.viewport.offsetY - e.deltaY,
-        },
-      });
-    }
-  }, [state.viewport, dispatch]);
+  }, [locate, setViewport]);
 
   // wheel은 preventDefault가 동작하도록 passive:false 네이티브 리스너로 바인딩
   useEffect(() => {
@@ -240,26 +300,21 @@ export function CanvasView() {
     return attachNonPassiveWheelListener(canvas, handleWheel);
   }, [handleWheel]);
 
-  const handleContextMenu = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const hit = hitTest(state.schema, state.viewport, sx, sy, routes, { showInferredRelations: state.ui.showInferredRelations });
-
+  const handleContextMenu = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    event.preventDefault();
     if (!state.isEditor) return;
-
+    const { x, y } = locate(event);
+    const hit = hitAt(x, y);
     if (hit.type === "entity") {
       const entity = state.schema.entities.find((item) => item.id === hit.entityId);
-      setPendingDelete({
-        type: "entity",
-        id: hit.entityId,
-        name: entity?.name ?? "Untitled entity",
-      });
+      setPendingDelete({ type: "entity", id: hit.entityId, name: entity?.name ?? "Untitled entity" });
     } else if (hit.type === "relation") {
       setPendingDelete({ type: "relation", id: hit.relationId });
     }
-  }, [state, routes]);
+  };
+
+  const { entities, relations, name } = state.schema;
+  const cursor = state.mode === "addRelation" ? "crosshair" : hovered.type === "canvas" ? "grab" : "pointer";
 
   return (
     <>
@@ -267,42 +322,19 @@ export function CanvasView() {
         ref={canvasRef}
         role="img"
         tabIndex={0}
-        aria-label={`Visual ER diagram for ${state.schema.name}: ${state.schema.entities.length} entities and ${state.schema.relations.length} relations. Press Control or Command K to find a table or column.`}
-        style={{ width: "100%", height: "100%", display: "block", cursor: state.mode === "addRelation" ? "crosshair" : "default" }}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseLeave}
+        aria-label={`Visual ER diagram for ${name}: ${entities.length} entities and ${relations.length} relations. Press Control or Command K to find a table or column.`}
+        style={{ cursor }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => { dragRef.current = null; }}
+        onPointerLeave={() => setHovered({ type: "canvas" })}
         onContextMenu={handleContextMenu}
       />
+      <FlowOverlay diagram={diagram} viewport={state.viewport} theme={state.theme} badgesRef={badgesRef} />
+      <SchemaOutline name={name} entities={entities} relations={relations} />
 
-      <nav
-        aria-label="ER diagram schema contents"
-        style={{ position: "absolute", width: 1, height: 1, padding: 0, margin: -1, overflow: "hidden", clip: "rect(0, 0, 0, 0)", whiteSpace: "nowrap", border: 0 }}
-      >
-        <h2>{state.schema.name}</h2>
-        <ul>
-          {state.schema.entities.map((entity) => (
-            <li key={entity.id}>
-              <span>Table {entity.name}, {entity.columns.length} columns</span>
-              <ul>
-                {entity.columns.map((column) => (
-                  <li key={column.id}>
-                    Column {entity.name}.{column.name}, {column.type}
-                  </li>
-                ))}
-              </ul>
-            </li>
-          ))}
-          {state.schema.relations.map((relation) => (
-            <li key={relation.id}>
-              Relation {relation.name ?? relation.cardinality}
-            </li>
-          ))}
-        </ul>
-      </nav>
-
-      {state.schema.entities.length === 0 && (
+      {entities.length === 0 && (
         <div className="canvas-empty-state">
           <div className="canvas-empty-icon" aria-hidden="true">▦</div>
           <h2>No entities yet</h2>
@@ -313,7 +345,7 @@ export function CanvasView() {
               disabled={!state.isEditor}
               onClick={() => {
                 const entity = createEntity({ name: "table_1" });
-                entity.position = findEmptyPosition(state.schema.entities, entity);
+                entity.position = findEmptyPosition(entities, entity);
                 dispatch({ type: "ADD_ENTITY", entity });
                 dispatch({ type: "SET_SELECTION", selection: { type: "entity", entityId: entity.id } });
               }}
@@ -328,6 +360,7 @@ export function CanvasView() {
             >
               Open Project
             </button>
+            <button lang="ko" onClick={onLoadSample}>이커머스 샘플 보기</button>
           </div>
         </div>
       )}
@@ -356,4 +389,10 @@ export function CanvasView() {
       />
     </>
   );
+}
+
+function sameTarget(a: HitTarget, b: HitTarget): boolean {
+  if (a.type === "relation" && b.type === "relation") return a.relationId === b.relationId;
+  if (a.type === "canvas" || b.type === "canvas" || a.type === "relation" || b.type === "relation") return a.type === b.type;
+  return a.entityId === b.entityId;
 }

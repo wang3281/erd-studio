@@ -1,6 +1,8 @@
 import type { ERDSchema, Entity, Column, Relation } from "../core/model/types";
 import type { Viewport } from "../canvas/viewport";
 import type { Theme } from "../canvas/constants";
+import type { DetailMode } from "../canvas/display";
+import type { RelationNotation } from "../core/share/viewUrl";
 import type { AIRequestState } from "../core/ai/types";
 
 export type Selection =
@@ -13,9 +15,27 @@ export type Selection =
 export type EditorMode = "select" | "addRelation";
 export type SaveState = "idle" | "saving" | "saved" | "error";
 
+/**
+ * What part of the diagram is being looked at, and how. Never saved with the
+ * project and never undoable; it travels in the URL instead.
+ */
+export interface ViewState {
+  /** Domain filter, as domain keys. Empty shows every domain. */
+  domains: string[];
+  /** Tables switched off in the explorer. */
+  hiddenEntityIds: string[];
+  detail: DetailMode;
+  notation: RelationNotation;
+  /** How many relation hops around the selected table stay bright. */
+  depth: number;
+  /** Join path between two tables. `toId` is null until the second table is picked. */
+  path: { fromId: string; toId: string | null } | null;
+}
+
 export interface AppState {
   schema: ERDSchema;
   viewport: Viewport;
+  view: ViewState;
   selection: Selection;
   mode: EditorMode;
   theme: Theme;
@@ -53,7 +73,7 @@ export interface AppState {
 
 export type Action =
   | { type: "ADD_ENTITY"; entity: Entity }
-  | { type: "UPDATE_ENTITY"; entityId: string; changes: Partial<Pick<Entity, "name" | "comment" | "headerColor" | "status">> }
+  | { type: "UPDATE_ENTITY"; entityId: string; changes: Partial<Pick<Entity, "name" | "comment" | "headerColor" | "status" | "domain">> }
   | { type: "DELETE_ENTITY"; entityId: string }
   | { type: "MOVE_ENTITY"; entityId: string; position: { x: number; y: number }; recordHistory?: boolean }
   | { type: "ADD_COLUMN"; entityId: string; column: Column }
@@ -65,6 +85,8 @@ export type Action =
   | { type: "IMPORT_SCHEMA"; schema: ERDSchema }
   | { type: "APPLY_SCHEMA_DIFF"; schema: ERDSchema }
   | { type: "SET_VIEWPORT"; viewport: Viewport }
+  | { type: "REMEASURE" }
+  | { type: "SET_VIEW"; changes: Partial<ViewState> }
   | { type: "SET_SELECTION"; selection: Selection }
   | { type: "SET_MODE"; mode: EditorMode }
   | { type: "SET_ADD_RELATION_STATE"; state: AppState["addRelationState"] }

@@ -15,3 +15,13 @@ export function shouldRecordDragMove(
 ): boolean {
   return !historyRecorded || currentHistoryDepth <= historyStartDepth;
 }
+
+/**
+ * Zoom factor for one Ctrl/Cmd+wheel event. A mouse notch reports a large delta
+ * and a trackpad pinch many small ones, so the delta is capped rather than
+ * treated as on/off.
+ */
+export function getWheelZoomFactor(event: Pick<WheelEvent, "deltaY" | "deltaMode">): number {
+  const pixels = event.deltaMode === 1 ? event.deltaY * 20 : event.deltaY;
+  return 1.1 ** (-Math.max(-10, Math.min(10, pixels)) / 10);
+}

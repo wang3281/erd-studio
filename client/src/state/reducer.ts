@@ -1,8 +1,9 @@
-import type { AppState, Action } from "./types";
+import type { AppState, Action, ViewState } from "./types";
 import type { ERDSchema } from "../core/model/types";
 import { createSchema } from "../core/model/factory";
 import { recalcEntityDimensions } from "../canvas/measure";
-import { autoLayout } from "../core/layout/index";
+import { layoutByDomain } from "../core/layout/domain";
+import { loadThemePreference } from "./preferences";
 
 /** Recalc width+height for all entities in a schema. */
 function recalcAllEntities(schema: ERDSchema): ERDSchema {
@@ -12,11 +13,18 @@ function recalcAllEntities(schema: ERDSchema): ERDSchema {
   };
 }
 
-function detectSystemTheme(): "light" | "dark" {
-  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
-  return "light";
+const DEFAULT_VIEW: ViewState = {
+  domains: [],
+  hiddenEntityIds: [],
+  detail: "auto",
+  notation: "arrow",
+  depth: 1,
+  path: null,
+};
+
+/** A different document starts unfiltered. Display preferences carry over. */
+function resetView(view: ViewState): ViewState {
+  return { ...DEFAULT_VIEW, detail: view.detail, notation: view.notation };
 }
 
 export interface OAuthAIAccessSessionLike {
@@ -51,9 +59,10 @@ export function createInitialState(): AppState {
   return {
     schema: createSchema({ name: "Untitled" }),
     viewport: { offsetX: 0, offsetY: 0, zoom: 1 },
+    view: DEFAULT_VIEW,
     selection: { type: "none" },
     mode: "select",
-    theme: detectSystemTheme(),
+    theme: loadThemePreference() ?? "dark",
     isEditor: false,
     isAdmin: false,
     hasOAuthAIAccess: false,
@@ -121,6 +130,9 @@ function reduceCore(state: AppState, action: Action): AppState {
           ),
         },
         selection,
+        view: state.view.path && [state.view.path.fromId, state.view.path.toId].includes(action.entityId)
+          ? { ...state.view, path: null }
+          : state.view,
         mode: cancelsPendingRelation ? "select" : state.mode,
         addRelationState: cancelsPendingRelation ? null : state.addRelationState,
       };
@@ -242,6 +254,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       return {
         ...state,
         schema: recalcAllEntities(action.schema),
+        view: resetView(state.view),
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
@@ -276,6 +289,17 @@ function reduceCore(state: AppState, action: Action): AppState {
           viewport: { x: action.viewport.offsetX, y: action.viewport.offsetY, zoom: action.viewport.zoom },
         },
       };
+
+    case "REMEASURE": {
+      // Card sizes follow the fonts that are loaded, so this is not an edit.
+      const entities = state.schema.entities.map(recalcEntityDimensions);
+      return entities.some((entity, index) => entity !== state.schema.entities[index])
+        ? { ...state, schema: { ...state.schema, entities } }
+        : state;
+    }
+
+    case "SET_VIEW":
+      return { ...state, view: { ...state.view, ...action.changes } };
 
     case "SET_SELECTION":
       return { ...state, selection: action.selection };
@@ -323,6 +347,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         viewport: action.schema.viewport
           ? { offsetX: action.schema.viewport.x, offsetY: action.schema.viewport.y, zoom: action.schema.viewport.zoom }
           : state.viewport,
+        view: resetView(state.view),
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
@@ -342,6 +367,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         ...state,
         schema: recalcAllEntities(action.schema),
         viewport: { offsetX: action.schema.viewport.x, offsetY: action.schema.viewport.y, zoom: action.schema.viewport.zoom },
+        view: resetView(state.view),
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
@@ -366,7 +392,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         ...state,
         schema: {
           ...state.schema,
-          entities: autoLayout(state.schema.entities, state.schema.relations),
+          entities: layoutByDomain(state.schema.entities, state.schema.relations),
         },
         selection: { type: "none" },
       };

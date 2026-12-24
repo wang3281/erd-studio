@@ -15,7 +15,7 @@ export interface HitTestOptions {
 }
 
 export function hitTest(
-  schema: ERDSchema,
+  schema: Pick<ERDSchema, "entities" | "relations">,
   vp: Viewport,
   screenX: number,
   screenY: number,

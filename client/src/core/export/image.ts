@@ -1,5 +1,7 @@
 import type { ERDSchema } from "../model/types";
-import { render } from "../../canvas/renderer";
+import { createPrintView, render } from "../../canvas/renderer";
+import { resolveDomains } from "../model/domains";
+import type { RelationNotation } from "../share/viewUrl";
 import type { Theme } from "../../canvas/constants";
 import { getColors } from "../../canvas/constants";
 
@@ -12,7 +14,11 @@ export const MAX_EXPORT_PIXELS = 64_000_000;
  * Render the full ERD schema to a PNG blob using an offscreen canvas.
  * Returns null if the schema has no entities or contains non-finite geometry.
  */
-export async function exportToImage(schema: ERDSchema, theme: Theme = "light"): Promise<Blob | null> {
+export async function exportToImage(
+  schema: ERDSchema,
+  theme: Theme = "light",
+  notation: RelationNotation = "arrow",
+): Promise<Blob | null> {
   if (schema.entities.length === 0) return null;
 
   // Calculate bounding box of all entities
@@ -81,7 +87,14 @@ export async function exportToImage(schema: ERDSchema, theme: Theme = "light"): 
 
   const noSelection = { type: "none" as const };
 
-  render(ctx, schema, viewport, noSelection, canvasW, canvasH, getColors(theme));
+  const view = createPrintView(scale, {
+    // A picture has no zoom to reveal more, so it always carries every column it can.
+    level: scale < 0.5 ? "overview" : "full",
+    notation,
+    domains: resolveDomains(schema.entities),
+    theme,
+  });
+  render(ctx, schema, viewport, noSelection, canvasW, canvasH, getColors(theme), true, undefined, undefined, view);
 
   return new Promise<Blob | null>((resolve) => {
     canvas.toBlob((blob) => resolve(blob), "image/png");

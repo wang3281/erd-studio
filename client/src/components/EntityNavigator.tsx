@@ -12,7 +12,8 @@ export function EntityNavigator({
   open: boolean;
   entities: Entity[];
   onClose: () => void;
-  onSelect: (entityId: string) => void;
+  /** `columnId` is set when the search matched a column and not the table itself. */
+  onSelect: (entityId: string, columnId?: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -34,7 +35,7 @@ export function EntityNavigator({
   const selectResult = (index: number) => {
     const result = results[index];
     if (!result) return;
-    onSelect(result.entity.id);
+    onSelect(result.entity.id, result.matchesTable ? undefined : result.matchingColumns[0]?.id);
     onClose();
   };
 
@@ -49,7 +50,7 @@ export function EntityNavigator({
         <div>
           <h2 id="entity-navigator-title">Find an entity</h2>
           <p id="entity-navigator-description">
-            Search table or column names, then press Enter to center the table.
+            Search physical names, logical names or columns, then press Enter to jump to the table.
           </p>
         </div>
         <kbd>Esc</kbd>
@@ -63,7 +64,7 @@ export function EntityNavigator({
         aria-expanded="true"
         aria-activedescendant={results[safeActiveIndex] ? `entity-result-${results[safeActiveIndex].entity.id}` : undefined}
         autoComplete="off"
-        placeholder="Table or column name…"
+        placeholder="orders, 주문, user_id…"
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -103,10 +104,13 @@ export function EntityNavigator({
             onMouseMove={() => setActiveIndex(index)}
             onClick={() => selectResult(index)}
           >
-            <span className="entity-navigator-name">{result.entity.name}</span>
+            <span className="entity-navigator-name">
+              <span>{result.entity.name}</span>
+              {result.entity.comment && <small>{result.entity.comment}</small>}
+            </span>
             <span className="entity-navigator-detail">
               {result.matchingColumns.length > 0
-                ? `Columns: ${result.matchingColumns.slice(0, 3).join(", ")}${result.matchingColumns.length > 3 ? ` +${result.matchingColumns.length - 3}` : ""}`
+                ? `Columns: ${result.matchingColumns.slice(0, 3).map((column) => column.name).join(", ")}${result.matchingColumns.length > 3 ? ` +${result.matchingColumns.length - 3}` : ""}`
                 : `${result.entity.columns.length} columns`}
             </span>
           </button>

@@ -1,6 +1,9 @@
 import type { Entity } from "../core/model/types";
 import { ENTITY_PADDING, FONTS, DEFAULT_WIDTH, ROW_HEIGHT, getHeaderHeight } from "./constants";
 
+/** Icon, padding and trailing gap of a key badge (see drawKeyBadge in renderer.ts). */
+const KEY_BADGE_CHROME = 26;
+
 let measureCtx: CanvasRenderingContext2D | null = null;
 
 function getCtx(): CanvasRenderingContext2D {
@@ -30,9 +33,10 @@ export function calcEntityWidth(entity: Entity): number {
     maxW = Math.max(maxW, textW(ctx, FONTS.headerComment, entity.comment) + pad * 2 + 16);
   }
 
-  // Each column row
+  // Each column row. A key badge is an icon plus two letters; a column can carry both.
+  const badgeW = textW(ctx, FONTS.nnBadge, "PK") + KEY_BADGE_CHROME;
   for (const col of entity.columns) {
-    const iconW = (col.isPrimaryKey || col.isForeignKey) ? 18 : 0;
+    const iconW = (col.isPrimaryKey ? badgeW : 0) + (col.isForeignKey ? badgeW : 0);
     const nameW = textW(ctx, FONTS.column, col.name);
     const commentW = col.comment ? textW(ctx, FONTS.columnComment, col.comment) + 16 : 0;
     const nnW = !col.nullable ? textW(ctx, FONTS.nnBadge, "NN") + 6 : 0;

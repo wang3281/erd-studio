@@ -30,6 +30,18 @@ describe("filterEntityNavigatorResults", () => {
 
     expect(results).toHaveLength(1);
     expect(results[0].entity.name).toBe("customers");
-    expect(results[0].matchingColumns).toEqual(["billing_email"]);
+    expect(results[0].matchingColumns.map((column) => column.name)).toEqual(["billing_email"]);
+  });
+
+  it("논리명과 컬럼 설명으로도 찾고, 테이블이 직접 일치하면 먼저 보여준다", () => {
+    const korean = [
+      createEntity({ name: "order_items", columns: [createColumn({ name: "coupon_id", type: "INT", comment: "적용 쿠폰 ID" })] }),
+      createEntity({ name: "discount_coupons", comment: "할인쿠폰" }),
+      createEntity({ name: "users", comment: "회원" }),
+    ];
+    const results = filterEntityNavigatorResults(korean, " 쿠폰 ");
+    expect(results.map((result) => [result.entity.name, result.matchesTable]))
+      .toEqual([["discount_coupons", true], ["order_items", false]]);
+    expect(results[1].matchingColumns.map((column) => column.name)).toEqual(["coupon_id"]);
   });
 });

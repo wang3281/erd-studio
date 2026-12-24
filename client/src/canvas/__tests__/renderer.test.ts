@@ -51,6 +51,7 @@ function createMockContext() {
     clip: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
+    arcTo: vi.fn(),
     arc,
     setLineDash: vi.fn(),
     fillText,
@@ -196,14 +197,19 @@ describe("render", () => {
     expect(ctx.moveTo).toHaveBeenCalledWith(1111, 777);
   });
 
-  it("관계가 있으면 cardinality 라벨을 canvas에 그린다", () => {
-    const { schema } = buildTwoEntitySchema();
+  it.each([
+    ["N:1", "1 : N"],
+    ["1:N", "1 : N"],
+    ["1:1", "1 : 1"],
+    ["N:M", "N : M"],
+  ] as const)("%s 관계는 부모에서 자식으로 읽는 '%s' 배지로 그린다", (cardinality, label) => {
+    const { schema } = buildTwoEntitySchema({ cardinality });
 
     const { ctx, fillText } = createMockContext();
 
     render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1200, 800);
 
-    expect(fillText).toHaveBeenCalledWith("N:1", expect.any(Number), expect.any(Number));
+    expect(fillText).toHaveBeenCalledWith(label, expect.any(Number), expect.any(Number));
   });
 
   it("관계선 양 끝에 엔드포인트 도트를 그린다", () => {
@@ -216,13 +222,19 @@ describe("render", () => {
     expect(arc.mock.calls.length).toBeGreaterThanOrEqual(4);
   });
 
-  it("겹치는 cardinality 라벨은 하나만 그린다", () => {
+  it("나란한 관계의 cardinality 배지는 서로 겹치지 않는다", () => {
     const { schema } = buildParallelRelationSchema();
-    const { ctx, fillTextCalls } = createMockContext();
+    const { ctx } = createMockContext();
 
-    render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
+    const badges = render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
 
-    expect(fillTextCalls.filter((call) => call.text === "N:1")).toHaveLength(1);
+    expect(badges.length).toBeGreaterThan(0);
+    for (const [index, a] of badges.entries()) {
+      for (const b of badges.slice(index + 1)) {
+        const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+        expect(apart).toBe(true);
+      }
+    }
   });
 
   it("호버된 관계선에 pin 라벨 'entity.column' 을 양 끝에 그린다", () => {
@@ -368,9 +380,10 @@ describe("render", () => {
     expect(fillTextCalls.some((call) => call.text === "UQ")).toBe(false);
   });
 
-  it("55% 미만에서는 컬럼 텍스트 대신 테이블명과 컬럼 수를 10px 이상으로 표시한다", () => {
+  it("50% 미만에서는 컬럼 텍스트 대신 테이블명과 컬럼 수를 10px 이상으로 표시한다", () => {
     const { schema, entity } = buildSingleEntitySchema();
     entity.columns.push(createColumn({ name: "customer_id", type: "uuid" }));
+    entity.height += 28;
     const { ctx, fillTextCalls } = createMockContext();
 
     render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 0.25 }, { type: "none" }, 1200, 800);
@@ -388,7 +401,7 @@ describe("render", () => {
 
     render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
 
-    expect(fillTextCalls.filter((call) => call.text === "N:1")).toHaveLength(1);
+    expect(fillTextCalls.some((call) => call.text === "1 : N")).toBe(true);
     expect(stackMetrics.saveCount).toBeGreaterThan(0);
     expect(stackMetrics.saveCount).toBe(stackMetrics.restoreCount);
     expect(stackMetrics.depth).toBe(0);

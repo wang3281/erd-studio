@@ -8,6 +8,10 @@ const BACKEND_URL = process.env.ERD_BACKEND_URL || 'http://localhost:3001'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // The nginx example sets `font-src 'self'`, which blocks fonts inlined as data: URLs.
+    assetsInlineLimit: (filePath) => (filePath.endsWith('.woff2') ? false : undefined),
+  },
   server: {
     proxy: {
       '/api': {

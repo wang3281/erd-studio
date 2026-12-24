@@ -366,6 +366,22 @@ describe("storage", () => {
     expect(result.schema.entities[0].status).toBe("new");
   });
 
+  it.each([
+    ["  물류센터  ", "물류센터"],
+    ["가".repeat(200), "가".repeat(40)],
+    ["   ", undefined],
+    [{ evil: true }, undefined],
+  ])("keeps a usable domain and drops the rest: %s", (domain, expected) => {
+    const schema = createSchema({ name: "domains" });
+    schema.entities = [{
+      id: "entity-1", name: "orders", columns: [], position: { x: 0, y: 0 }, width: 220, height: 40,
+      domain: domain as never,
+    }];
+    const result = importFromJSON(JSON.stringify(schema));
+    expect(result.error).toBeNull();
+    expect(result.schema.entities[0].domain).toBe(expected);
+  });
+
   it("legacy schema without optional entity fields loads unchanged", () => {
     const legacy = {
       version: 1,

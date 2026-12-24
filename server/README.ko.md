@@ -21,6 +21,7 @@
 | GET | `/api/projects/:name` | 편집자 세션 또는 `PROJECT_READ_ACCESS=public`일 때 익명 |
 | PUT | `/api/projects/:name` | 동일 출처 편집자·관리자 세션 |
 | DELETE | `/api/projects/:name` | 동일 출처 편집자·관리자 세션 |
+| POST | `/api/presence/:name` | 프로젝트를 보고 있는 사람을 돌려주는 동일 출처 heartbeat. 편집자 세션 또는 `PROJECT_READ_ACCESS=public`일 때 익명. 메모리에만 보관 |
 | POST | `/api/ai/chat/completions` | 동일 출처 관리자 세션 또는 활성화된 OAuth AI 권한. Codex는 로컬 관리자만 가능 |
 
 OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 쿠키는 로컬 HTTP 개발 환경에서 `erd-editor-session`, 보안 운영 환경에서 `__Host-erd-editor-session`입니다. OAuth 세션 쿠키는 별도로 유지됩니다.

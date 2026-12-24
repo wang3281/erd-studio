@@ -1,8 +1,19 @@
-import type { ERDSchema, Entity, Relation } from "../core/model/types";
+import type { Column, ERDSchema, Entity, Relation } from "../core/model/types";
+import type { Domain } from "../core/model/domains";
+import { getRelationFlow, isRelationVisible } from "../core/model/graph";
+import type { RelationNotation } from "../core/share/viewUrl";
 import type { Viewport } from "./viewport";
 import { worldToScreen } from "./viewport";
-import type { ColorScheme } from "./constants";
+import { detailLevelForZoom, type DetailLevel, type DisplayEntity, type DomainBox } from "./display";
+import type { Emphasis } from "./emphasis";
+import type { ColorScheme, Theme } from "./constants";
 import {
+  ARROW_HEAD_SIZE,
+  DIMMED_EDGE_ALPHA,
+  DIMMED_ENTITY_ALPHA,
+  DOMAIN_EDGE_ALPHA,
+  FOOTER_HEIGHT,
+  IDLE_EDGE_ALPHA,
   ROW_HEIGHT,
   ENTITY_PADDING,
   GRID_SIZE,
@@ -10,8 +21,6 @@ import {
   FONTS,
   getHeaderHeight,
   RELATION_ENDPOINT_RADIUS,
-  RELATION_ENDPOINT_RADIUS_HOVER,
-  RELATION_ENDPOINT_RING_WIDTH,
   CROW_FOOT_SIZE,
   CROW_FOOT_STROKE,
   RELATION_PIN_PADDING_X,
@@ -19,7 +28,7 @@ import {
   RELATION_PIN_OFFSET,
   RELATION_PIN_RADIUS,
 } from "./constants";
-import { getAllRelationRoutes, type RouteResult, type Side } from "./routing";
+import { getAllRelationRoutes, type Point, type RouteResult, type Side } from "./routing";
 
 type Selection =
   | { type: "none" }
@@ -28,20 +37,71 @@ type Selection =
   | { type: "relation"; relationId: string }
   | { type: "entities"; entityIds: string[] };
 
-const RELATION_PIN_MIN_ZOOM = 0.55;
-export const SEMANTIC_OVERVIEW_ZOOM = 0.55;
-const RELATION_LABEL_COLLISION_PADDING = 12;
+const RELATION_PIN_MIN_ZOOM = 0.6;
+/** Text never gets smaller than this; what no longer fits is dropped instead. */
+const MIN_ROW_FONT = 9;
+const MIN_OVERVIEW_FONT = 10;
+/** Cards narrower than this on screen show no text. */
+const MIN_OVERVIEW_TEXT_WIDTH = 34;
+const OVERVIEW_LINE_HEIGHT = 1.08;
+/** Overview text may be condensed to this share of its natural width before it is cut. */
+const MIN_TEXT_SQUEEZE = 0.66;
+const CORNER_RADIUS = 8;
+const IDLE_BADGE_ALPHA = 0.3;
 
-interface Bounds {
+export interface Bounds {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
+/** How the diagram is presented: what is bright, how much of a card shows, how lines are marked. */
+export interface RenderView {
+  level: DetailLevel;
+  notation: RelationNotation;
+  emphasis: Emphasis | null;
+  /** Tables drawn with the glowing border. */
+  focusIds: ReadonlySet<string>;
+  domains: ReadonlyMap<string, Domain>;
+  domainBoxes: readonly DomainBox[];
+  theme: Theme;
+  /** For exports: every line at full strength in a neutral color, because nobody can click a picture. */
+  print?: boolean;
+}
+
+/** The whole diagram with nothing singled out, as used for exports. Every column has its type. */
+export function createPrintView(zoom: number, overrides: Partial<RenderView> = {}): RenderView {
+  return {
+    level: detailLevelForZoom(zoom) === "overview" ? "overview" : "full",
+    notation: "arrow",
+    emphasis: null,
+    focusIds: new Set(),
+    domains: new Map(),
+    domainBoxes: [],
+    theme: "light",
+    print: true,
+    ...overrides,
+  };
+}
+
+interface ViewRelation {
+  rel: Relation;
+  route: RouteResult;
+  /** Screen points ordered parent → child, the direction data flows. */
+  points: Point[];
+  label: string;
+  active: boolean;
+  hovered: boolean;
+  selected: boolean;
+  color: string;
+  alpha: number;
+}
+
+/** Draws one frame. Returns the badges on the lines, so moving dashes can go around them. */
 export function render(
   ctx: CanvasRenderingContext2D,
-  schema: ERDSchema,
+  schema: Pick<ERDSchema, "entities" | "relations">,
   viewport: Viewport,
   selection: Selection,
   canvasWidth: number,
@@ -50,7 +110,8 @@ export function render(
   showInferredRelations: boolean = true,
   hoveredRelationId?: string,
   precomputedRoutes?: Map<string, RouteResult>,
-): void {
+  view: RenderView = createPrintView(viewport.zoom),
+): Bounds[] {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
   // Layer 1: background
@@ -58,65 +119,285 @@ export function render(
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
   drawGrid(ctx, viewport, canvasWidth, canvasHeight, colors);
 
-  // Layer 2: entity backgrounds (boxes, shadows, borders, header fills)
-  for (const entity of schema.entities) {
-    const isSelected =
-      (selection.type === "entity" && selection.entityId === entity.id) ||
-      (selection.type === "column" && selection.entityId === entity.id) ||
-      (selection.type === "entities" && selection.entityIds.includes(entity.id));
-    drawEntityBackground(ctx, entity, viewport, isSelected, colors);
-  }
-
   // Pre-compute all relation routes once so endpoint collisions can be resolved together.
   // 호출부(CanvasView)가 hitTest와 공유하는 캐시를 주입하면 재계산을 생략한다.
   const routes = precomputedRoutes ?? getAllRelationRoutes(schema);
 
-  // Layer 3: relations (on top of entity boxes, under text)
-  const relationItems: Array<{
-    rel: Relation;
-    route: RouteResult;
-    isSelected: boolean;
-    isHovered: boolean;
-  }> = [];
-  for (const rel of schema.relations) {
-    if (!showInferredRelations && (rel.source === "inferred" || rel.source === "ai")) continue;
-    const route = routes.get(rel.id);
-    if (!route) continue;
-    const isSelected = selection.type === "relation" && selection.relationId === rel.id;
-    const isHovered = hoveredRelationId === rel.id;
-    relationItems.push({ rel, route, isSelected, isHovered });
-  }
-  const relationPinBounds = viewport.zoom >= RELATION_PIN_MIN_ZOOM
-    ? relationItems.flatMap(({ rel, route, isSelected, isHovered }) => {
-        if (!isSelected && !isHovered) return [];
-        const screenPoints = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
-        return getRelationPinPairBounds(
-          ctx,
-          rel,
-          route,
-          screenPoints[0],
-          screenPoints[screenPoints.length - 1],
-          schema,
-          viewport,
-        );
-      })
-    : [];
-  const occupiedLabelBounds = [...relationPinBounds];
-  for (const { rel, route, isSelected, isHovered } of relationItems) {
-    drawRelation(ctx, rel, route, schema, viewport, isSelected, isHovered, colors, occupiedLabelBounds);
+  const { emphasis, focusIds, level } = view;
+  for (const box of view.domainBoxes) drawDomainBox(ctx, box, viewport, view.theme);
+
+  // Layer 2: entity backgrounds (boxes, shadows, borders, header fills)
+  const visibleEntities = schema.entities.filter((entity) => isOnScreen(entity, viewport, canvasWidth, canvasHeight));
+  const entityAlpha = (entity: Entity) =>
+    !emphasis || emphasis.entityIds.has(entity.id) ? 1 : DIMMED_ENTITY_ALPHA;
+  const isFocusKind = emphasis !== null && emphasis.kind !== "domain";
+
+  for (const entity of visibleEntities) {
+    const focused = focusIds.has(entity.id);
+    withAlpha(ctx, entityAlpha(entity), () => drawEntityBackground(ctx, entity, viewport, {
+      selected: focused,
+      glow: focused,
+      related: isFocusKind && !focused && emphasis.entityIds.has(entity.id),
+      level,
+      domainColor: view.domains.get(entity.id)?.color[view.theme],
+    }, colors));
   }
 
-  // Compute connected columns for FK highlight
-  const connectedColumns = new Set<string>();
+  // Layer 3: relations (on top of entity boxes, under text)
+  const relations: ViewRelation[] = [];
   for (const rel of schema.relations) {
-    if (!showInferredRelations && (rel.source === "inferred" || rel.source === "ai")) continue;
-    connectedColumns.add(rel.sourceEntityId + ":" + rel.sourceColumnId);
-    connectedColumns.add(rel.targetEntityId + ":" + rel.targetColumnId);
+    if (!isRelationVisible(rel, showInferredRelations)) continue;
+    const route = routes.get(rel.id);
+    if (!route) continue;
+    const active = emphasis?.relationIds.has(rel.id) ?? false;
+    const hovered = hoveredRelationId === rel.id;
+    const flow = getRelationFlow(rel, schema);
+    const screenPoints = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
+    const strong = hovered || (active && isFocusKind);
+    relations.push({
+      rel,
+      route,
+      points: flowsAlongRoute(rel, flow.parentEntityId, flow.parentColumnId) ? screenPoints : screenPoints.reverse(),
+      label: flow.label,
+      active,
+      hovered,
+      selected: selection.type === "relation" && selection.relationId === rel.id,
+      color: getRelationColor(rel, strong, view.print === true, colors),
+      alpha: hovered || view.print ? 1
+        : !emphasis ? IDLE_EDGE_ALPHA
+          : !active ? DIMMED_EDGE_ALPHA
+            : emphasis.kind === "domain" ? DOMAIN_EDGE_ALPHA : 1,
+    });
+  }
+  // Background lines first, so an active line is never crossed out by a dimmed one.
+  relations.sort((a, b) => a.alpha - b.alpha);
+  for (const item of relations) {
+    withAlpha(ctx, item.alpha, () => drawViewRelationLine(ctx, item, viewport, view.notation));
   }
 
   // Layer 4: entity foregrounds (text, icons, badges — always readable)
-  for (const entity of schema.entities) {
-    drawEntityForeground(ctx, entity, viewport, colors, connectedColumns);
+  const highlightedColumns = new Set<string>();
+  for (const { rel, active, hovered } of relations) {
+    if (!hovered && !(active && isFocusKind)) continue;
+    highlightedColumns.add(`${rel.sourceEntityId}:${rel.sourceColumnId}`);
+    highlightedColumns.add(`${rel.targetEntityId}:${rel.targetColumnId}`);
+  }
+  for (const entity of visibleEntities) {
+    withAlpha(ctx, entityAlpha(entity), () =>
+      drawEntityForeground(ctx, entity, viewport, level, colors, highlightedColumns));
+  }
+
+  // Layer 5: cardinality badges and endpoint names
+  const occupied: Bounds[] = [];
+  const pinned = level === "overview" || viewport.zoom < RELATION_PIN_MIN_ZOOM ? [] : relations.filter((item) => item.hovered || item.selected);
+  for (const { rel, route } of pinned) {
+    const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
+    occupied.push(...getRelationPinPairBounds(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport));
+  }
+  const badges: Bounds[] = [];
+  // Strongest first, so when two badges collide the relevant one stays.
+  for (const item of [...relations].reverse()) {
+    const strong = item.alpha === 1;
+    if (level === "overview" && !strong) continue;
+    if (item.alpha === DIMMED_EDGE_ALPHA) continue;
+    withAlpha(ctx, strong ? 1 : Math.max(item.alpha, IDLE_BADGE_ALPHA), () => {
+      const bounds = drawFlowBadge(ctx, item.points, item.label, viewport, colors, item.color, occupied);
+      if (!bounds) return;
+      occupied.push(bounds);
+      badges.push(bounds);
+    });
+  }
+  for (const { rel, route } of pinned) {
+    const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
+    drawRelationPinPair(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport, colors);
+  }
+  return badges;
+}
+
+/** Routes run source → target. True when that is also the parent → child direction. */
+export function flowsAlongRoute(rel: Relation, parentEntityId: string, parentColumnId: string): boolean {
+  return rel.sourceEntityId === parentEntityId && rel.sourceColumnId === parentColumnId;
+}
+
+function withAlpha(ctx: CanvasRenderingContext2D, alpha: number, draw: () => void): void {
+  if (alpha === 1) {
+    draw();
+    return;
+  }
+  ctx.save();
+  try {
+    ctx.globalAlpha = alpha;
+    draw();
+  } finally {
+    ctx.restore();
+  }
+}
+
+function isOnScreen(entity: Entity, vp: Viewport, canvasWidth: number, canvasHeight: number): boolean {
+  const { x, y } = worldToScreen(vp, entity.position.x, entity.position.y);
+  const margin = 32;
+  return x < canvasWidth + margin && y < canvasHeight + margin &&
+    x + entity.width * vp.zoom > -margin && y + entity.height * vp.zoom > -margin;
+}
+
+function getRelationColor(rel: Relation, strong: boolean, print: boolean, colors: ColorScheme): string {
+  if (rel.source === "ai") return strong ? colors.relationLineAISelected : colors.relationLineAI;
+  if (rel.source === "inferred") return strong ? colors.relationLineInferredSelected : colors.relationLineInferred;
+  if (print) return colors.relationLine;
+  return strong ? colors.focus : colors.relationLineIdle;
+}
+
+function drawDomainBox(ctx: CanvasRenderingContext2D, box: DomainBox, vp: Viewport, theme: Theme): void {
+  const { x, y } = worldToScreen(vp, box.x, box.y);
+  const width = box.width * vp.zoom;
+  const height = box.height * vp.zoom;
+  const color = box.color[theme];
+  const radius = Math.min(16, Math.max(6, 20 * vp.zoom));
+
+  ctx.save();
+  try {
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = theme === "dark" ? 0.07 : 0.06;
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.45;
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.textBaseline = "middle";
+    ctx.font = scaledFontBetween(FONTS.domainLabel, vp.zoom, 11, 20);
+    const pad = Math.min(18, Math.max(6, 24 * vp.zoom));
+    // The label strip above the tables is (label height + padding) tall in world units.
+    const labelY = y + Math.max(10, 44 * vp.zoom);
+    ctx.fillText(fitText(ctx, box.label, width - pad * 2), x + pad, labelY);
+  } finally {
+    ctx.restore();
+  }
+}
+
+/** Trace a polyline with rounded corners. Shared with the flow animation so both follow the same line. */
+export function traceRoute(ctx: CanvasRenderingContext2D, points: readonly Point[], radius: number): void {
+  const path = points.filter((point, index) =>
+    index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
+  ctx.beginPath();
+  if (path.length === 0) return;
+  ctx.moveTo(path[0].x, path[0].y);
+  for (let i = 1; i < path.length - 1; i++) {
+    const before = Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+    const after = Math.hypot(path[i + 1].x - path[i].x, path[i + 1].y - path[i].y);
+    const r = Math.min(radius, before / 2, after / 2);
+    ctx.arcTo(path[i].x, path[i].y, path[i + 1].x, path[i + 1].y, r);
+  }
+  const last = path[path.length - 1];
+  ctx.lineTo(last.x, last.y);
+}
+
+export function getRouteCornerRadius(zoom: number): number {
+  return CORNER_RADIUS * zoom;
+}
+
+function drawViewRelationLine(
+  ctx: CanvasRenderingContext2D,
+  item: ViewRelation,
+  vp: Viewport,
+  notation: RelationNotation,
+): void {
+  const { points, rel, route, color, alpha } = item;
+  const strong = alpha === 1;
+  const parentEnd = points[0];
+  const childEnd = points[points.length - 1];
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = strong ? Math.max(1.75, 2 * vp.zoom) : Math.max(1, 1.5 * vp.zoom);
+  if (rel.source === "ai") {
+    ctx.setLineDash([8 * vp.zoom, 4 * vp.zoom, 2 * vp.zoom, 4 * vp.zoom]);
+  } else if (rel.source === "inferred") {
+    ctx.setLineDash([6 * vp.zoom, 4 * vp.zoom]);
+  }
+  traceRoute(ctx, points, getRouteCornerRadius(vp.zoom));
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (notation === "crow") {
+    const source = worldToScreen(vp, route.points[0].x, route.points[0].y);
+    const lastPoint = route.points[route.points.length - 1];
+    const target = worldToScreen(vp, lastPoint.x, lastPoint.y);
+    ctx.lineWidth = Math.max(1, CROW_FOOT_STROKE * vp.zoom);
+    drawCrowsFoot(ctx, source.x, source.y, route.srcSide, rel.cardinality, "source", CROW_FOOT_SIZE * vp.zoom);
+    drawCrowsFoot(ctx, target.x, target.y, route.tgtSide, rel.cardinality, "target", CROW_FOOT_SIZE * vp.zoom);
+    return;
+  }
+
+  const size = strong ? Math.max(8, ARROW_HEAD_SIZE * vp.zoom) : Math.max(5, ARROW_HEAD_SIZE * vp.zoom);
+  drawArrowHead(ctx, points, childEnd, size, color);
+  if (rel.cardinality === "N:M") {
+    drawArrowHead(ctx, [...points].reverse(), parentEnd, size, color);
+  } else {
+    ctx.beginPath();
+    ctx.arc(parentEnd.x, parentEnd.y, Math.max(2, RELATION_ENDPOINT_RADIUS * vp.zoom), 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+}
+
+function drawArrowHead(ctx: CanvasRenderingContext2D, points: readonly Point[], tip: Point, size: number, color: string): void {
+  let from: Point | null = null;
+  for (let i = points.length - 2; i >= 0 && !from; i--) {
+    if (points[i].x !== tip.x || points[i].y !== tip.y) from = points[i];
+  }
+  if (!from) return;
+  const length = Math.hypot(tip.x - from.x, tip.y - from.y);
+  const dx = (tip.x - from.x) / length;
+  const dy = (tip.y - from.y) / length;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(tip.x, tip.y);
+  ctx.lineTo(tip.x - dx * size - dy * size * 0.5, tip.y - dy * size + dx * size * 0.5);
+  ctx.lineTo(tip.x - dx * size + dy * size * 0.5, tip.y - dy * size - dx * size * 0.5);
+  ctx.fill();
+}
+
+/** Positions along the line to try, middle first, before giving up on a crowded badge. */
+const BADGE_POSITIONS = [0.5, 0.38, 0.62, 0.26, 0.74];
+
+function drawFlowBadge(
+  ctx: CanvasRenderingContext2D,
+  points: Point[],
+  label: string,
+  vp: Viewport,
+  colors: ColorScheme,
+  color: string,
+  occupied: readonly Bounds[],
+): Bounds | null {
+  ctx.save();
+  try {
+    ctx.font = scaledFontBetween(FONTS.columnType, vp.zoom, MIN_OVERVIEW_FONT, 14);
+    const textWidth = ctx.measureText(label).width;
+    const height = Math.max(16, 20 * vp.zoom);
+    const width = textWidth + height * 0.8;
+    for (const position of BADGE_POSITIONS) {
+      const anchor = getPolylinePoint(points, position);
+      if (!anchor) return null;
+      const bounds = { x: anchor.x - width / 2, y: anchor.y - height / 2, width, height };
+      if (occupied.some((other) => rectsOverlap(expandBounds(bounds, 3), other))) continue;
+      ctx.beginPath();
+      ctx.roundRect(bounds.x, bounds.y, width, height, height / 2);
+      ctx.fillStyle = colors.entityBg;
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, anchor.x - textWidth / 2, anchor.y);
+      return bounds;
+    }
+    return null;
+  } finally {
+    ctx.restore();
   }
 }
 
@@ -139,44 +420,134 @@ function drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport, w: number, h: num
   ctx.fill();
 }
 
-function drawEntityBackground(ctx: CanvasRenderingContext2D, entity: Entity, vp: Viewport, selected: boolean, colors: ColorScheme): void {
+interface EntityBackgroundStyle {
+  selected: boolean;
+  glow?: boolean;
+  /** Directly connected to the focused table. */
+  related?: boolean;
+  level: DetailLevel;
+  domainColor?: string;
+}
+
+function drawEntityBackground(
+  ctx: CanvasRenderingContext2D,
+  entity: Entity,
+  vp: Viewport,
+  { selected, glow = false, related = false, level, domainColor }: EntityBackgroundStyle,
+  colors: ColorScheme,
+): void {
   const { x: sx, y: sy } = worldToScreen(vp, entity.position.x, entity.position.y);
   const w = entity.width * vp.zoom;
   const h = entity.height * vp.zoom;
   const headerH = getHeaderHeight(!!entity.comment) * vp.zoom;
   const r = 6 * vp.zoom;
 
-  // shadow
+  // shadow, or the glow around the focused table
   ctx.save();
-  ctx.shadowColor = colors.entityShadow;
-  ctx.shadowBlur = 8 * vp.zoom;
-  ctx.shadowOffsetY = 2 * vp.zoom;
+  ctx.shadowColor = glow ? colors.focusGlow : colors.entityShadow;
+  ctx.shadowBlur = glow ? Math.max(16, 26 * vp.zoom) : 8 * vp.zoom;
+  ctx.shadowOffsetY = glow ? 0 : 2 * vp.zoom;
 
   // body
   ctx.fillStyle = colors.entityBg;
   ctx.beginPath();
   ctx.roundRect(sx, sy, w, h, r);
   ctx.fill();
+  if (glow) ctx.fill(); // a second pass makes the glow read as light rather than shade
   ctx.restore();
 
-  // border
-  ctx.strokeStyle = selected ? colors.entityBorderSelected : colors.entityBorder;
+  if (level === "overview") {
+    // The whole card is the title, with a color bar instead of a header fill.
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(sx, sy, w, h, r);
+    ctx.clip();
+    ctx.fillStyle = entity.headerColor ?? domainColor ?? colors.entityHeader;
+    ctx.fillRect(sx, sy, w, Math.max(2, 8 * vp.zoom));
+    ctx.restore();
+  } else {
+    // header bg
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(sx, sy, w, headerH, [r, r, 0, 0]);
+    ctx.clip();
+    ctx.fillStyle = entity.headerColor ?? colors.entityHeader;
+    ctx.fillRect(sx, sy, w, headerH);
+    if (domainColor) {
+      ctx.fillStyle = domainColor;
+      ctx.fillRect(sx, sy, w, Math.max(2, 3 * vp.zoom));
+    }
+    ctx.restore();
+  }
+
+  // border last, so the header fill does not cover it
+  ctx.strokeStyle = selected ? colors.entityBorderSelected : related ? colors.focus : colors.entityBorder;
   ctx.lineWidth = selected ? 2 : 1;
   ctx.beginPath();
   ctx.roundRect(sx, sy, w, h, r);
   ctx.stroke();
-
-  // header bg
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(sx, sy, w, headerH, [r, r, 0, 0]);
-  ctx.clip();
-  ctx.fillStyle = entity.headerColor ?? colors.entityHeader;
-  ctx.fillRect(sx, sy, w, headerH);
-  ctx.restore();
 }
 
-function drawEntityForeground(ctx: CanvasRenderingContext2D, entity: Entity, vp: Viewport, colors: ColorScheme, connectedColumns: Set<string>): void {
+function drawEntityOverview(
+  ctx: CanvasRenderingContext2D,
+  entity: DisplayEntity,
+  vp: Viewport,
+  colors: ColorScheme,
+): void {
+  const { x: sx, y: sy } = worldToScreen(vp, entity.position.x, entity.position.y);
+  const w = entity.width * vp.zoom;
+  const h = entity.height * vp.zoom;
+  if (w < MIN_OVERVIEW_TEXT_WIDTH) return;
+
+  const pad = Math.max(3, ENTITY_PADDING * vp.zoom);
+  const maxWidth = w - pad * 2;
+  const top = sy + Math.max(2, 8 * vp.zoom);
+  const available = h - (top - sy);
+
+  ctx.textBaseline = "middle";
+  // Names grow relative to the card as the diagram shrinks, so they stay readable.
+  const nameFont = scaledFontBetween(FONTS.header, vp.zoom * 2, MIN_OVERVIEW_FONT, 16);
+  const subFont = scaledFontBetween(FONTS.headerComment, vp.zoom * 2, MIN_OVERVIEW_FONT, 13);
+  const nameLine = fontPixels(nameFont) * OVERVIEW_LINE_HEIGHT;
+  const subLine = fontPixels(subFont) * OVERVIEW_LINE_HEIGHT;
+
+  ctx.font = nameFont;
+  const nameLines = available >= nameLine * 2 ? wrapName(ctx, entity.name, maxWidth) : [squeezeText(ctx, entity.name, maxWidth)];
+  const showSubtitle = available >= nameLines.length * nameLine + subLine;
+  const gap = showSubtitle ? Math.min(4, (available - nameLines.length * nameLine - subLine) / 3) : 0;
+
+  let y = top + (available - nameLines.length * nameLine - (showSubtitle ? subLine + gap : 0)) / 2 + nameLine / 2;
+  ctx.fillStyle = colors.columnText;
+  for (const line of nameLines) {
+    ctx.fillText(line, sx + pad, y, maxWidth);
+    y += nameLine;
+  }
+  if (showSubtitle) {
+    const columnCount = entity.columns.length + (entity.hiddenColumnCount ?? 0);
+    ctx.font = subFont;
+    ctx.fillStyle = entity.comment ? colors.columnComment : colors.columnType;
+    ctx.fillText(
+      squeezeText(ctx, entity.comment || `${columnCount} columns`, maxWidth),
+      sx + pad,
+      y - nameLine / 2 + gap + subLine / 2,
+      maxWidth,
+    );
+  }
+}
+
+function drawEntityForeground(
+  ctx: CanvasRenderingContext2D,
+  entity: DisplayEntity,
+  vp: Viewport,
+  level: DetailLevel,
+  colors: ColorScheme,
+  connectedColumns: Set<string>,
+): void {
+  if (level === "overview") {
+    drawEntityOverview(ctx, entity, vp, colors);
+    return;
+  }
+
   const { x: sx, y: sy } = worldToScreen(vp, entity.position.x, entity.position.y);
   const w = entity.width * vp.zoom;
   const headerH = getHeaderHeight(!!entity.comment) * vp.zoom;
@@ -184,54 +555,25 @@ function drawEntityForeground(ctx: CanvasRenderingContext2D, entity: Entity, vp:
   const pad = ENTITY_PADDING * vp.zoom;
   const headerTextColor = entity.headerColor ? getReadableTextColor(entity.headerColor) : colors.entityHeaderText;
 
-  if (vp.zoom < SEMANTIC_OVERVIEW_ZOOM) {
-    const overviewPadding = Math.max(pad, 3);
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = headerTextColor;
-    ctx.font = scaledFontAtLeast(FONTS.header, vp.zoom, 10);
-    ctx.fillText(
-      entity.name,
-      sx + overviewPadding,
-      sy + headerH / 2,
-      Math.max(0, w - overviewPadding * 2),
-    );
-
-    ctx.strokeStyle = colors.entityBorder;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy + headerH);
-    ctx.lineTo(sx + w, sy + headerH);
-    ctx.stroke();
-
-    ctx.fillStyle = colors.columnType;
-    ctx.font = scaledFontAtLeast(FONTS.columnType, vp.zoom, 10);
-    ctx.fillText(
-      `${entity.columns.length} columns`,
-      sx + overviewPadding,
-      Math.min(sy + entity.height * vp.zoom - 6, sy + headerH + 10),
-      Math.max(0, w - overviewPadding * 2),
-    );
-    return;
-  }
-
   const statusBadge = entity.status ? getStatusBadgeMetrics(ctx, entity.status, colors, vp) : null;
   const titleGap = statusBadge ? 8 * vp.zoom : 0;
   const titleMaxWidth = Math.max(0, w - pad * 2 - (statusBadge?.width ?? 0) - titleGap);
-  const titleY = entity.comment ? sy + headerH * 0.31 : sy + headerH / 2;
+  const titleY = entity.comment ? sy + headerH * 0.34 : sy + headerH / 2;
 
   // header text
   ctx.textBaseline = "middle";
   if (entity.comment) {
     ctx.fillStyle = headerTextColor;
-    ctx.font = scaledFont(FONTS.header, vp.zoom);
+    ctx.font = scaledFontAtLeast(FONTS.header, vp.zoom, MIN_ROW_FONT);
     ctx.fillText(entity.name, sx + pad, titleY, titleMaxWidth);
 
-    ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
-    const commentTextW = ctx.measureText(entity.comment).width;
-    const pillPadX = 8 * vp.zoom;
+    ctx.font = scaledFontAtLeast(FONTS.headerComment, vp.zoom, MIN_ROW_FONT);
+    const commentText = fitText(ctx, entity.comment, w - pad * 2);
+    const commentTextW = ctx.measureText(commentText).width;
+    const pillPadX = 6 * vp.zoom;
     const pillPadY = 2 * vp.zoom;
     const pillX = sx + pad - pillPadX;
-    const pillY = sy + headerH * 0.71 - 6 * vp.zoom - pillPadY;
+    const pillY = sy + headerH * 0.74 - 6 * vp.zoom - pillPadY;
     const pillW = commentTextW + pillPadX * 2;
     const pillH = 12 * vp.zoom + pillPadY * 2;
     const pillR = 4 * vp.zoom;
@@ -241,11 +583,11 @@ function drawEntityForeground(ctx: CanvasRenderingContext2D, entity: Entity, vp:
     ctx.roundRect(pillX, pillY, pillW, pillH, pillR);
     ctx.fill();
 
-    ctx.fillStyle = colors.entityHeaderComment;
-    ctx.fillText(entity.comment, sx + pad, sy + headerH * 0.71, w - pad * 2);
+    ctx.fillStyle = entity.headerColor ? headerTextColor : colors.entityHeaderComment;
+    ctx.fillText(commentText, sx + pad, sy + headerH * 0.74);
   } else {
     ctx.fillStyle = headerTextColor;
-    ctx.font = scaledFont(FONTS.header, vp.zoom);
+    ctx.font = scaledFontAtLeast(FONTS.header, vp.zoom, MIN_ROW_FONT);
     ctx.fillText(entity.name, sx + pad, titleY, titleMaxWidth);
   }
 
@@ -264,68 +606,175 @@ function drawEntityForeground(ctx: CanvasRenderingContext2D, entity: Entity, vp:
   // columns
   for (let i = 0; i < entity.columns.length; i++) {
     const col = entity.columns[i];
-    const cy = sy + headerH + i * rowH + rowH / 2;
+    const rowY = sy + headerH + i * rowH;
 
     // FK highlight
     if (connectedColumns.has(entity.id + ":" + col.id)) {
       ctx.fillStyle = colors.fkHighlight;
-      ctx.fillRect(sx + 1, sy + headerH + i * rowH, w - 2, rowH);
+      ctx.fillRect(sx + 1, rowY, w - 2, rowH);
     }
+    drawColumnRow(ctx, col, sx, rowY + rowH / 2, w, vp, colors, level === "full");
+  }
 
-    let iconOffset = pad;
-    if (col.isPrimaryKey) {
-      ctx.fillStyle = colors.pkIcon;
-      ctx.font = scaledFont(FONTS.icon, vp.zoom);
-      ctx.fillText("\u{1F511}", sx + pad, cy);
-      iconOffset = pad + 18 * vp.zoom;
-    } else if (col.isForeignKey) {
-      ctx.fillStyle = colors.fkIcon;
-      ctx.font = scaledFont(FONTS.icon, vp.zoom);
-      ctx.fillText("\u{1F517}", sx + pad, cy);
-      iconOffset = pad + 18 * vp.zoom;
-    }
-
-    ctx.fillStyle = colors.columnText;
-    ctx.font = scaledFont(FONTS.column, vp.zoom);
-    ctx.fillText(col.name, sx + iconOffset, cy);
-
-    if (col.comment) {
-      const nameWidth = ctx.measureText(col.name).width;
-      const sepX = sx + iconOffset + nameWidth + 4 * vp.zoom;
-
-      ctx.fillStyle = colors.columnSeparator;
-      ctx.font = scaledFont(FONTS.columnComment, vp.zoom);
-      ctx.fillText("\u00B7", sepX, cy);
-      const sepW = ctx.measureText("\u00B7").width;
-
-      ctx.fillStyle = colors.columnComment;
-      ctx.fillText(col.comment, sepX + sepW + 4 * vp.zoom, cy);
-    }
-
-    ctx.font = scaledFont(FONTS.columnType, vp.zoom);
-    const typeWidth = ctx.measureText(col.type).width;
-    let rightX = sx + w - pad;
-
+  if (entity.hiddenColumnCount) {
+    ctx.font = scaledFontAtLeast(FONTS.columnComment, vp.zoom, MIN_ROW_FONT);
     ctx.fillStyle = colors.columnType;
-    ctx.fillText(col.type, rightX - typeWidth, cy);
-    rightX -= typeWidth + 4 * vp.zoom;
+    ctx.fillText(
+      `+${entity.hiddenColumnCount} columns`,
+      sx + pad,
+      sy + headerH + entity.columns.length * rowH + (FOOTER_HEIGHT * vp.zoom) / 2,
+    );
+  }
+}
 
-    ctx.font = scaledFont(FONTS.nnBadge, vp.zoom);
-    if (!col.nullable) {
-      const nnText = "NN";
-      const nnW = ctx.measureText(nnText).width;
-      ctx.fillStyle = colors.nnBadge;
-      ctx.fillText(nnText, rightX - nnW, cy);
-      rightX -= nnW + 4 * vp.zoom;
+/**
+ * One column row. The name always shows; badges, type and comment follow while
+ * there is room, because text stops shrinking below MIN_ROW_FONT.
+ */
+function drawColumnRow(
+  ctx: CanvasRenderingContext2D,
+  col: Column,
+  sx: number,
+  cy: number,
+  w: number,
+  vp: Viewport,
+  colors: ColorScheme,
+  showType: boolean,
+): void {
+  const pad = ENTITY_PADDING * vp.zoom;
+  const gap = 4 * vp.zoom;
+  let leftX = sx + pad;
+  let rightX = sx + w - pad;
+
+  if (col.isPrimaryKey) leftX += drawKeyBadge(ctx, "PK", leftX, cy, vp, colors) + gap;
+  if (col.isForeignKey) leftX += drawKeyBadge(ctx, "FK", leftX, cy, vp, colors) + gap;
+
+  ctx.fillStyle = colors.columnText;
+  ctx.font = scaledFontAtLeast(FONTS.column, vp.zoom, MIN_ROW_FONT);
+  const name = fitText(ctx, col.name, rightX - leftX);
+  ctx.fillText(name, leftX, cy);
+  leftX += ctx.measureText(name).width + gap;
+
+  if (showType) {
+    ctx.font = scaledFontAtLeast(FONTS.columnType, vp.zoom, MIN_ROW_FONT);
+    const typeWidth = ctx.measureText(col.type).width;
+    if (rightX - typeWidth >= leftX) {
+      ctx.fillStyle = colors.columnType;
+      ctx.fillText(col.type, rightX - typeWidth, cy);
+      rightX -= typeWidth + gap;
     }
 
-    if (col.isUnique && !col.isPrimaryKey) {
-      const uqText = "UQ";
-      const uqW = ctx.measureText(uqText).width;
-      ctx.fillStyle = colors.uqBadge;
-      ctx.fillText(uqText, rightX - uqW, cy);
+    ctx.font = scaledFontAtLeast(FONTS.nnBadge, vp.zoom, MIN_ROW_FONT);
+    const drawFlag = (text: string, color: string) => {
+      const width = ctx.measureText(text).width;
+      if (rightX - width < leftX) return;
+      ctx.fillStyle = color;
+      ctx.fillText(text, rightX - width, cy);
+      rightX -= width + gap;
+    };
+    if (!col.nullable) drawFlag("NN", colors.nnBadge);
+    if (col.isUnique && !col.isPrimaryKey) drawFlag("UQ", colors.uqBadge);
+  }
+
+  if (col.comment) {
+    ctx.font = scaledFontAtLeast(FONTS.columnComment, vp.zoom, MIN_ROW_FONT);
+    const separatorWidth = ctx.measureText("\u00B7").width;
+    const comment = fitText(ctx, col.comment, rightX - leftX - separatorWidth - gap * 2);
+    if (comment) {
+      ctx.fillStyle = colors.columnSeparator;
+      ctx.fillText("\u00B7", leftX, cy);
+      ctx.fillStyle = colors.columnComment;
+      ctx.fillText(comment, leftX + separatorWidth + gap, cy);
     }
   }
+}
+
+/** Icon and text pill: a gold key for PK, a green link for FK. Returns its width. */
+function drawKeyBadge(
+  ctx: CanvasRenderingContext2D,
+  kind: "PK" | "FK",
+  x: number,
+  cy: number,
+  vp: Viewport,
+  colors: ColorScheme,
+): number {
+  const color = kind === "PK" ? colors.pkIcon : colors.fkIcon;
+  ctx.font = scaledFontAtLeast(FONTS.nnBadge, vp.zoom, MIN_ROW_FONT);
+  const unit = fontPixels(ctx.font) / 10;
+  const iconWidth = 10 * unit;
+  const padX = 4 * unit;
+  const height = 16 * unit;
+  const textWidth = ctx.measureText(kind).width;
+  const width = padX * 2 + iconWidth + 3 * unit + textWidth;
+
+  ctx.fillStyle = kind === "PK" ? colors.pkBadgeBg : colors.fkBadgeBg;
+  ctx.beginPath();
+  ctx.roundRect(x, cy - height / 2, width, height, 4 * unit);
+  ctx.fill();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.3 * unit;
+  const ix = x + padX;
+  if (kind === "PK") {
+    ctx.beginPath();
+    ctx.arc(ix + 2.6 * unit, cy, 2.2 * unit, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ix + 4.8 * unit, cy);
+    ctx.lineTo(ix + 9.6 * unit, cy);
+    ctx.lineTo(ix + 9.6 * unit, cy + 2.4 * unit);
+    ctx.moveTo(ix + 7.4 * unit, cy);
+    ctx.lineTo(ix + 7.4 * unit, cy + 2 * unit);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.roundRect(ix, cy - 2.1 * unit, 5.4 * unit, 4.2 * unit, 2.1 * unit);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.roundRect(ix + 4.4 * unit, cy - 2.1 * unit, 5.4 * unit, 4.2 * unit, 2.1 * unit);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = color;
+  ctx.fillText(kind, ix + iconWidth + 3 * unit, cy);
+  return width;
+}
+
+/** Longest prefix that fits, with an ellipsis. Empty when not even one character fits. */
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return "";
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  const chars = Array.from(text);
+  let low = 0;
+  let high = chars.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (ctx.measureText(`${chars.slice(0, middle).join("")}…`).width <= maxWidth) low = middle;
+    else high = middle - 1;
+  }
+  return low > 0 ? `${chars.slice(0, low).join("")}…` : "";
+}
+
+/** Like fitText, but tolerates text that `fillText`'s maxWidth can condense legibly. */
+function squeezeText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  return fitText(ctx, text, maxWidth / MIN_TEXT_SQUEEZE);
+}
+
+/** Break a long snake_case name over two lines at the underscore that balances them best. */
+function wrapName(ctx: CanvasRenderingContext2D, name: string, maxWidth: number): string[] {
+  if (ctx.measureText(name).width <= maxWidth) return [name];
+  let best: [string, string] | null = null;
+  let bestWidth = Infinity;
+  for (let i = 1; i < name.length - 1; i++) {
+    if (name[i] !== "_") continue;
+    const lines: [string, string] = [name.slice(0, i + 1), name.slice(i + 1)];
+    const width = Math.max(ctx.measureText(lines[0]).width, ctx.measureText(lines[1]).width);
+    if (width < bestWidth) {
+      best = lines;
+      bestWidth = width;
+    }
+  }
+  return best ? best.map((line) => squeezeText(ctx, line, maxWidth)) : [squeezeText(ctx, name, maxWidth)];
 }
 
 function drawEntityStatusBadge(
@@ -345,7 +794,7 @@ function drawEntityStatusBadge(
 
   ctx.save();
   try {
-    ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
+    ctx.font = scaledFontAtLeast(FONTS.headerComment, vp.zoom, MIN_ROW_FONT);
     ctx.textBaseline = "middle";
     ctx.fillStyle = badge.bg;
     ctx.beginPath();
@@ -371,7 +820,7 @@ function getStatusBadgeMetrics(
   ctx.save();
   let labelWidth: number;
   try {
-    ctx.font = scaledFont(FONTS.headerComment, vp.zoom);
+    ctx.font = scaledFontAtLeast(FONTS.headerComment, vp.zoom, MIN_ROW_FONT);
     labelWidth = ctx.measureText(style.label).width;
   } finally {
     ctx.restore();
@@ -400,110 +849,13 @@ function getReadableTextColor(hex: string): "#0F172A" | "#FFFFFF" {
   return yiq > 149 ? "#0F172A" : "#FFFFFF";
 }
 
-function drawRelation(
-  ctx: CanvasRenderingContext2D,
-  rel: Relation,
-  route: RouteResult,
-  schema: ERDSchema,
-  vp: Viewport,
-  selected: boolean,
-  hovered: boolean,
-  colors: ColorScheme,
-  avoidLabelBounds: Bounds[],
-): void {
-  const { srcSide, tgtSide } = route;
-  const screenPoints = route.points.map((point) => worldToScreen(vp, point.x, point.y));
-  const s = screenPoints[0];
-  const t = screenPoints[screenPoints.length - 1];
-
-  const emphasize = selected || hovered;
-  const shouldDrawPins = emphasize && vp.zoom >= RELATION_PIN_MIN_ZOOM;
-
-  // style
-  const isInferred = rel.source === "inferred";
-  const isAI = rel.source === "ai";
-  const lineColor = isAI
-    ? emphasize ? colors.relationLineAISelected : colors.relationLineAI
-    : isInferred
-      ? emphasize ? colors.relationLineInferredSelected : colors.relationLineInferred
-      : emphasize ? colors.relationLineSelected : colors.relationLine;
-  ctx.strokeStyle = lineColor;
-  ctx.lineWidth = (emphasize ? 2 : 1.5) * vp.zoom;
-
-  if (isAI) {
-    ctx.setLineDash([8 * vp.zoom, 4 * vp.zoom, 2 * vp.zoom, 4 * vp.zoom]);
-  } else if (isInferred) {
-    ctx.setLineDash([6 * vp.zoom, 4 * vp.zoom]);
-  } else {
-    ctx.setLineDash([]);
-  }
-
-  // Orthogonal routing
-  ctx.beginPath();
-  ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
-  for (let i = 1; i < screenPoints.length; i++) {
-    ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
-  }
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Endpoint anchor dots (below crow's foot)
-  drawRelationEndpoint(ctx, s.x, s.y, emphasize, lineColor, colors, vp);
-  drawRelationEndpoint(ctx, t.x, t.y, emphasize, lineColor, colors, vp);
-
-  // Crow's foot ends
-  const footSize = CROW_FOOT_SIZE * vp.zoom;
-  ctx.lineWidth = CROW_FOOT_STROKE * vp.zoom;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.strokeStyle = lineColor;
-  drawCrowsFoot(ctx, s.x, s.y, srcSide, rel.cardinality, "source", footSize);
-  drawCrowsFoot(ctx, t.x, t.y, tgtSide, rel.cardinality, "target", footSize);
-  ctx.lineJoin = "miter";
-  ctx.lineCap = "butt";
-
-  const cardinalityBounds = drawRelationCardinalityLabel(ctx, screenPoints, rel.cardinality, vp, colors, lineColor, avoidLabelBounds);
-  if (cardinalityBounds) {
-    avoidLabelBounds.push(cardinalityBounds);
-  }
-
-  if (shouldDrawPins) {
-    drawRelationPinPair(ctx, rel, route, s, t, schema, vp, colors);
-  }
-}
-
-function drawRelationEndpoint(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  emphasize: boolean,
-  lineColor: string,
-  colors: ColorScheme,
-  vp: Viewport,
-): void {
-  const radius = (emphasize ? RELATION_ENDPOINT_RADIUS_HOVER : RELATION_ENDPOINT_RADIUS) * vp.zoom;
-  const ringWidth = RELATION_ENDPOINT_RING_WIDTH * vp.zoom;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(x, y, radius + ringWidth / 2, 0, Math.PI * 2);
-  ctx.fillStyle = colors.relationEndpointRing;
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.fillStyle = emphasize ? colors.relationEndpointSelected : lineColor;
-  ctx.fill();
-  ctx.restore();
-}
-
 function drawRelationPinPair(
   ctx: CanvasRenderingContext2D,
   rel: Relation,
   route: RouteResult,
   srcScreen: { x: number; y: number },
   tgtScreen: { x: number; y: number },
-  schema: ERDSchema,
+  schema: Pick<ERDSchema, "entities" | "relations">,
   vp: Viewport,
   colors: ColorScheme,
 ): void {
@@ -519,7 +871,7 @@ function getRelationPinPairBounds(
   route: RouteResult,
   srcScreen: { x: number; y: number },
   tgtScreen: { x: number; y: number },
-  schema: ERDSchema,
+  schema: Pick<ERDSchema, "entities" | "relations">,
   vp: Viewport,
 ): Bounds[] {
   const bounds: Bounds[] = [];
@@ -530,7 +882,7 @@ function getRelationPinPairBounds(
   return bounds;
 }
 
-function formatEndpointLabel(schema: ERDSchema, entityId: string, columnId: string): string | null {
+function formatEndpointLabel(schema: Pick<ERDSchema, "entities">, entityId: string, columnId: string): string | null {
   const entity = schema.entities.find((e) => e.id === entityId);
   if (!entity) return null;
   const column = entity.columns.find((c) => c.id === columnId);
@@ -597,59 +949,6 @@ function getRelationPinBounds(
   }
 }
 
-function drawRelationCardinalityLabel(
-  ctx: CanvasRenderingContext2D,
-  points: Array<{ x: number; y: number }>,
-  cardinality: string,
-  vp: Viewport,
-  colors: ColorScheme,
-  lineColor: string,
-  avoidBounds: Bounds[],
-): Bounds | null {
-  const anchor = getPolylineMidpoint(points);
-  if (!anchor) return null;
-
-  ctx.save();
-  try {
-    ctx.font = scaledFont(FONTS.columnType, vp.zoom);
-    const textW = ctx.measureText(cardinality).width;
-    const padX = 6 * vp.zoom;
-    const boxW = textW + padX * 2;
-    const boxH = 18 * vp.zoom;
-    const radius = 6 * vp.zoom;
-    const offset = 10 * vp.zoom;
-    const boxX = anchor.orientation === "vertical"
-      ? anchor.x + offset - boxW / 2
-      : anchor.x - boxW / 2;
-    const boxY = anchor.orientation === "vertical"
-      ? anchor.y - boxH / 2
-      : anchor.y - offset - boxH / 2;
-    const bounds = { x: boxX, y: boxY, width: boxW, height: boxH };
-    const reservedBounds = expandBounds(bounds, RELATION_LABEL_COLLISION_PADDING * vp.zoom);
-    if (avoidBounds.some((avoid) => rectsOverlap(reservedBounds, avoid))) {
-      return null;
-    }
-
-    ctx.fillStyle = colors.entityBg;
-    ctx.beginPath();
-    ctx.roundRect(boxX, boxY, boxW, boxH, radius);
-    ctx.fill();
-
-    ctx.strokeStyle = lineColor;
-    ctx.lineWidth = Math.max(1, vp.zoom);
-    ctx.beginPath();
-    ctx.roundRect(boxX, boxY, boxW, boxH, radius);
-    ctx.stroke();
-
-    ctx.fillStyle = colors.columnText;
-    ctx.textBaseline = "middle";
-    ctx.fillText(cardinality, boxX + padX, boxY + boxH / 2);
-    return reservedBounds;
-  } finally {
-    ctx.restore();
-  }
-}
-
 function expandBounds(bounds: Bounds, padding: number): Bounds {
   return {
     x: bounds.x - padding,
@@ -666,7 +965,8 @@ function rectsOverlap(a: Bounds, b: Bounds): boolean {
     a.y + a.height > b.y;
 }
 
-function getPolylineMidpoint(points: Array<{ x: number; y: number }>): { x: number; y: number; orientation: "horizontal" | "vertical" } | null {
+/** Point at a fraction (0–1) of the way along a polyline. */
+function getPolylinePoint(points: Point[], fraction: number): Point | null {
   if (points.length < 2) return null;
 
   let total = 0;
@@ -682,31 +982,18 @@ function getPolylineMidpoint(points: Array<{ x: number; y: number }>): { x: numb
   if (segments.length === 0) return null;
 
   let traversed = 0;
-  const target = total / 2;
+  const target = total * fraction;
   for (const segment of segments) {
     if (traversed + segment.length >= target) {
       const ratio = (target - traversed) / segment.length;
       const x = segment.start.x + (segment.end.x - segment.start.x) * ratio;
       const y = segment.start.y + (segment.end.y - segment.start.y) * ratio;
-      return {
-        x,
-        y,
-        orientation: Math.abs(segment.end.x - segment.start.x) >= Math.abs(segment.end.y - segment.start.y)
-          ? "horizontal"
-          : "vertical",
-      };
+      return { x, y };
     }
     traversed += segment.length;
   }
 
-  const last = segments[segments.length - 1];
-  return {
-    x: last.end.x,
-    y: last.end.y,
-    orientation: Math.abs(last.end.x - last.start.x) >= Math.abs(last.end.y - last.start.y)
-      ? "horizontal"
-      : "vertical",
-  };
+  return segments[segments.length - 1].end;
 }
 
 function drawCrowsFoot(
@@ -755,4 +1042,15 @@ function scaledFontAtLeast(font: string, zoom: number, minimumPixels: number): s
     /(\d+)px/,
     (_, size) => `${Math.max(minimumPixels, Math.round(Number(size) * zoom))}px`,
   );
+}
+
+function scaledFontBetween(font: string, zoom: number, minimumPixels: number, maximumPixels: number): string {
+  return font.replace(
+    /(\d+)px/,
+    (_, size) => `${Math.min(maximumPixels, Math.max(minimumPixels, Math.round(Number(size) * zoom)))}px`,
+  );
+}
+
+function fontPixels(font: string): number {
+  return Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 12);
 }

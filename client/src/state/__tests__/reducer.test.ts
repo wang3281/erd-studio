@@ -19,6 +19,50 @@ beforeAll(() => {
   });
 });
 
+describe("view state", () => {
+  const users = createEntity({ name: "users" });
+  const orders = createEntity({ name: "orders" });
+  const loaded = () => reducer(createInitialState(), {
+    type: "LOAD_SCHEMA",
+    schema: { ...createInitialState().schema, name: "shop", entities: [users, orders] },
+  });
+
+  it("changes the view without marking the document as edited or adding an undo step", () => {
+    const history = withHistory(reducer);
+    const before = loaded();
+    const after = history(before, { type: "SET_VIEW", changes: { domains: ["order"], hiddenEntityIds: [users.id], depth: 2 } });
+    expect(after.view).toMatchObject({ domains: ["order"], hiddenEntityIds: [users.id], depth: 2, detail: "auto" });
+    expect(after.persistence).toBe(before.persistence);
+    expect(after.schema).toBe(before.schema);
+    expect(after.history).toBe(before.history);
+  });
+
+  it("starts another document unfiltered but keeps how cards and lines are drawn", () => {
+    const state = reducer(loaded(), {
+      type: "SET_VIEW",
+      changes: { domains: ["order"], hiddenEntityIds: [users.id], path: { fromId: users.id, toId: orders.id }, detail: "full", notation: "crow" },
+    });
+    const next = reducer(state, { type: "IMPORT_SCHEMA", schema: { ...state.schema, name: "other" } });
+    expect(next.view).toEqual({ domains: [], hiddenEntityIds: [], path: null, depth: 1, detail: "full", notation: "crow" });
+  });
+
+  it("drops a join path that loses one of its ends", () => {
+    const state = reducer(loaded(), { type: "SET_VIEW", changes: { path: { fromId: users.id, toId: orders.id } } });
+    expect(reducer(state, { type: "DELETE_ENTITY", entityId: orders.id }).view.path).toBeNull();
+  });
+
+  it("does not count a remeasure for late fonts as an edit", () => {
+    const state = loaded();
+    const measured = reducer(state, { type: "REMEASURE" });
+    expect(measured.persistence.dirty).toBe(false);
+    expect(reducer(measured, { type: "REMEASURE" })).toBe(measured);
+  });
+
+  it("starts in dark mode", () => {
+    expect(createInitialState().theme).toBe("dark");
+  });
+});
+
 describe("reducer", () => {
   it("ADD_ENTITY", () => {
     const state = createInitialState();

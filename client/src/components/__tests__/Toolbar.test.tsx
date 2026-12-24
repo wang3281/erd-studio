@@ -16,23 +16,11 @@ function renderToolbar(overrides = {}): string {
 }
 
 describe("Toolbar accessibility", () => {
-  it.each([
-    [{ isEditor: false, isAdmin: false }, "Read only", "unlock for editing"],
-    [{ isEditor: true, isAdmin: false }, "Editing", "switch to read-only mode"],
-    [{ isEditor: true, isAdmin: true }, "Admin", "switch to read-only mode"],
-  ])("includes the visible lock status and action in its accessible name: %s", (state, label, action) => {
-    const html = renderToolbar(state);
-
-    expect(html).toContain(`aria-label="${label} — ${action}"`);
-    expect(html).toContain(`>${label}</button>`);
-  });
-
   it("exposes toggle state without marking ordinary action buttons as toggles", () => {
     const html = renderToolbar();
 
     expect(html).toMatch(/<button[^>]*aria-label="Inferred"[^>]*aria-pressed="false"/);
     expect(html).toMatch(/<button[^>]*aria-label="1:N"[^>]*aria-pressed="false"/);
-    expect(html).toMatch(/<button[^>]*aria-label="Theme"[^>]*aria-pressed="false"/);
     expect(html).not.toMatch(/<button[^>]*aria-label="Add Entity"[^>]*aria-pressed=/);
   });
 

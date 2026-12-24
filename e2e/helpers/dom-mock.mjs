@@ -22,6 +22,7 @@ export function createMockCanvasContext() {
     lineTo() {},
     arc() {},
     roundRect() {},
+    arcTo() {},
     fill() {
       metrics.fillCalls++;
     },

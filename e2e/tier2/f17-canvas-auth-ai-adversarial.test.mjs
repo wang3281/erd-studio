@@ -367,6 +367,7 @@ test("T2-F17-07 (BUG-09 Headless Chrome UI): EntityEditor, CanvasView, and Relat
     await app.page.getByRole("button", { name: "Find" }).click();
     await app.page.locator('[role="dialog"]').getByText("users", { exact: true }).first().click();
 
+    await app.page.getByRole("tab", { name: "편집" }).click();
     await app.page.getByRole("button", { name: "Delete Entity" }).click();
     const dialog = app.page.locator('[role="dialog"]');
     await dialog.waitFor({ state: "visible", timeout: 3_000 });

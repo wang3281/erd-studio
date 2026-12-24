@@ -2,18 +2,36 @@ import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppStateContext, AppDispatchContext } from "../../state/context";
 import { createInitialState } from "../../state/reducer";
+import type { AppState } from "../../state/types";
+import { useDiagram } from "../../diagram/useDiagram";
 import { CanvasView } from "../CanvasView";
 import { createColumn, createEntity } from "../../core/model/factory";
 
-function renderEmptyCanvas(isEditor: boolean): string {
-  const state = { ...createInitialState(), isEditor };
+function Canvas({ state }: { state: AppState }) {
+  const diagram = useDiagram(state);
+  return (
+    <CanvasView
+      diagram={diagram}
+      cameraRequest={null}
+      onSelectTable={() => {}}
+      onPickPathTable={() => {}}
+      onLoadSample={() => {}}
+    />
+  );
+}
+
+function renderCanvas(state: AppState): string {
   return renderToStaticMarkup(
     <AppStateContext.Provider value={state}>
       <AppDispatchContext.Provider value={() => {}}>
-        <CanvasView />
+        <Canvas state={state} />
       </AppDispatchContext.Provider>
     </AppStateContext.Provider>,
   );
+}
+
+function renderEmptyCanvas(isEditor: boolean): string {
+  return renderCanvas({ ...createInitialState(), isEditor });
 }
 
 describe("CanvasView 빈 상태 버튼 권한", () => {
@@ -22,6 +40,8 @@ describe("CanvasView 빈 상태 버튼 권한", () => {
 
     expect(html).toMatch(/<button[^>]*\bdisabled[^>]*>Add Entity<\/button>/);
     expect(html).toMatch(/<button[^>]*\bdisabled[^>]*>Import DDL<\/button>/);
+    // 샘플은 서버에 쓰지 않으므로 보기 전용에서도 열 수 있다.
+    expect(html).toMatch(/<button(?![^>]*\bdisabled)[^>]*>이커머스 샘플 보기<\/button>/);
     // 서버 연결이 확인되기 전에는 프로젝트 목록 요청을 보내지 않는다.
     expect(html).toMatch(/<button[^>]*\bdisabled[^>]*>Open Project<\/button>/);
   });
@@ -36,13 +56,7 @@ describe("CanvasView 빈 상태 버튼 권한", () => {
   it("exposes a read-only schema outline without hundreds of hidden buttons", () => {
     const state = createInitialState();
     const entity = createEntity({ name: "users", columns: [createColumn({ name: "email", type: "TEXT" })] });
-    const html = renderToStaticMarkup(
-      <AppStateContext.Provider value={{ ...state, schema: { ...state.schema, entities: [entity] } }}>
-        <AppDispatchContext.Provider value={() => {}}>
-          <CanvasView />
-        </AppDispatchContext.Provider>
-      </AppStateContext.Provider>,
-    );
+    const html = renderCanvas({ ...state, schema: { ...state.schema, entities: [entity] } });
 
     expect(html).toContain('aria-label="ER diagram schema contents"');
     expect(html).toContain("Table users");
