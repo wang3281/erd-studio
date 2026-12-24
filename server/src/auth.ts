@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
   AuthenticatedUser,
@@ -45,13 +45,18 @@ export function cookieNameFor(baseName: string, secureCookie: boolean | undefine
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_MAX_ATTEMPTS = 10;
 const DEFAULT_LOGIN_RATE_LIMIT_MAX_ENTRIES = 10_000;
-const COMPARE_HMAC_KEY = randomBytes(32);
+const COMPARE_KDF_SALT = randomBytes(32);
+const COMPARE_KDF_KEYLEN = 32;
 
-// timing-safe 문자열 비교. 고정 길이 HMAC-SHA-256 다이제스트를 비교해
-// 입력 길이에 따른 분기나 타이밍 leak 을 차단한다.
+function derivePasswordDigest(value: string): Buffer {
+  return scryptSync(Buffer.from(value, "utf8"), COMPARE_KDF_SALT, COMPARE_KDF_KEYLEN);
+}
+
+// timing-safe 문자열 비교. 프로세스별 랜덤 솔트 기반 scrypt KDF 다이제스트를
+// 비교해 입력 길이에 따른 분기·타이밍 leak 과 고속 오프라인 추측을 모두 차단한다.
 export function constantTimeEquals(a: string, b: string): boolean {
-  const ah = createHmac("sha256", COMPARE_HMAC_KEY).update(a, "utf8").digest();
-  const bh = createHmac("sha256", COMPARE_HMAC_KEY).update(b, "utf8").digest();
+  const ah = derivePasswordDigest(a);
+  const bh = derivePasswordDigest(b);
   return timingSafeEqual(ah, bh);
 }
 
@@ -266,6 +271,8 @@ export function registerAuth(
     windowMs: LOGIN_WINDOW_MS,
     maxAttempts: LOGIN_MAX_ATTEMPTS,
   });
+  const editPasswordDigest = derivePasswordDigest(editPassword);
+  const adminPasswordDigest = adminPassword ? derivePasswordDigest(adminPassword) : null;
   app.decorateRequest("isEditor", false);
   app.decorateRequest("isAdmin", false);
   app.decorateRequest("currentUser", null);
@@ -308,11 +315,12 @@ export function registerAuth(
     if (loginRateLimiter.isBlocked(req.ip)) {
       return reply.code(429).send({ ok: false, error: "too many login attempts" });
     }
+    const candidateDigest = derivePasswordDigest(body.password);
     let role: EditorRole | null = null;
-    if (adminPassword && constantTimeEquals(body.password, adminPassword)) {
+    if (adminPasswordDigest && timingSafeEqual(candidateDigest, adminPasswordDigest)) {
       loginRateLimiter.reset(req.ip);
       role = "admin";
-    } else if (constantTimeEquals(body.password, editPassword)) {
+    } else if (timingSafeEqual(candidateDigest, editPasswordDigest)) {
       role = "editor";
     }
     if (role) {

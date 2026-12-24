@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +54,7 @@ export function validateAppBaseUrl(
 }
 
 export function hashPasswordFingerprint(role: EditorRole, password: string): string {
-  return createHash("sha256").update(`erd-editor-password:${role}:${password}`, "utf8").digest("hex");
+  return scryptSync(Buffer.from(password, "utf8"), `erd-editor-password-v1:${role}`, 32).toString("hex");
 }
 
 export function parseOptionalPositiveIntEnv(name: string, raw: string | undefined): number | undefined {
