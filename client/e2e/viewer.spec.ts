@@ -216,6 +216,60 @@ test("keyboard: focus is never lost when a panel closes, and shortcuts work afte
   await expect(drawer(page)).toHaveCount(0);
 });
 
+test("canvas: a new table and an imported file are brought into view", async ({ page }) => {
+  await openSample(page);
+  await page.getByRole("button", { name: "뷰 초기화" }).click();
+  const canvas = (await page.locator(".canvas-container > canvas").boundingBox())!;
+  await page.mouse.move(canvas.x + 300, canvas.y + 300);
+  await page.mouse.wheel(3_000, 0);
+  await page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+  await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("table_8");
+  const visible = (await page.locator(".canvas-container > canvas").boundingBox())!; // the drawer took some
+  const added = await headerPoint(page, "table_8");
+  expect(added.x).toBeGreaterThan(visible.x);
+  expect(added.x).toBeLessThan(visible.x + visible.width);
+  expect(added.y).toBeGreaterThan(visible.y);
+  expect(added.y).toBeLessThan(visible.y + visible.height);
+
+  // Far away from everything, then a file is imported.
+  await page.mouse.move(canvas.x + 300, canvas.y + 300); // from the export menu
+  await page.mouse.wheel(20_000, 20_000);
+  await expect.poll(() => Number(param(page, "x"))).toBeGreaterThan(10_000);
+  const table = { id: "e", name: "imported", position: { x: 0, y: 0 }, width: 200, height: 68, columns: [] };
+  const choosing = page.waitForEvent("filechooser");
+  await page.locator(".toolbar").getByRole("button", { name: "Import", exact: true }).click();
+  await (await choosing).setFiles({
+    name: "small.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ version: 1, name: "small", entities: [table], relations: [] })),
+  });
+  await expect(page.getByRole("status")).toContainText("Entities: 1");
+  await expect.poll(() => Number(param(page, "x"))).toBeLessThan(1_000);
+});
+
+test("dialogs: ending Korean input with Enter selects nothing, and a press beside the dialog keeps the focus", async ({ page }) => {
+  await openSample(page);
+  const client = await page.context().newCDPSession(page);
+  const opener = page.locator(".toolbar").getByRole("button", { name: "Find" });
+  const dialog = page.getByRole("dialog");
+  await opener.click();
+  const input = dialog.getByRole("combobox");
+  await expect(input).toBeFocused();
+  await client.send("Input.imeSetComposition", { text: "결제", selectionStart: 2, selectionEnd: 2 });
+  await client.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 229 });
+  await expect(dialog).toBeVisible();
+  await client.send("Input.insertText", { text: "결제" });
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("payments");
+
+  await opener.click();
+  await expect(input).toBeFocused();
+  await page.mouse.click(5, 400);
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 

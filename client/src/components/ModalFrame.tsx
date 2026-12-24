@@ -34,11 +34,21 @@ export function ModalFrame({
   const classes = ["modal", className].filter(Boolean).join(" ");
 
   return (
-    <div ref={overlayRef} className="modal-overlay" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) {
+    <div
+      ref={overlayRef}
+      className="modal-overlay"
+      onMouseDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        // The press would take the focus away again right after it was given back.
+        event.preventDefault();
         onClose();
-      }
-    }}>
+      }}
+      // Enter and Escape that end an IME composition, as when typing Korean, belong
+      // to the IME. Chrome on macOS sends a second Enter for the page afterwards.
+      onKeyDownCapture={(event) => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) event.stopPropagation();
+      }}
+    >
       <div
         ref={containerRef}
         className={classes}

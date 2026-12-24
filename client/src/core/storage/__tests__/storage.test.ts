@@ -5,6 +5,7 @@ import {
   listProjects,
   deleteProject,
   exportToJSON,
+  getSizeProblem,
   importFromJSON,
   importFromJSONFile,
   MAX_IMPORT_FILE_BYTES,
@@ -483,6 +484,18 @@ describe("storage", () => {
 
     expect(result.error).toBeNull();
     expect(result.schema.entities[0].columns[0].isUnique).toBeUndefined();
+  });
+
+  it("names the same size limits before saving as when loading", () => {
+    const wide = createEntity({ name: "wide", columns: Array.from({ length: 501 }, (_, i) => createColumn({ name: `c${i}`, type: "INT" })) });
+    const many = Array.from({ length: 1_001 }, (_, i) => createEntity({ name: `t${i}` }));
+    const deep = Array.from({ length: 41 }, () => createEntity({ name: "deep", columns: wide.columns.slice(0, 500).map((column) => ({ ...column })) }));
+    for (const entities of [[wide], many, deep]) {
+      const schema = { ...createSchema({ name: "big" }), entities };
+      expect(getSizeProblem(schema)).toMatch(/^Too many/);
+      expect(importFromJSON(exportToJSON(schema)).error).toBe(getSizeProblem(schema));
+    }
+    expect(getSizeProblem({ entities: many.slice(1), relations: [] })).toBeNull();
   });
 
   describe("SEC-05 JSON import validation & allowlist sanitization", () => {

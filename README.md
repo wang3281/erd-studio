@@ -119,8 +119,8 @@ CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2
 - Shared editor/admin passwords are instance-wide; per-user project ACLs are not included.
 - DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement.
 - Smart Merge is partial by design and never deletes tables omitted from the incoming DDL. Use Replace for a full replacement.
-- Changes not yet saved to the server are backed up in this browser's IndexedDB and offered for restore on the next visit. Every tab keeps its own backup, the ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
-- A restored draft opens as a new draft; use Save As to store it on the server. Edits you had not saved before restoring stay on offer.
+- Changes not yet saved to the server are backed up in this browser's IndexedDB and offered for restore on the next visit. Every tab keeps its own backup, and work in a tab that is still open is not offered elsewhere (this needs HTTPS or localhost). The ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
+- A restored draft opens as a new draft; use Save As to store it on the server. Unsaved edits that a restored draft or an opened project replaces stay on offer.
 - Domain grouping is a guess for names it does not know, and those tables land in 기타 (other).
 
 The client bundles the [Pretendard](https://github.com/orioncactus/pretendard) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) fonts, both under the SIL Open Font License 1.1, so no font is fetched from a third party.

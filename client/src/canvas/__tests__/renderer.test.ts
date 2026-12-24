@@ -475,6 +475,21 @@ describe("render - 화면 상태별 라벨", () => {
   const viewFor = (zoom: number, overrides: Partial<RenderView> = {}): RenderView =>
     createPrintView(zoom, { print: false, ...overrides });
 
+  it("새 관계를 시작한 컬럼에 테두리를 그린다", () => {
+    const column = createColumn({ name: "user_id", type: "INT" });
+    const entity = createEntity({ name: "orders", columns: [createColumn({ name: "id", type: "INT" }), column], position: { x: 10, y: 20 } });
+    const draw = (columnId?: string) => {
+      const { ctx } = createMockContext();
+      const rect = vi.fn();
+      Object.assign(ctx, { rect });
+      render(ctx, { ...createSchema({ name: "s" }), entities: [entity] }, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 800, 600,
+        COLORS, true, undefined, undefined, createPrintView(1, { pickedColumn: columnId ? { entityId: entity.id, columnId } : undefined }));
+      return rect;
+    };
+    expect(draw()).not.toHaveBeenCalled();
+    expect(draw(column.id)).toHaveBeenCalledExactlyOnceWith(11, 20 + 40 + 28, entity.width - 2, 28);
+  });
+
   it("축소하면 배지를 줄여 카드 사이에 선이 보이게 한다", () => {
     const { schema } = buildTwoEntitySchema({ cardinality: "N:1" });
     const draw = (zoom: number) => {

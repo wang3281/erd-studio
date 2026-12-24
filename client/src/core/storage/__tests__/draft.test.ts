@@ -3,6 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import {
   createDraftKey,
   deleteBrowserDraft,
+  loadBrowserDraft as loadOne,
   loadBrowserDrafts,
   saveBrowserDraft as saveRecord,
   setDraftStorageFactory,
@@ -79,6 +80,32 @@ describe("browser draft storage", () => {
     const left = (await loadBrowserDrafts()).map(({ key }) => key);
     expect(left).toHaveLength(10);
     expect(left).not.toContain("k1");
+  });
+
+  it("leaves the drafts of open tabs alone and puts the requested one first", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 13, minute));
+    for (let minute = 0; minute < 12; minute++) {
+      await saveRecord(`k${minute}`, sampleSchema(), { fromServerProject: false, now: at(minute) });
+    }
+    const drafts = await loadBrowserDrafts({ inUse: new Set(["k0", "k11"]), first: "k5" });
+    expect(drafts.map(({ key }) => key)).toEqual(["k5", "k10", "k9", "k8", "k7", "k6", "k4", "k3", "k2", "k1"]);
+    expect((await loadOne("k0"))?.key).toBe("k0");
+    expect((await loadOne("k11"))?.key).toBe("k11");
+  });
+
+  it("reads one draft as it is now", async () => {
+    await saveRecord("a", sampleSchema(), { fromServerProject: true });
+    await saveRecord("a", { ...sampleSchema(), name: "newer" }, { fromServerProject: true });
+    expect((await loadOne("a"))?.schema.name).toBe("newer");
+    expect(await loadOne("b")).toBeNull();
+  });
+
+  it("does not offer an empty canvas, unless it is a saved project that was emptied", async () => {
+    const empty = { ...sampleSchema(), entities: [] };
+    await saveRecord("blank", empty, { fromServerProject: false });
+    await saveRecord("emptied", empty, { fromServerProject: true });
+    expect((await loadBrowserDrafts()).map(({ key }) => key)).toEqual(["emptied"]);
+    expect(await loadOne("blank")).toBeNull();
   });
 
   it("clears the slot", async () => {

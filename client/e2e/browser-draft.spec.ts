@@ -42,8 +42,8 @@ async function readDraftSlot(page: Page): Promise<string[] | null> {
   }));
 }
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
+test.beforeEach(async ({ context }) => {
+  await context.addInitScript(() => {
     localStorage.setItem("erd-tool:welcome-dismissed", "1");
   });
 });
@@ -161,20 +161,106 @@ test("work done while an older draft is offered is backed up, and restoring that
   await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders"]);
 });
 
-test("a draft restored in a second tab is not overwritten by the tab that wrote it", async ({ page, context }) => {
+const addEntity = (page: Page) => page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
+const bannerOf = (page: Page) => page.getByRole("region", { name: "Unsaved draft" });
+const restore = (page: Page) => bannerOf(page).getByRole("button", { name: "Restore draft", exact: true }).click();
+
+test("an edit made right before a reload is not lost", async ({ page }) => {
+  await page.goto("/");
+  // Steady work never leaves the pause that the regular backup waits for.
+  for (let i = 0; i < 4; i++) {
+    await addEntity(page);
+    await page.waitForTimeout(300);
+  }
+  await page.reload();
+  await expect(bannerOf(page)).toContainText("(4 tables)");
+});
+
+test("work in a tab that is still open is not offered to another one", async ({ page, context }) => {
   await page.goto("/");
   await importSmallSchema(page);
   await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders"]);
 
   const second = await context.newPage();
   await second.goto("/");
-  await second.getByRole("button", { name: "Restore draft", exact: true }).click();
-  await second.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
-  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["users orders table_3"]);
+  await addEntity(second);
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1", "users orders"]);
+  await expect(bannerOf(second)).toHaveCount(0);
 
-  for (let i = 0; i < 2; i++) await page.locator(".toolbar").getByRole("button", { name: "Add Entity" }).click();
-  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 })
-    .toEqual(["users orders table_3", "users orders table_3 table_4"]);
+  // Once that tab is closed, it is.
+  await addEntity(page);
+  await page.close({ runBeforeUnload: false });
+  await expect.poll(() => readDraftSlot(second), { timeout: 5_000 }).toEqual(["table_1", "users orders table_3"]);
+  const third = await context.newPage();
+  await third.goto("/");
+  await expect(bannerOf(third)).toContainText("(3 tables)");
+  await expect(bannerOf(third)).not.toContainText("more after this one");
+});
+
+test("after a reload a tab is offered its own work first, with the view it had", async ({ page, context }) => {
+  await page.goto("/");
+  await importSmallSchema(page);
+  await page.getByRole("button", { name: /^orders/ }).click();
+  await expect.poll(() => page.url()).toContain("focus=orders");
+  await page.waitForTimeout(1_200);
+
+  const other = await context.newPage();
+  await other.goto("/");
+  await addEntity(other);
+  await other.waitForTimeout(1_200);
+  await other.close();
+
+  await page.reload();
+  await expect(bannerOf(page)).toContainText("(2 tables)");
+  await expect(bannerOf(page)).toContainText("1 more after this one.");
+  await restore(page);
+  await expect(page.locator(".drawer h2")).toHaveText("orders");
+  await expect(bannerOf(page)).toContainText("(1 table)");
+});
+
+test("every draft can be reached, and a double click acts on one of them only", async ({ page, context }) => {
+  for (const tables of [1, 2, 3]) {
+    const tab = await context.newPage();
+    await tab.goto("/");
+    for (let i = 0; i < tables; i++) await addEntity(tab);
+    await tab.waitForTimeout(1_200);
+    await tab.close();
+  }
+  await page.goto("/");
+  for (const tables of ["(3 tables)", "(2 tables)", "(1 table)", "(3 tables)"]) {
+    await expect(bannerOf(page)).toContainText(tables);
+    await restore(page);
+    await expect(page.getByRole("status")).toContainText(`Entities: ${tables[1]}`);
+  }
+
+  await expect(bannerOf(page)).toContainText("(2 tables)");
+  await bannerOf(page).getByRole("button", { name: "Discard", exact: true }).dblclick();
+  await expect(bannerOf(page)).toContainText("(1 table)");
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1", "table_1 table_2 table_3"]);
+});
+
+test("opening a saved project keeps the unsaved work it replaces on offer", async ({ page }) => {
+  await page.route("**/api/auth/me", (route) => route.fulfill({
+    json: { ok: true, canEdit: true, editorRole: "editor", canUseAI: false, user: null },
+  }));
+  await page.route("**/api/projects", (route) => route.fulfill({
+    json: { projects: [{ name: "shop", updatedAt: "2026-11-01T13:00:00.000Z" }] },
+  }));
+  await page.route("**/api/projects/shop", (route) => route.fulfill({
+    headers: { ETag: '"2026-11-01T13:00:00.000Z"' },
+    json: { schema: { version: 1, name: "shop", entities: [], relations: [], viewport: { x: 0, y: 0, zoom: 1 } } },
+  }));
+  await page.goto("/");
+  await expect(page.locator(".statusbar")).toContainText("New draft");
+  await importSmallSchema(page);
+
+  await page.locator(".toolbar").getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Open shop" }).click();
+  await expect(page.locator(".statusbar")).toContainText("Entities: 0");
+  await expect(bannerOf(page)).toContainText("(2 tables)");
+  await restore(page);
+  await expect(page.locator(".statusbar")).toContainText("Entities: 2");
+  await expect(bannerOf(page)).toHaveCount(0);
 });
 
 test("looking at the sample leaves nothing behind", async ({ page }) => {

@@ -23,13 +23,18 @@ All notable changes will be documented in this file. The project follows Semanti
 - Relations are drawn from parent to child with `1 : N`, `1 : 1` and `N : M` badges.
 - Auto layout and Replace imports arrange tables in one group per domain.
 - The canvas can zoom out to 10%.
-- Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another, and restoring one keeps what you had on the canvas.
+- Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another. Restoring one, or opening a project, keeps the unsaved work that was on the canvas.
 - Pretendard and JetBrains Mono (SIL OFL 1.1) are bundled with the client.
 
 ### Fixed
 
 - PNG export no longer cuts off relation lines that run outside the tables.
+- Edits made less than a second before a reload are no longer lost.
 - Closing a dialog returns the keyboard focus to where it was.
+- Pressing Enter to finish a Korean, Japanese or Chinese word in a dialog no longer submits it as well.
+- Adding a table moves the canvas to it, and importing a JSON file fits the diagram into view.
+- While a relation is being added, the first column you pick is marked.
+- A DDL import that is too large to be opened again is refused with the reason, instead of failing after it was saved.
 - Moving through search results with the arrow keys keeps the current one in view.
 
 ## 0.1.0-alpha.2 — 2026-11-01

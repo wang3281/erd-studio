@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch } from "react";
 import { loadProject, StorageAuthError } from "../core/storage/index";
 import { isEmptySharedView, mergeSharedView, parseSharedView, type SharedView } from "../core/share/viewUrl";
-import type { BrowserDraft } from "../core/storage/draft";
 import { resolveDomains } from "../core/model/domains";
 import { createArrangedSample } from "../diagram/sample";
 import { applySharedView, buildViewSearch } from "../diagram/sharedView";
 import type { CameraMove } from "../diagram/camera";
 import type { LinkStatus } from "../components/LinkNotice";
 import type { Action, AppState } from "../state/types";
+import type { DraftOffer } from "./useBrowserDraft";
 
 /** Browsers throttle history updates, and a drag changes the view on every frame. */
 export const URL_SYNC_DELAY_MS = 350;
@@ -128,11 +128,12 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
    * Call before restoring a draft. After a reload the address bar still describes
    * what was on screen, so the view is applied if it was showing this draft.
    */
-  const expectDraft = useCallback((draft: BrowserDraft) => {
+  const expectDraft = useCallback((draft: DraftOffer) => {
     const { project, sample } = initialView;
     if (isEmptySharedView(initialView) || sample || draft.schema.entities.length === 0) return;
     // Opening the saved project already used the view, but on a version without the unsaved tables.
-    if (project ? !draft.fromServerProject || draft.schema.name !== project : !pendingRef.current) return;
+    // Without a project, the view can only be of what this tab was working on.
+    if (project ? !draft.fromServerProject || draft.schema.name !== project : !draft.fromThisTab) return;
     pendingRef.current = initialView;
     expectedRef.current = "draft";
   }, [initialView]);

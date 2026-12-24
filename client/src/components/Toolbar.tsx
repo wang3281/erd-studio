@@ -20,6 +20,9 @@ interface ToolbarProps {
   onSaveAs?: () => void;
   onOpenNavigator?: () => void;
   onAutoLayout?: () => void;
+  onEntityAdded?: (entityId: string) => void;
+  /** After a JSON file has replaced the diagram. */
+  onImported?: () => void;
   onNotify?: (message: string, tone?: ToastTone) => void;
 }
 
@@ -60,7 +63,15 @@ function ToolbarButton({
   );
 }
 
-export function Toolbar({ onSave, onSaveAs, onOpenNavigator, onAutoLayout, onNotify }: ToolbarProps) {
+export function Toolbar({
+  onSave,
+  onSaveAs,
+  onOpenNavigator,
+  onAutoLayout,
+  onEntityAdded,
+  onImported,
+  onNotify,
+}: ToolbarProps) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const canEdit = state.isEditor;
@@ -137,6 +148,7 @@ export function Toolbar({ onSave, onSaveAs, onOpenNavigator, onAutoLayout, onNot
     entity.position = findEmptyPosition(state.schema.entities, entity);
     dispatch({ type: "ADD_ENTITY", entity });
     dispatch({ type: "SET_SELECTION", selection: { type: "entity", entityId: entity.id } });
+    onEntityAdded?.(entity.id);
   };
 
   const handleSave = () => {
@@ -232,6 +244,7 @@ export function Toolbar({ onSave, onSaveAs, onOpenNavigator, onAutoLayout, onNot
           return;
         }
         dispatch({ type: "IMPORT_SCHEMA", schema: result.schema });
+        onImported?.();
       } catch {
         reportImportError("Import error: Failed to import file");
       } finally {

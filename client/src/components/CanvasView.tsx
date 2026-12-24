@@ -114,9 +114,12 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
       domains,
       domainBoxes,
       flows,
+      pickedColumn: state.addRelationState?.sourceEntityId && state.addRelationState.sourceColumnId
+        ? { entityId: state.addRelationState.sourceEntityId, columnId: state.addRelationState.sourceColumnId }
+        : undefined,
       theme: state.theme,
     }),
-    [level, state.view.notation, emphasis, focusIds, domains, domainBoxes, flows, state.theme],
+    [level, state.view.notation, emphasis, focusIds, domains, domainBoxes, flows, state.addRelationState, state.theme],
   );
 
   // 최신 그리기 로직을 ref로 보관해 ResizeObserver와 폰트 로드 이벤트가 항상 최신 상태로 그리게 한다
@@ -400,6 +403,9 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     if (!state.isEditor) return;
     const { x, y } = locate(event);
     const hit = hitAt(x, y);
+    // On a touch screen this is a long press. The finger is still down, and
+    // must not move or select the table behind the question.
+    if (hit.type === "entity" || hit.type === "relation") dragRef.current = null;
     if (hit.type === "entity") {
       const entity = state.schema.entities.find((item) => item.id === hit.entityId);
       setPendingDelete({ type: "entity", id: hit.entityId, name: entity?.name ?? "Untitled entity" });

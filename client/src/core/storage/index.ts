@@ -330,6 +330,19 @@ export async function importFromJSONFile(
   return importFromJSON(text);
 }
 
+/**
+ * Why a schema is too large to be opened again, or null. What is imported some
+ * other way than from JSON has to be checked too, or it could be saved but never loaded.
+ */
+export function getSizeProblem({ entities, relations }: Pick<ERDSchema, "entities" | "relations">): string | null {
+  if (entities.length > MAX_ENTITIES) return `Too many entities (maximum ${MAX_ENTITIES})`;
+  if (relations.length > MAX_RELATIONS) return `Too many relations (maximum ${MAX_RELATIONS})`;
+  const wide = entities.find((entity) => entity.columns.length > MAX_COLUMNS_PER_ENTITY);
+  if (wide) return `Too many columns in entity ${wide.name} (maximum ${MAX_COLUMNS_PER_ENTITY})`;
+  const totalColumns = entities.reduce((total, entity) => total + entity.columns.length, 0);
+  return totalColumns > MAX_TOTAL_COLUMNS ? `Too many total columns (maximum ${MAX_TOTAL_COLUMNS})` : null;
+}
+
 function validateSchemaStructure(value: unknown): string | null {
   if (!isPlainObject(value)) return "Invalid schema structure";
   if (value.version !== 1) return "Unsupported schema version";

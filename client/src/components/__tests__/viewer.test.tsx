@@ -11,6 +11,7 @@ import type { AppState, Selection } from "../../state/types";
 import { AppHeader } from "../AppHeader";
 import { ExplorerSidebar } from "../ExplorerSidebar";
 import { PathBanner } from "../PathBanner";
+import { StatusBar } from "../StatusBar";
 import { TableDrawer } from "../TableDrawer";
 
 const noop = () => {};
@@ -136,5 +137,18 @@ describe("PathBanner", () => {
 
   it("asks for the second table", () => {
     expect(banner("users", null)).toContain("도착 테이블을 선택하세요");
+  });
+});
+
+describe("StatusBar", () => {
+  it("says which column a new relation starts from", () => {
+    const orders = loaded.schema.entities.find((entity) => entity.name === "orders")!;
+    const picking: AppState = { ...loaded, mode: "addRelation", addRelationState: { cardinality: "N:1" } };
+    expect(renderWith(picking, () => <StatusBar />)).toContain("click source column, then target column");
+    const picked: AppState = {
+      ...picking,
+      addRelationState: { cardinality: "N:1", sourceEntityId: orders.id, sourceColumnId: orders.columns[0].id },
+    };
+    expect(renderWith(picked, () => <StatusBar />)).toContain("from orders.id, now click target column");
   });
 });

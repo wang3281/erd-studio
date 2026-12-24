@@ -22,7 +22,7 @@ import { WelcomeOverlay } from "./components/WelcomeOverlay";
 import { ShortcutsPanel } from "./components/ShortcutsPanel";
 import { EntityNavigator } from "./components/EntityNavigator";
 import { DraftRestoreBanner } from "./components/DraftRestoreBanner";
-import { useBrowserDraft } from "./hooks/useBrowserDraft";
+import { useBrowserDraft, type DraftOffer } from "./hooks/useBrowserDraft";
 import { useElementSize } from "./hooks/useElementSize";
 import { usePresence } from "./hooks/usePresence";
 import { useViewUrl } from "./hooks/useViewUrl";
@@ -298,6 +298,12 @@ function AppInner() {
     });
     dispatch({ type: "SET_SELECTION", selection: { type: "none" } });
     moveCamera({ kind: "fit" });
+  };
+
+  const restoreDraft = async (offer: DraftOffer) => {
+    const draft = await browserDraft.refresh(offer);
+    viewUrl.expectDraft(draft);
+    browserDraft.restore(draft);
   };
 
   const loadSample = () => {
@@ -639,6 +645,8 @@ function AppInner() {
               dispatch({ type: "AUTO_LAYOUT" });
               moveCamera({ kind: "fit" });
             }}
+            onEntityAdded={(entityId) => moveCamera({ kind: "reveal", entityId })}
+            onImported={() => moveCamera({ kind: "fit" })}
             onNotify={showToast}
           />
         </section>
@@ -653,12 +661,10 @@ function AppInner() {
       )}
       {offers.length > 0 && (
         <DraftRestoreBanner
+          key={offers[0].key}
           draft={offers[0]}
           moreCount={offers.length - 1}
-          onRestore={() => {
-            viewUrl.expectDraft(offers[0]);
-            browserDraft.restore(offers[0]);
-          }}
+          onRestore={() => void restoreDraft(offers[0])}
           onDiscard={() => browserDraft.discard(offers[0])}
         />
       )}

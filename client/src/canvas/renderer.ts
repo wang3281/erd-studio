@@ -69,6 +69,8 @@ export interface RenderView {
   domainBoxes: readonly DomainBox[];
   /** Parent and child of each relation, for when `schema` is a projection that lacks some columns. */
   flows?: ReadonlyMap<string, RelationFlow>;
+  /** Where the relation that is being added starts. */
+  pickedColumn?: { entityId: string; columnId: string };
   theme: Theme;
   /** For exports: every line at full strength in a neutral color, because nobody can click a picture. */
   print?: boolean;
@@ -191,6 +193,9 @@ export function render(
   for (const entity of visibleEntities) {
     withAlpha(ctx, entityAlpha(entity), () =>
       drawEntityForeground(ctx, entity, viewport, level, colors, highlightedColumns));
+    if (entity.id === view.pickedColumn?.entityId) {
+      outlineColumn(ctx, entity, view.pickedColumn.columnId, viewport, colors);
+    }
   }
 
   // Layer 5: cardinality badges and endpoint names
@@ -677,6 +682,19 @@ function drawEntityForeground(
       sy + headerH + entity.columns.length * rowH + (FOOTER_HEIGHT * vp.zoom) / 2,
     );
   }
+}
+
+/** A frame around one row, for the column that a new relation starts from. */
+function outlineColumn(ctx: CanvasRenderingContext2D, entity: Entity, columnId: string, vp: Viewport, colors: ColorScheme): void {
+  const index = entity.columns.findIndex((column) => column.id === columnId);
+  if (index < 0) return;
+  const { x, y } = worldToScreen(vp, entity.position.x, entity.position.y);
+  const rowH = ROW_HEIGHT * vp.zoom;
+  ctx.strokeStyle = colors.focus;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.rect(x + 1, y + getHeaderHeight(!!entity.comment) * vp.zoom + index * rowH, entity.width * vp.zoom - 2, rowH);
+  ctx.stroke();
 }
 
 /**

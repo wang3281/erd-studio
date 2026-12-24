@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import type { BrowserDraft } from "../core/storage/draft";
 
 function formatSavedAt(savedAt: string): string {
@@ -16,12 +17,17 @@ export function DraftRestoreBanner({
   onDiscard,
 }: {
   draft: BrowserDraft;
-  /** Older drafts that are offered after this one. */
+  /** Drafts that are offered after this one. */
   moreCount?: number;
   onRestore: () => void;
   onDiscard: () => void;
 }) {
   const tables = draft.schema.entities.length;
+  // The next draft takes this one's place under the pointer. The second click
+  // of a double-click was not meant for that one.
+  const once = (action: () => void) => (event: MouseEvent) => {
+    if (event.detail <= 1) action();
+  };
   return (
     <section className="draft-banner" aria-label="Unsaved draft">
       <p className="draft-banner-message">
@@ -31,8 +37,8 @@ export function DraftRestoreBanner({
         {moreCount > 0 && ` ${moreCount} more after this one.`}
       </p>
       <div className="draft-banner-actions">
-        <button type="button" onClick={onDiscard}>Discard</button>
-        <button type="button" className="btn-primary" onClick={onRestore}>Restore draft</button>
+        <button type="button" onClick={once(onDiscard)}>Discard</button>
+        <button type="button" className="btn-primary" onClick={once(onRestore)}>Restore draft</button>
       </div>
     </section>
   );

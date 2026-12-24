@@ -106,6 +106,9 @@ function run<T>(
       try {
         const tx = db.transaction(STORE, mode);
         const read = body(tx.objectStore(STORE));
+        // Without this the browser waits for the requests to report back, which
+        // never happens in a page that is being reloaded: the write is dropped.
+        if (mode === "readwrite") tx.commit?.();
         tx.oncomplete = () => resolve({ ok: true, value: read() });
         tx.onerror = () => resolve({ ok: false });
         tx.onabort = () => resolve({ ok: false });
@@ -145,6 +148,11 @@ export async function saveBrowserDraft(
   return result.ok;
 }
 
+/** An empty canvas is not worth keeping, unless it is a saved project that was emptied. */
+export function isBlankDraft({ schema, fromServerProject }: Pick<BrowserDraft, "schema" | "fromServerProject">): boolean {
+  return schema.entities.length === 0 && !fromServerProject;
+}
+
 function parseDraft(key: string, value: unknown): BrowserDraft | null {
   const stored = (value ?? {}) as Partial<StoredDraft>;
   if (stored.format !== 1 || typeof stored.schemaJSON !== "string" || typeof stored.savedAt !== "string") return null;
@@ -152,11 +160,27 @@ function parseDraft(key: string, value: unknown): BrowserDraft | null {
   return error ? null : { key, schema, savedAt: stored.savedAt, fromServerProject: stored.fromServerProject === true };
 }
 
+/** Read one draft. Resolves null when it is gone or unusable. */
+export async function loadBrowserDraft(key: string): Promise<BrowserDraft | null> {
+  const result = await run("readonly", (store) => {
+    const request = store.get(key);
+    return () => request.result as unknown;
+  });
+  return result.ok ? parseDraft(key, result.value) : null;
+}
+
+interface LoadOptions {
+  /** Drafts that open tabs are writing to. They are not touched. */
+  inUse?: ReadonlySet<string>;
+  /** The draft to put before the newer ones. */
+  first?: string | null;
+}
+
 /**
- * Read all drafts, newest first. Invalid or corrupt records are removed and
- * left out, using the same validation as JSON import.
+ * Read all drafts, newest first. Empty, invalid or corrupt records are removed
+ * and left out, using the same validation as JSON import.
  */
-export async function loadBrowserDrafts(): Promise<BrowserDraft[]> {
+export async function loadBrowserDrafts({ inUse, first }: LoadOptions = {}): Promise<BrowserDraft[]> {
   const result = await run("readonly", (store) => {
     const keys = store.getAllKeys();
     const values = store.getAll();
@@ -167,11 +191,13 @@ export async function loadBrowserDrafts(): Promise<BrowserDraft[]> {
   const drafts: BrowserDraft[] = [];
   const unusable: string[] = [];
   for (const { key, value } of result.value) {
+    if (inUse?.has(key)) continue;
     const draft = parseDraft(key, value);
-    if (draft) drafts.push(draft);
+    if (draft && !isBlankDraft(draft)) drafts.push(draft);
     else unusable.push(key);
   }
-  drafts.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  drafts.sort((a, b) =>
+    Number(b.key === first) - Number(a.key === first) || b.savedAt.localeCompare(a.savedAt));
   unusable.push(...drafts.splice(MAX_DRAFTS).map((draft) => draft.key));
   await Promise.all(unusable.map(deleteBrowserDraft));
   return drafts;
