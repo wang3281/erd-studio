@@ -13,9 +13,38 @@ export interface ProjectRow extends ProjectMetaRow {
   schemaJson: string;
 }
 
+export interface UpsertProjectOptions {
+  expectedValidator?: string;
+  expectedValidators?: readonly string[];
+  createOnly?: boolean;
+  requireExists?: boolean;
+}
+
 export type UpsertProjectResult =
   | { ok: true; updatedAt: string; version: number }
-  | { ok: false; currentUpdatedAt: string | null; currentVersion: number | null };
+  | {
+      ok: false;
+      reason: "already_exists" | "not_found" | "conflict";
+      currentUpdatedAt: string | null;
+      currentVersion: number | null;
+    };
+
+export type DeleteProjectResult =
+  | { ok: true; status: "deleted" }
+  | { ok: false; status: "not_found" }
+  | { ok: false; status: "conflict"; currentUpdatedAt: string; currentVersion: number };
+
+export interface PasswordFingerprints {
+  editor?: string | null;
+  admin?: string | null;
+}
+
+export interface InitDbOptions {
+  passwordFingerprints?: PasswordFingerprints;
+  busyTimeoutMs?: number;
+}
+
+const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 
 export type AIAccessGrantStatus = "enabled" | "disabled";
 
@@ -81,111 +110,227 @@ export interface AuthStore {
 export interface ProjectStore {
   listProjects(): ProjectMetaRow[];
   getProject(name: string): ProjectRow | null;
-  upsertProject(name: string, schemaJson: string, expectedValidator?: string): UpsertProjectResult;
-  deleteProject(name: string): boolean;
+  upsertProject(
+    name: string,
+    schemaJson: string,
+    expectedOrOptions?: string | UpsertProjectOptions,
+  ): UpsertProjectResult;
+  deleteProject(
+    name: string,
+    expectedValidator?: string | readonly string[],
+  ): DeleteProjectResult;
 }
 
 export interface DB extends AuthStore, EditorSessionStore, ProjectStore {
+  close(): void;
 }
 
-export function initDb(dbPath: string): DB {
-  const dir = dirname(dbPath);
-  if (dir && dir !== "." && !existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+const SLEEP_LOCK = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  if (ms <= 0) return;
+  Atomics.wait(SLEEP_LOCK, 0, 0, ms);
+}
+
+function isSqliteBusyOrLocked(err: unknown): boolean {
+  if (err === null || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return (
+    typeof code === "string" &&
+    (code === "SQLITE_BUSY" ||
+      code.startsWith("SQLITE_BUSY_") ||
+      code === "SQLITE_LOCKED" ||
+      code.startsWith("SQLITE_LOCKED_"))
+  );
+}
+
+export function initDb(dbPath: string, options?: InitDbOptions): DB {
+  if (dbPath !== ":memory:") {
+    const dir = dirname(dbPath);
+    if (dir && dir !== "." && !existsSync(dir)) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
   }
 
-  const db = new Database(dbPath);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS projects (
-      name TEXT PRIMARY KEY,
-      schema_json TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      version INTEGER NOT NULL DEFAULT 1
-    );
-
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      provider TEXT NOT NULL,
-      provider_user_id TEXT NOT NULL,
-      email TEXT,
-      display_name TEXT,
-      avatar_url TEXT,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      UNIQUE(provider, provider_user_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      session_hash TEXT NOT NULL UNIQUE,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      expires_at TEXT NOT NULL,
-      last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS editor_sessions (
-      id TEXT PRIMARY KEY,
-      session_hash TEXT NOT NULL UNIQUE,
-      role TEXT NOT NULL CHECK (role IN ('editor', 'admin')),
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      expires_at TEXT NOT NULL,
-      last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS oauth_states (
-      state_hash TEXT PRIMARY KEY,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      expires_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS ai_access_grants (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      provider TEXT NOT NULL,
-      provider_grant_id TEXT,
-      status TEXT NOT NULL,
-      label TEXT NOT NULL DEFAULT 'default',
-      expires_at TEXT,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-      UNIQUE(user_id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_sessions_hash ON sessions(session_hash);
-    CREATE INDEX IF NOT EXISTS idx_editor_sessions_hash ON editor_sessions(session_hash);
-    CREATE INDEX IF NOT EXISTS idx_ai_access_grants_user ON ai_access_grants(user_id);
-  `);
-
-  const hasLegacySubscriptions = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'`).get();
-  if (hasLegacySubscriptions) {
-    db.exec(`
-      INSERT OR IGNORE INTO ai_access_grants (
-        id, user_id, provider, provider_grant_id, status, label, expires_at, created_at, updated_at
-      )
-      SELECT
-        'grant_' || substr(id, 5),
-        user_id,
-        provider,
-        provider_subscription_id,
-        CASE WHEN status IN ('active', 'trialing') THEN 'enabled' ELSE 'disabled' END,
-        tier,
-        current_period_end,
-        created_at,
-        updated_at
-      FROM subscriptions
-    `);
+  let busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS;
+  if (options?.busyTimeoutMs !== undefined) {
+    if (
+      typeof options.busyTimeoutMs !== "number" ||
+      !Number.isSafeInteger(options.busyTimeoutMs) ||
+      options.busyTimeoutMs < 0
+    ) {
+      throw new RangeError("busyTimeoutMs must be a non-negative safe integer");
+    }
+    busyTimeoutMs = options.busyTimeoutMs;
   }
 
+  const passwordFingerprints = options?.passwordFingerprints;
+  const db = new Database(dbPath, { timeout: busyTimeoutMs });
   try {
-    db.exec(`ALTER TABLE projects ADD COLUMN version INTEGER NOT NULL DEFAULT 1`);
-  } catch (err) {
-    if (!(err instanceof Error) || !err.message.includes("duplicate column")) throw err;
-  }
+    db.pragma(`busy_timeout = ${busyTimeoutMs}`);
+    if (dbPath === ":memory:") {
+      db.pragma("journal_mode = WAL");
+    } else {
+      const deadline = Date.now() + busyTimeoutMs;
+      let attempt = 0;
+      for (;;) {
+        try {
+          const mode = db.pragma("journal_mode = WAL", { simple: true });
+          if (typeof mode === "string" && mode.toLowerCase() === "wal") {
+            break;
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            break;
+          }
+          const delay = Math.min(
+            remaining,
+            5 + Math.floor(Math.random() * 20) + Math.min(attempt * 5, 25),
+          );
+          attempt += 1;
+          sleepSync(delay);
+        } catch (err) {
+          const remaining = deadline - Date.now();
+          if (!isSqliteBusyOrLocked(err) || remaining <= 0) {
+            throw err;
+          }
+          const delay = Math.min(
+            remaining,
+            5 + Math.floor(Math.random() * 20) + Math.min(attempt * 5, 25),
+          );
+          attempt += 1;
+          sleepSync(delay);
+        }
+      }
+    }
+    db.pragma("foreign_keys = ON");
+
+    const initializeSchemaAndMigrations = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          name TEXT PRIMARY KEY,
+          schema_json TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          version INTEGER NOT NULL DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          provider_user_id TEXT NOT NULL,
+          email TEXT,
+          display_name TEXT,
+          avatar_url TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          UNIQUE(provider, provider_user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          session_hash TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          expires_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS editor_sessions (
+          id TEXT PRIMARY KEY,
+          session_hash TEXT NOT NULL UNIQUE,
+          role TEXT NOT NULL CHECK (role IN ('editor', 'admin')),
+          password_fingerprint TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          expires_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS oauth_states (
+          state_hash TEXT PRIMARY KEY,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          expires_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_access_grants (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          provider TEXT NOT NULL,
+          provider_grant_id TEXT,
+          status TEXT NOT NULL,
+          label TEXT NOT NULL DEFAULT 'default',
+          expires_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          UNIQUE(user_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sessions_hash ON sessions(session_hash);
+        CREATE INDEX IF NOT EXISTS idx_editor_sessions_hash ON editor_sessions(session_hash);
+        CREATE INDEX IF NOT EXISTS idx_ai_access_grants_user ON ai_access_grants(user_id);
+      `);
+
+      const hasLegacySubscriptions = db
+        .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subscriptions'`)
+        .get();
+      if (hasLegacySubscriptions) {
+        db.exec(`
+          INSERT OR IGNORE INTO ai_access_grants (
+            id, user_id, provider, provider_grant_id, status, label, expires_at, created_at, updated_at
+          )
+          SELECT
+            'grant_' || substr(id, 5),
+            user_id,
+            provider,
+            provider_subscription_id,
+            CASE WHEN status IN ('active', 'trialing') THEN 'enabled' ELSE 'disabled' END,
+            tier,
+            current_period_end,
+            created_at,
+            updated_at
+          FROM subscriptions
+        `);
+      }
+
+      const projectCols = db
+        .prepare(`PRAGMA table_info(projects)`)
+        .all() as Array<{ name: string }>;
+      if (!projectCols.some((col) => col.name === "version")) {
+        try {
+          db.exec(`ALTER TABLE projects ADD COLUMN version INTEGER NOT NULL DEFAULT 1`);
+        } catch (err) {
+          if (!(err instanceof Error) || !err.message.includes("duplicate column")) throw err;
+        }
+      }
+
+      const editorSessionCols = db
+        .prepare(`PRAGMA table_info(editor_sessions)`)
+        .all() as Array<{ name: string }>;
+      if (!editorSessionCols.some((col) => col.name === "password_fingerprint")) {
+        try {
+          db.exec(`ALTER TABLE editor_sessions ADD COLUMN password_fingerprint TEXT`);
+        } catch (err) {
+          if (!(err instanceof Error) || !err.message.includes("duplicate column")) throw err;
+        }
+      }
+
+      if (passwordFingerprints) {
+        const purgeRoleAllStmt = db.prepare(`DELETE FROM editor_sessions WHERE role = ?`);
+        const purgeRoleMismatchedStmt = db.prepare(
+          `DELETE FROM editor_sessions WHERE role = ? AND (password_fingerprint IS NULL OR password_fingerprint != ?)`,
+        );
+        for (const role of ["editor", "admin"] as const) {
+          const fp = passwordFingerprints[role];
+          if (fp === undefined) continue;
+          if (fp === null || fp === "") {
+            purgeRoleAllStmt.run(role);
+          } else {
+            purgeRoleMismatchedStmt.run(role, fp);
+          }
+        }
+      }
+    });
+    initializeSchemaAndMigrations.immediate();
 
   const listStmt = db.prepare(
     `SELECT name, updated_at AS updatedAt, version FROM projects ORDER BY updated_at DESC`,
@@ -205,24 +350,84 @@ export function initDb(dbPath: string): DB {
   const updatedAtStmt = db.prepare(
     `SELECT updated_at AS updatedAt, version FROM projects WHERE name = ?`,
   );
-  const upsertWithExpected = db.transaction((name: string, schemaJson: string, expectedValidator?: string): UpsertProjectResult => {
-    if (expectedValidator !== undefined) {
-      const current = updatedAtStmt.get(name) as { updatedAt: string; version: number } | undefined;
-      const currentValidator = current ? `${current.updatedAt}:${current.version}` : null;
-      if (currentValidator !== expectedValidator) {
-        return {
-          ok: false,
-          currentUpdatedAt: current?.updatedAt ?? null,
-          currentVersion: current?.version ?? null,
-        };
+  const upsertWithOptions = db.transaction(
+    (name: string, schemaJson: string, upsertOpts: UpsertProjectOptions): UpsertProjectResult => {
+      const needsCheck = Boolean(
+        upsertOpts.createOnly ||
+        upsertOpts.requireExists ||
+        upsertOpts.expectedValidator !== undefined ||
+        upsertOpts.expectedValidators !== undefined,
+      );
+      if (needsCheck) {
+        const current = updatedAtStmt.get(name) as { updatedAt: string; version: number } | undefined;
+        if (upsertOpts.createOnly && current) {
+          return {
+            ok: false,
+            reason: "already_exists",
+            currentUpdatedAt: current.updatedAt,
+            currentVersion: current.version,
+          };
+        }
+        if (upsertOpts.requireExists && !current) {
+          return {
+            ok: false,
+            reason: "not_found",
+            currentUpdatedAt: null,
+            currentVersion: null,
+          };
+        }
+        const currentValidator = current ? `${current.updatedAt}:${current.version}` : null;
+        if (upsertOpts.expectedValidator !== undefined && currentValidator !== upsertOpts.expectedValidator) {
+          return {
+            ok: false,
+            reason: "conflict",
+            currentUpdatedAt: current?.updatedAt ?? null,
+            currentVersion: current?.version ?? null,
+          };
+        }
+        if (
+          upsertOpts.expectedValidators !== undefined &&
+          (currentValidator === null || !upsertOpts.expectedValidators.includes(currentValidator))
+        ) {
+          return {
+            ok: false,
+            reason: "conflict",
+            currentUpdatedAt: current?.updatedAt ?? null,
+            currentVersion: current?.version ?? null,
+          };
+        }
       }
-    }
 
-    upsertStmt.run({ name, schemaJson });
-    const row = updatedAtStmt.get(name) as { updatedAt: string; version: number };
-    return { ok: true, updatedAt: row.updatedAt, version: row.version };
-  });
+      upsertStmt.run({ name, schemaJson });
+      const row = updatedAtStmt.get(name) as { updatedAt: string; version: number };
+      return { ok: true, updatedAt: row.updatedAt, version: row.version };
+    },
+  );
   const deleteStmt = db.prepare(`DELETE FROM projects WHERE name = ?`);
+  const deleteWithCondition = db.transaction(
+    (name: string, expectedValidator?: string | readonly string[]): DeleteProjectResult => {
+      const current = updatedAtStmt.get(name) as { updatedAt: string; version: number } | undefined;
+      if (!current) {
+        return { ok: false, status: "not_found" };
+      }
+      if (expectedValidator !== undefined) {
+        const currentValidator = `${current.updatedAt}:${current.version}`;
+        const matches = typeof expectedValidator === "string"
+          ? currentValidator === expectedValidator
+          : expectedValidator.includes(currentValidator);
+        if (!matches) {
+          return {
+            ok: false,
+            status: "conflict",
+            currentUpdatedAt: current.updatedAt,
+            currentVersion: current.version,
+          };
+        }
+      }
+      const info = deleteStmt.run(name);
+      return info.changes > 0 ? { ok: true, status: "deleted" } : { ok: false, status: "not_found" };
+    },
+  );
 
   const selectUserStmt = db.prepare(`
     SELECT id, provider, provider_user_id AS providerUserId, email, display_name AS displayName, avatar_url AS avatarUrl
@@ -268,11 +473,11 @@ export function initDb(dbPath: string): DB {
   const deleteExpiredSessionsStmt = db.prepare(`DELETE FROM sessions WHERE expires_at <= ?`);
   const deleteSessionStmt = db.prepare(`DELETE FROM sessions WHERE session_hash = ?`);
   const createEditorSessionStmt = db.prepare(`
-    INSERT INTO editor_sessions (id, session_hash, role, expires_at)
-    VALUES (@id, @sessionHash, @role, @expiresAt)
+    INSERT INTO editor_sessions (id, session_hash, role, password_fingerprint, expires_at)
+    VALUES (@id, @sessionHash, @role, @passwordFingerprint, @expiresAt)
   `);
   const getEditorSessionStmt = db.prepare(`
-    SELECT id, role, expires_at AS expiresAt
+    SELECT id, role, expires_at AS expiresAt, password_fingerprint AS passwordFingerprint
       FROM editor_sessions
      WHERE session_hash = ? AND expires_at > ?
   `);
@@ -321,28 +526,32 @@ export function initDb(dbPath: string): DB {
     return row ?? null;
   }
 
-  return {
-    upsertOAuthUser(input) {
-      const existing = selectUserStmt.get(input.provider, input.providerUserId) as AuthenticatedUser | undefined;
-      if (existing) {
-        updateUserStmt.run({
-          id: existing.id,
-          email: input.email === undefined ? existing.email : input.email,
-          displayName: input.displayName ?? null,
-          avatarUrl: input.avatarUrl ?? null,
-        });
-        return normalizeUser(getUserByIdStmt.get(existing.id));
-      }
-      const id = `usr_${randomUUID()}`;
-      insertUserStmt.run({
-        id,
-        provider: input.provider,
-        providerUserId: input.providerUserId,
-        email: input.email ?? null,
+  const upsertOAuthUserTx = db.transaction((input: UpsertOAuthUserInput): AuthenticatedUser => {
+    const existing = selectUserStmt.get(input.provider, input.providerUserId) as AuthenticatedUser | undefined;
+    if (existing) {
+      updateUserStmt.run({
+        id: existing.id,
+        email: input.email === undefined ? existing.email : input.email,
         displayName: input.displayName ?? null,
         avatarUrl: input.avatarUrl ?? null,
       });
-      return normalizeUser(getUserByIdStmt.get(id));
+      return normalizeUser(getUserByIdStmt.get(existing.id));
+    }
+    const id = `usr_${randomUUID()}`;
+    insertUserStmt.run({
+      id,
+      provider: input.provider,
+      providerUserId: input.providerUserId,
+      email: input.email ?? null,
+      displayName: input.displayName ?? null,
+      avatarUrl: input.avatarUrl ?? null,
+    });
+    return normalizeUser(getUserByIdStmt.get(id));
+  });
+
+  return {
+    upsertOAuthUser(input) {
+      return upsertOAuthUserTx.immediate(input);
     },
     createOAuthState(stateHash, expiresAt) {
       deleteExpiredOAuthStatesStmt.run(new Date().toISOString());
@@ -372,14 +581,29 @@ export function initDb(dbPath: string): DB {
     createEditorSession(role, sessionHash, expiresAt) {
       deleteExpiredEditorSessionsStmt.run(new Date().toISOString());
       const id = `edit_sess_${randomUUID()}`;
-      createEditorSessionStmt.run({ id, role, sessionHash, expiresAt });
+      const configuredFp = passwordFingerprints?.[role];
+      const passwordFingerprint = typeof configuredFp === "string" && configuredFp.length > 0
+        ? configuredFp
+        : null;
+      createEditorSessionStmt.run({ id, role, sessionHash, passwordFingerprint, expiresAt });
       return { id, role, expiresAt };
     },
     getEditorSessionByHash(sessionHash, nowIso = new Date().toISOString()) {
-      const row = getEditorSessionStmt.get(sessionHash, nowIso) as EditorSessionRow | undefined;
+      const row = getEditorSessionStmt.get(sessionHash, nowIso) as
+        | (EditorSessionRow & { passwordFingerprint: string | null })
+        | undefined;
       if (!row) return null;
+      if (passwordFingerprints) {
+        const expectedFp = passwordFingerprints[row.role];
+        if (expectedFp !== undefined) {
+          if (expectedFp === null || expectedFp === "" || row.passwordFingerprint !== expectedFp) {
+            deleteEditorSessionStmt.run(sessionHash);
+            return null;
+          }
+        }
+      }
       touchEditorSessionStmt.run(sessionHash);
-      return row;
+      return { id: row.id, role: row.role, expiresAt: row.expiresAt };
     },
     deleteEditorSessionByHash(sessionHash) {
       const info = deleteEditorSessionStmt.run(sessionHash);
@@ -408,12 +632,25 @@ export function initDb(dbPath: string): DB {
       const row = getStmt.get(name) as ProjectRow | undefined;
       return row ?? null;
     },
-    upsertProject(name, schemaJson, expectedValidator) {
-      return upsertWithExpected(name, schemaJson, expectedValidator);
+    upsertProject(name, schemaJson, expectedOrOptions) {
+      const upsertOpts: UpsertProjectOptions = typeof expectedOrOptions === "string"
+        ? { expectedValidator: expectedOrOptions }
+        : (expectedOrOptions ?? {});
+      return upsertWithOptions.immediate(name, schemaJson, upsertOpts);
     },
-    deleteProject(name) {
-      const info = deleteStmt.run(name);
-      return info.changes > 0;
+    deleteProject(name, expectedValidator) {
+      return deleteWithCondition.immediate(name, expectedValidator);
+    },
+    close() {
+      if (db.open) {
+        db.close();
+      }
     },
   };
+  } catch (err) {
+    if (db.open) {
+      db.close();
+    }
+    throw err;
+  }
 }
