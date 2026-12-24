@@ -1,5 +1,5 @@
 import { beforeAll, describe, it, expect, vi } from "vitest";
-import { reducer, createInitialState } from "../reducer";
+import { reducer, createInitialState, deriveOAuthAIAccess } from "../reducer";
 import { withHistory } from "../history";
 import { createEntity, createColumn, createRelation } from "../../core/model/factory";
 
@@ -408,5 +408,466 @@ describe("reducer", () => {
     expect(next.persistence.browserDraftAvailable).toBe(false);
     expect(next.persistence.dirty).toBe(false);
     expect(reducer(next, { type: "SET_BROWSER_DRAFT_AVAILABLE", available: false })).toBe(next);
+  });
+
+  describe("BUG-02 IMPORT_SCHEMA persistence reset", () => {
+    it("resets hasPersistedProject to false on IMPORT_SCHEMA after LOAD_SCHEMA or MARK_SAVED", () => {
+      const initial = createInitialState();
+      const loaded = reducer(initial, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "prod", entities: [createEntity({ name: "users" })] },
+      });
+      expect(loaded.persistence).toMatchObject({
+        hasPersistedProject: true,
+        dirty: false,
+        saveState: "saved",
+      });
+
+      const importedFromLoaded = reducer(loaded, {
+        type: "IMPORT_SCHEMA",
+        schema: { ...initial.schema, name: "Imported", entities: [createEntity({ name: "orders" })] },
+      });
+      expect(importedFromLoaded.persistence).toMatchObject({
+        hasPersistedProject: false,
+        dirty: true,
+        saveState: "idle",
+      });
+
+      const edited = reducer(initial, { type: "ADD_ENTITY", entity: createEntity({ name: "a" }) });
+      const saved = reducer(edited, { type: "MARK_SAVED" });
+      expect(saved.persistence.hasPersistedProject).toBe(true);
+
+      const importedFromSaved = reducer(saved, {
+        type: "IMPORT_SCHEMA",
+        schema: { ...initial.schema, name: "Other", entities: [createEntity({ name: "b" })] },
+      });
+      expect(importedFromSaved.persistence).toMatchObject({
+        hasPersistedProject: false,
+        dirty: true,
+        saveState: "idle",
+      });
+    });
+
+    it("keeps hasPersistedProject true on APPLY_SCHEMA_DIFF (Smart Merge)", () => {
+      const initial = createInitialState();
+      const loaded = reducer(initial, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "prod", entities: [createEntity({ name: "users" })] },
+      });
+      const merged = reducer(loaded, {
+        type: "APPLY_SCHEMA_DIFF",
+        schema: { ...loaded.schema, entities: [createEntity({ name: "users" }), createEntity({ name: "orders" })] },
+      });
+      expect(merged.schema.name).toBe("prod");
+      expect(merged.persistence).toMatchObject({
+        hasPersistedProject: true,
+        dirty: true,
+        saveState: "idle",
+      });
+    });
+  });
+
+  describe("BUG-03 UNDO / REDO persistence dirty tracking", () => {
+    it("marks persistence dirty and saveState idle when UNDO or REDO moves history", () => {
+      const historyReducer = withHistory(reducer);
+      const edited = historyReducer(createInitialState(), {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "users" }),
+      });
+      const saved = historyReducer(edited, { type: "MARK_SAVED" });
+      expect(saved.persistence).toMatchObject({
+        dirty: false,
+        hasPersistedProject: true,
+        saveState: "saved",
+      });
+
+      const undone = historyReducer(saved, { type: "UNDO" });
+      expect(undone.persistence).toMatchObject({
+        dirty: true,
+        hasPersistedProject: true,
+        saveState: "idle",
+      });
+
+      const savedAfterUndo = historyReducer(undone, { type: "MARK_SAVED" });
+      expect(savedAfterUndo.persistence).toMatchObject({
+        dirty: false,
+        saveState: "saved",
+      });
+
+      const redone = historyReducer(savedAfterUndo, { type: "REDO" });
+      expect(redone.persistence).toMatchObject({
+        dirty: true,
+        hasPersistedProject: true,
+        saveState: "idle",
+      });
+    });
+
+    it("keeps UNDO and REDO exact no-ops when stacks are empty", () => {
+      const historyReducer = withHistory(reducer);
+      const loaded = historyReducer(createInitialState(), {
+        type: "LOAD_SCHEMA",
+        schema: { ...createInitialState().schema, name: "clean" },
+      });
+      expect(loaded.history).toHaveLength(0);
+      expect(loaded.future).toHaveLength(0);
+
+      expect(historyReducer(loaded, { type: "UNDO" })).toBe(loaded);
+      expect(historyReducer(loaded, { type: "REDO" })).toBe(loaded);
+    });
+  });
+
+  describe("BUG-04 MARK_SAVED concurrent edit protection & Save As rebase", () => {
+    it("clears dirty when savedSchema matches current schema or is omitted", () => {
+      const edited = reducer(createInitialState(), {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "users" }),
+      });
+      const savedWithRef = reducer(edited, { type: "MARK_SAVED", savedSchema: edited.schema });
+      expect(savedWithRef.persistence).toMatchObject({
+        dirty: false,
+        hasPersistedProject: true,
+        saveState: "saved",
+      });
+
+      const savedLegacy = reducer(edited, { type: "MARK_SAVED" });
+      expect(savedLegacy.persistence).toMatchObject({
+        dirty: false,
+        hasPersistedProject: true,
+        saveState: "saved",
+      });
+    });
+
+    it("preserves dirty=true and saveState='idle' when edits or undo occurred while save was in flight", () => {
+      const historyReducer = withHistory(reducer);
+      const s1 = historyReducer(createInitialState(), {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "users" }),
+      });
+      const inFlightSnapshot = s1.schema;
+
+      // Concurrent edit before MARK_SAVED arrives
+      const s2 = historyReducer(s1, {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "orders" }),
+      });
+      const afterStaleSave = historyReducer(s2, { type: "MARK_SAVED", savedSchema: inFlightSnapshot });
+      expect(afterStaleSave.persistence).toMatchObject({
+        dirty: true,
+        hasPersistedProject: true,
+        saveState: "idle",
+      });
+
+      // Concurrent UNDO before MARK_SAVED arrives
+      const undone = historyReducer(s1, { type: "UNDO" });
+      const afterUndoStaleSave = historyReducer(undone, { type: "MARK_SAVED", savedSchema: inFlightSnapshot });
+      expect(afterUndoStaleSave.persistence).toMatchObject({
+        dirty: true,
+        hasPersistedProject: true,
+        saveState: "idle",
+      });
+    });
+
+    it("atomically applies Save As name and rebases history/future with and without concurrent edits", () => {
+      const historyReducer = withHistory(reducer);
+      const s1 = historyReducer(createInitialState(), {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "users" }),
+      });
+
+      // No concurrent edits
+      const savedAs = historyReducer(s1, {
+        type: "MARK_SAVED",
+        savedSchema: s1.schema,
+        name: "Copy",
+      });
+      expect(savedAs.schema.name).toBe("Copy");
+      expect(savedAs.persistence).toMatchObject({
+        dirty: false,
+        hasPersistedProject: true,
+        saveState: "saved",
+      });
+      const undone = historyReducer(savedAs, { type: "UNDO" });
+      const redone = historyReducer(undone, { type: "REDO" });
+      expect(undone.schema.name).toBe("Copy");
+      expect(redone.schema.name).toBe("Copy");
+
+      // With concurrent edit during Save As
+      const s2 = historyReducer(s1, {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "orders" }),
+      });
+      const savedAsConcurrent = historyReducer(s2, {
+        type: "MARK_SAVED",
+        savedSchema: s1.schema,
+        name: "CopyConcurrent",
+      });
+      expect(savedAsConcurrent.schema.name).toBe("CopyConcurrent");
+      expect(savedAsConcurrent.schema.entities.map((e) => e.name)).toEqual(["users", "orders"]);
+      expect(savedAsConcurrent.persistence).toMatchObject({
+        dirty: true,
+        hasPersistedProject: true,
+        saveState: "idle",
+      });
+      expect(historyReducer(savedAsConcurrent, { type: "UNDO" }).schema.name).toBe("CopyConcurrent");
+    });
+
+    it("ignores stale MARK_SAVED after IMPORT_SCHEMA during an in-flight save (Race 5a)", () => {
+      const historyReducer = withHistory(reducer);
+      const initial = createInitialState();
+      const projA = historyReducer(initial, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "ProjA", entities: [createEntity({ name: "users" })] },
+      });
+      const editedA = historyReducer(projA, {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "orders" }),
+      });
+      const inFlightSnapshot = editedA.schema;
+      const inFlightGen = editedA.documentGeneration;
+
+      const imported = historyReducer(editedA, {
+        type: "IMPORT_SCHEMA",
+        schema: { ...initial.schema, name: "ImportedDoc", entities: [createEntity({ name: "invoices" })] },
+      });
+      expect(imported.documentGeneration).toBe(inFlightGen + 1);
+      expect(imported.persistence).toMatchObject({
+        hasPersistedProject: false,
+        dirty: true,
+        saveState: "idle",
+      });
+
+      const afterStaleSave = historyReducer(imported, {
+        type: "MARK_SAVED",
+        savedSchema: inFlightSnapshot,
+        documentGeneration: inFlightGen,
+      });
+      expect(afterStaleSave).toBe(imported);
+      expect(afterStaleSave.persistence).toMatchObject({
+        hasPersistedProject: false,
+        dirty: true,
+        saveState: "idle",
+      });
+    });
+
+    it("ignores stale MARK_SAVED and SET_SAVE_STATE('error') after LOAD_SCHEMA during an in-flight save (Race 5b)", () => {
+      const historyReducer = withHistory(reducer);
+      const initial = createInitialState();
+      const projA = historyReducer(initial, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "ProjA", entities: [createEntity({ name: "users" })] },
+      });
+      const editedA = historyReducer(projA, {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "orders" }),
+      });
+      const inFlightSnapshot = editedA.schema;
+      const inFlightGen = editedA.documentGeneration;
+
+      const projB = historyReducer(editedA, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "ProjB", entities: [createEntity({ name: "products" })] },
+      });
+      expect(projB.documentGeneration).toBe(inFlightGen + 1);
+      expect(projB.persistence).toMatchObject({
+        hasPersistedProject: true,
+        dirty: false,
+        saveState: "saved",
+      });
+
+      const afterStaleMark = historyReducer(projB, {
+        type: "MARK_SAVED",
+        savedSchema: inFlightSnapshot,
+        documentGeneration: inFlightGen,
+      });
+      expect(afterStaleMark).toBe(projB);
+      expect(afterStaleMark.persistence).toMatchObject({
+        dirty: false,
+        saveState: "saved",
+      });
+
+      const afterStaleError = historyReducer(projB, {
+        type: "SET_SAVE_STATE",
+        saveState: "error",
+        documentGeneration: inFlightGen,
+      });
+      expect(afterStaleError).toBe(projB);
+      expect(afterStaleError.persistence.saveState).toBe("saved");
+    });
+
+    it("ignores stale Save As MARK_SAVED after LOAD_SCHEMA without renaming or rebasing ProjB history (Race 5c)", () => {
+      const historyReducer = withHistory(reducer);
+      const initial = createInitialState();
+      const projA = historyReducer(initial, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "ProjA", entities: [createEntity({ name: "users" })] },
+      });
+      const inFlightSnapshot = projA.schema;
+      const inFlightGen = projA.documentGeneration;
+
+      const projB = historyReducer(projA, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "ProjB", entities: [createEntity({ name: "products" })] },
+      });
+      const afterStaleSaveAsClean = historyReducer(projB, {
+        type: "MARK_SAVED",
+        savedSchema: inFlightSnapshot,
+        name: "CopyX",
+        documentGeneration: inFlightGen,
+      });
+      expect(afterStaleSaveAsClean).toBe(projB);
+      expect(afterStaleSaveAsClean.schema.name).toBe("ProjB");
+      expect(afterStaleSaveAsClean.persistence).toMatchObject({
+        dirty: false,
+        saveState: "saved",
+      });
+
+      // Even if ProjB also accumulated history & future before stale Save As resolves, history/future MUST NOT be rebased
+      const projBEdited = historyReducer(projB, {
+        type: "ADD_ENTITY",
+        entity: createEntity({ name: "categories" }),
+      });
+      const projBWithFuture = historyReducer(
+        historyReducer(projBEdited, { type: "ADD_ENTITY", entity: createEntity({ name: "tags" }) }),
+        { type: "UNDO" },
+      );
+      expect(projBWithFuture.history).toHaveLength(1);
+      expect(projBWithFuture.future).toHaveLength(1);
+
+      const afterStaleSaveAsWithHistory = historyReducer(projBWithFuture, {
+        type: "MARK_SAVED",
+        savedSchema: inFlightSnapshot,
+        name: "CopyX",
+        documentGeneration: inFlightGen,
+      });
+      expect(afterStaleSaveAsWithHistory).toBe(projBWithFuture);
+      expect(afterStaleSaveAsWithHistory.schema.name).toBe("ProjB");
+      expect(afterStaleSaveAsWithHistory.history.every((s) => s.name === "ProjB")).toBe(true);
+      expect(afterStaleSaveAsWithHistory.future.every((s) => s.name === "ProjB")).toBe(true);
+    });
+
+    it("increments documentGeneration on RESTORE_DRAFT but not on same-document mutations", () => {
+      const historyReducer = withHistory(reducer);
+      const initial = createInitialState();
+      const loaded = historyReducer(initial, {
+        type: "LOAD_SCHEMA",
+        schema: { ...initial.schema, name: "ProjA", entities: [createEntity({ name: "users" })] },
+      });
+      const gen = loaded.documentGeneration;
+      const inFlightSnapshot = loaded.schema;
+
+      // Same-document mutations MUST NOT increment documentGeneration
+      const added = historyReducer(loaded, { type: "ADD_ENTITY", entity: createEntity({ name: "orders" }) });
+      expect(added.documentGeneration).toBe(gen);
+
+      const merged = historyReducer(added, {
+        type: "APPLY_SCHEMA_DIFF",
+        schema: { ...added.schema, entities: [...added.schema.entities, createEntity({ name: "items" })] },
+      });
+      expect(merged.documentGeneration).toBe(gen);
+
+      const renamed = historyReducer(merged, { type: "SET_SCHEMA_NAME", name: "ProjA-Renamed" });
+      expect(renamed.documentGeneration).toBe(gen);
+
+      const undone = historyReducer(renamed, { type: "UNDO" });
+      expect(undone.documentGeneration).toBe(gen);
+
+      const redone = historyReducer(undone, { type: "REDO" });
+      expect(redone.documentGeneration).toBe(gen);
+
+      // Concurrent edit within the same documentGeneration still marks persisted while keeping dirty=true
+      const afterConcurrentSave = historyReducer(added, {
+        type: "MARK_SAVED",
+        savedSchema: inFlightSnapshot,
+        documentGeneration: gen,
+      });
+      expect(afterConcurrentSave.persistence).toMatchObject({
+        hasPersistedProject: true,
+        dirty: true,
+        saveState: "idle",
+      });
+
+      // RESTORE_DRAFT increments documentGeneration and ignores stale prior-document MARK_SAVED
+      const restored = historyReducer(loaded, {
+        type: "RESTORE_DRAFT",
+        schema: { version: 1, name: "Recovered", entities: [createEntity({ name: "draft_tbl" })], relations: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      });
+      expect(restored.documentGeneration).toBe(gen + 1);
+      const afterStale = historyReducer(restored, {
+        type: "MARK_SAVED",
+        savedSchema: inFlightSnapshot,
+        documentGeneration: gen,
+      });
+      expect(afterStale).toBe(restored);
+      expect(afterStale.persistence).toMatchObject({
+        hasPersistedProject: false,
+        dirty: true,
+        saveState: "idle",
+      });
+    });
+  });
+
+  describe("BUG-09 hasOAuthAIAccess tracking & deriveOAuthAIAccess", () => {
+    it("does not re-enable an expired 'enabled' OAuth grant when unlocking as non-admin editor", () => {
+      const state = createInitialState();
+      const expired = reducer(state, {
+        type: "SET_AI_ACCESS",
+        canUseAI: false,
+        authUserEmail: "user@example.com",
+        aiAccessStatus: "enabled",
+      });
+      expect(expired.hasOAuthAIAccess).toBe(false);
+      expect(expired.canUseAI).toBe(false);
+
+      const editorUnlocked = reducer(expired, { type: "SET_AUTH", isEditor: true, isAdmin: false });
+      expect(editorUnlocked.hasOAuthAIAccess).toBe(false);
+      expect(editorUnlocked.canUseAI).toBe(false);
+
+      const adminUnlocked = reducer(editorUnlocked, { type: "SET_AUTH", isEditor: true, isAdmin: true });
+      expect(adminUnlocked.canUseAI).toBe(true);
+
+      const relocked = reducer(adminUnlocked, { type: "SET_AUTH", isEditor: false, isAdmin: false });
+      expect(relocked.canUseAI).toBe(false);
+    });
+
+    it("does not leak admin-only canUseAI into hasOAuthAIAccess when locking", () => {
+      const adminState = reducer(createInitialState(), { type: "SET_AUTH", isEditor: true, isAdmin: true });
+      const synced = reducer(adminState, {
+        type: "SET_AI_ACCESS",
+        canUseAI: true,
+        hasOAuthAIAccess: false,
+        authUserEmail: null,
+        aiAccessStatus: null,
+      });
+      expect(synced.hasOAuthAIAccess).toBe(false);
+      expect(synced.canUseAI).toBe(true);
+
+      const locked = reducer(synced, { type: "SET_AUTH", isEditor: false, isAdmin: false });
+      expect(locked.canUseAI).toBe(false);
+
+      // Even when hasOAuthAIAccess is omitted on direct SET_AI_ACCESS call while admin
+      const syncedFallback = reducer(adminState, {
+        type: "SET_AI_ACCESS",
+        canUseAI: true,
+        authUserEmail: null,
+        aiAccessStatus: null,
+      });
+      expect(syncedFallback.hasOAuthAIAccess).toBe(false);
+      expect(reducer(syncedFallback, { type: "SET_AUTH", isEditor: false, isAdmin: false }).canUseAI).toBe(false);
+    });
+
+    it("derives OAuth AI access accurately across all /api/auth/me payload shapes", () => {
+      const now = Date.parse("2026-12-23T00:00:00Z");
+      const past = "2026-12-22T00:00:00Z";
+      const future = "2026-12-24T00:00:00Z";
+
+      expect(deriveOAuthAIAccess({ serverReachable: false, canUseAI: true, editorRole: null, aiAccessGrant: { status: "enabled", expiresAt: null } }, now)).toBe(false);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: false, editorRole: null, aiAccessGrant: { status: "enabled", expiresAt: past } }, now)).toBe(false);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: true, editorRole: null, aiAccessGrant: { status: "enabled", expiresAt: null } }, now)).toBe(true);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: true, editorRole: "admin", aiAccessGrant: null }, now)).toBe(false);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: true, editorRole: "admin", aiAccessGrant: { status: "disabled", expiresAt: null } }, now)).toBe(false);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: true, editorRole: "admin", aiAccessGrant: { status: "enabled", expiresAt: past } }, now)).toBe(false);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: true, editorRole: "admin", aiAccessGrant: { status: "enabled", expiresAt: future } }, now)).toBe(true);
+      expect(deriveOAuthAIAccess({ serverReachable: true, canUseAI: true, editorRole: "admin", aiAccessGrant: { status: "enabled", expiresAt: null } }, now)).toBe(true);
+    });
   });
 });

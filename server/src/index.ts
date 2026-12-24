@@ -1,153 +1,402 @@
-import "dotenv/config";
-import Fastify from "fastify";
-import { initDb } from "./db.js";
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import Fastify, { type FastifyInstance } from "fastify";
+import { initDb, type DB, type EditorRole } from "./db.js";
 import { registerAuth } from "./auth.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerAIRoutes } from "./routes/ai.js";
 import { registerOAuthRoutes } from "./routes/oauth.js";
-import { assertCodexLocalHost, createCodexCompletion, parseAIProvider } from "./codex-provider.js";
+import {
+  assertCodexLocalHost,
+  createCodexCompletion,
+  parseAIProvider,
+  type AIProvider,
+  type CodexCompletion,
+} from "./codex-provider.js";
 import { serializeRequestForLog } from "./logging.js";
 
-const PORT = Number(process.env.PORT ?? 3001);
-const HOST = process.env.HOST ?? "127.0.0.1";
-const DB_PATH = process.env.DB_PATH ?? "./erd.db";
-const EDIT_PASSWORD = process.env.EDIT_PASSWORD ?? "";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || undefined;
-const AI_PROVIDER = parseAIProvider(process.env.AI_PROVIDER);
-const CODEX_MODEL = process.env.CODEX_MODEL || undefined;
-const LITELLM_BASE_URL = process.env.LITELLM_BASE_URL;
-const LITELLM_API_KEY = process.env.LITELLM_API_KEY;
-const LITELLM_MODEL = process.env.LITELLM_MODEL || undefined;
-const GITHUB_OAUTH_CLIENT_ID = process.env.GITHUB_OAUTH_CLIENT_ID;
-const GITHUB_OAUTH_CLIENT_SECRET = process.env.GITHUB_OAUTH_CLIENT_SECRET;
-const APP_BASE_URL = process.env.APP_BASE_URL;
-const COOKIE_SECURE = process.env.COOKIE_SECURE === "1" || process.env.COOKIE_SECURE === "true";
-const PROJECT_READ_ACCESS = process.env.PROJECT_READ_ACCESS === "public" ? "public" : "private";
-const EDITOR_SESSION_TTL_HOURS = Number(process.env.EDITOR_SESSION_TTL_HOURS ?? 8);
-const EDITOR_SESSION_TTL_MS = EDITOR_SESSION_TTL_HOURS * 60 * 60 * 1000;
-
-assertCodexLocalHost(AI_PROVIDER, HOST);
-
-if (!EDIT_PASSWORD) {
-  console.error("EDIT_PASSWORD env var is required");
-  process.exit(1);
-}
-
-if (!Number.isFinite(EDITOR_SESSION_TTL_HOURS) || EDITOR_SESSION_TTL_HOURS <= 0 || EDITOR_SESSION_TTL_HOURS > 168) {
-  console.error("EDITOR_SESSION_TTL_HOURS must be a number between 0 and 168");
-  process.exit(1);
-}
-
-if (ADMIN_PASSWORD && ADMIN_PASSWORD === EDIT_PASSWORD) {
-  console.error("ADMIN_PASSWORD must differ from EDIT_PASSWORD (separating editor vs admin grants no value otherwise)");
-  process.exit(1);
-}
-
-if (AI_PROVIDER === "codex" && !ADMIN_PASSWORD) {
-  console.error("ADMIN_PASSWORD is required when AI_PROVIDER=codex");
-  process.exit(1);
-}
-
-if (!ADMIN_PASSWORD) {
-  console.warn("ADMIN_PASSWORD not set — AI inference requires an enabled OAuth AI access grant.");
-}
-
-if (process.env.NODE_ENV === "production") {
-  if (!APP_BASE_URL || !APP_BASE_URL.startsWith("https://")) {
-    console.error("APP_BASE_URL with https:// is required in production");
-    process.exit(1);
+export function validateAppBaseUrl(
+  rawUrl: string | undefined,
+  options: { nodeEnv?: string } = {},
+): string | undefined {
+  const isProd = options.nodeEnv === "production";
+  if (!rawUrl) {
+    if (isProd) {
+      throw new Error("APP_BASE_URL with https:// is required in production");
+    }
+    return undefined;
   }
-  if (!COOKIE_SECURE) {
-    console.error("COOKIE_SECURE=true is required in production");
-    process.exit(1);
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("APP_BASE_URL must be a valid URL");
   }
-  if ((GITHUB_OAUTH_CLIENT_ID || GITHUB_OAUTH_CLIENT_SECRET) && (!GITHUB_OAUTH_CLIENT_ID || !GITHUB_OAUTH_CLIENT_SECRET)) {
-    console.error("Both GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET are required when OAuth is enabled");
-    process.exit(1);
+
+  if (parsed.username || parsed.password) {
+    throw new Error("APP_BASE_URL must not contain credentials");
   }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("APP_BASE_URL must use http:// or https://");
+  }
+  if (isProd && parsed.protocol !== "https:") {
+    throw new Error("APP_BASE_URL with https:// is required in production");
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error("APP_BASE_URL must not include query string or fragment");
+  }
+
+  const basePath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${basePath}`;
 }
 
-const db = initDb(DB_PATH);
-const aiShutdownController = new AbortController();
-const codexComplete = AI_PROVIDER === "codex"
-  ? createCodexCompletion({ model: CODEX_MODEL })
-  : undefined;
+export function hashPasswordFingerprint(role: EditorRole, password: string): string {
+  return createHash("sha256").update(`erd-editor-password:${role}:${password}`, "utf8").digest("hex");
+}
 
-const app = Fastify({
-  logger: {
-    level: process.env.LOG_LEVEL ?? "info",
-    serializers: { req: serializeRequestForLog },
-  },
-  bodyLimit: 8 * 1024 * 1024,
-  // nginx 가 loopback 으로 forward 하므로 loopback 발 X-Forwarded-For 만 신뢰한다.
-  // 그래야 auth.ts 의 rate limiter 가 실제 client IP 로 카운트한다.
-  trustProxy: "loopback",
-});
+export function parseOptionalPositiveIntEnv(name: string, raw: string | undefined): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return value;
+}
 
-app.get("/healthz", async () => ({ ok: true }));
+export function registerApiSecurityHeaders(app: FastifyInstance): void {
+  app.addHook("onSend", async (_req, reply, payload) => {
+    reply.header("Cache-Control", "no-store");
+    reply.header("X-Content-Type-Options", "nosniff");
+    return payload;
+  });
+  app.setNotFoundHandler((req, reply) =>
+    reply.code(404).send({
+      message: `Route ${req.method}:${req.url} not found`,
+      error: "Not Found",
+      statusCode: 404,
+    }),
+  );
+}
 
-await app.register(
-  async (instance) => {
-    registerAuth(instance, {
-      editPassword: EDIT_PASSWORD,
-      adminPassword: ADMIN_PASSWORD,
-      authStore: db,
-      editorSessionStore: db,
-      editorSessionTtlMs: EDITOR_SESSION_TTL_MS,
-      secureCookie: COOKIE_SECURE,
-      appBaseUrl: APP_BASE_URL,
-    });
-    registerOAuthRoutes(instance, {
-      authStore: db,
-      githubClientId: GITHUB_OAUTH_CLIENT_ID,
-      githubClientSecret: GITHUB_OAUTH_CLIENT_SECRET,
-      appBaseUrl: APP_BASE_URL,
-      secureCookie: COOKIE_SECURE,
-      editorSessionStore: db,
-    });
-    registerProjectRoutes(instance, {
-      db,
-      readAccess: PROJECT_READ_ACCESS,
-      appBaseUrl: APP_BASE_URL,
-    });
-    registerAIRoutes(instance, {
-      aiProvider: AI_PROVIDER,
-      codexComplete,
-      litellmBaseUrl: LITELLM_BASE_URL,
-      litellmApiKey: LITELLM_API_KEY,
-      litellmModel: LITELLM_MODEL,
-      appBaseUrl: APP_BASE_URL,
-      shutdownSignal: aiShutdownController.signal,
-    });
-  },
-  { prefix: "/api" },
-);
+function isSqliteBusyError(err: unknown): boolean {
+  if (err === null || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return (
+    typeof code === "string" &&
+    (code === "SQLITE_BUSY" ||
+      code.startsWith("SQLITE_BUSY_") ||
+      code === "SQLITE_LOCKED" ||
+      code.startsWith("SQLITE_LOCKED_"))
+  );
+}
 
-// systemd(SIGTERM)/로컬 Ctrl+C(SIGINT) 시 in-flight 요청을 마무리하고 종료한다.
-// AI passthrough 가 최대 110s 점유 가능하므로, hung 요청이 종료를 systemd grace 너머로
-// 끌지 않도록 강제 종료 타이머와 race 한다.
-const SHUTDOWN_GRACE_MS = 10_000;
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.once(signal, () => {
-    app.log.info({ signal }, "shutting down gracefully");
-    aiShutdownController.abort();
-    setTimeout(() => {
-      app.log.error("graceful shutdown timed out — forcing exit");
-      process.exit(1);
-    }, SHUTDOWN_GRACE_MS).unref();
-    app.close().then(
-      () => process.exit(0),
-      (err) => {
-        app.log.error(err);
-        process.exit(1);
-      },
-    );
+export function registerApiErrorHandler(app: FastifyInstance): void {
+  const defaultHandler = app.errorHandler;
+  app.setErrorHandler((err, req, reply) => {
+    if (isSqliteBusyError(err)) {
+      req.log.error({ err }, "database temporarily busy");
+      reply.header("Retry-After", "1");
+      return reply.code(503).send({
+        ok: false,
+        error: "database temporarily busy; please retry",
+      });
+    }
+    if (err instanceof Error) {
+      throw err;
+    }
+    return defaultHandler(err, req, reply);
   });
 }
 
-try {
-  await app.listen({ port: PORT, host: HOST });
-} catch (err) {
-  app.log.error(err);
-  process.exit(1);
+export interface ServerAppOptions {
+  db?: DB;
+  dbPath?: string;
+  dbBusyTimeoutMs?: number;
+  editPassword: string;
+  adminPassword?: string;
+  aiProvider?: AIProvider;
+  codexModel?: string;
+  codexComplete?: CodexCompletion;
+  litellmBaseUrl?: string;
+  litellmApiKey?: string;
+  litellmModel?: string;
+  githubOAuthClientId?: string;
+  githubOAuthClientSecret?: string;
+  appBaseUrl?: string;
+  cookieSecure?: boolean;
+  projectReadAccess?: "private" | "public";
+  editorSessionTtlMs?: number;
+  aiUpstreamTimeoutMs?: number;
+  aiRateLimitMax?: number;
+  aiRateLimitWindowMs?: number;
+  aiMaxConcurrentRequests?: number;
+  aiMaxTokens?: number;
+  oauthRateLimitPoints?: number;
+  oauthRateLimitDurationSeconds?: number;
+  logLevel?: string;
+  logger?: boolean;
+  trustProxy?: boolean | string;
+}
+
+export async function createServerApp(opts: ServerAppOptions): Promise<{
+  app: FastifyInstance;
+  db: DB;
+  aiShutdownController: AbortController;
+}> {
+  const aiProvider = opts.aiProvider ?? "litellm";
+  const db = opts.db ?? initDb(opts.dbPath ?? "./erd.db", {
+    passwordFingerprints: {
+      editor: hashPasswordFingerprint("editor", opts.editPassword),
+      admin: opts.adminPassword ? hashPasswordFingerprint("admin", opts.adminPassword) : null,
+    },
+    busyTimeoutMs: opts.dbBusyTimeoutMs,
+  });
+  const aiShutdownController = new AbortController();
+  const codexComplete = opts.codexComplete ?? (
+    aiProvider === "codex"
+      ? createCodexCompletion({ model: opts.codexModel })
+      : undefined
+  );
+
+  const app = Fastify({
+    logger: opts.logger === false
+      ? false
+      : {
+          level: opts.logLevel ?? "info",
+          serializers: { req: serializeRequestForLog },
+        },
+    bodyLimit: 8 * 1024 * 1024,
+    routerOptions: { maxParamLength: 256 },
+    // nginx 가 loopback 으로 forward 하므로 loopback 발 X-Forwarded-For 만 신뢰한다.
+    // 그래야 auth.ts 의 rate limiter 가 실제 client IP 로 카운트한다.
+    trustProxy: opts.trustProxy ?? "loopback",
+  });
+
+  app.get("/healthz", async () => ({ ok: true }));
+
+  await app.register(
+    async (instance) => {
+      registerApiSecurityHeaders(instance);
+      registerApiErrorHandler(instance);
+      registerAuth(instance, {
+        editPassword: opts.editPassword,
+        adminPassword: opts.adminPassword,
+        authStore: db,
+        editorSessionStore: db,
+        editorSessionTtlMs: opts.editorSessionTtlMs,
+        secureCookie: opts.cookieSecure,
+        appBaseUrl: opts.appBaseUrl,
+      });
+      registerOAuthRoutes(instance, {
+        authStore: db,
+        githubClientId: opts.githubOAuthClientId,
+        githubClientSecret: opts.githubOAuthClientSecret,
+        appBaseUrl: opts.appBaseUrl,
+        secureCookie: opts.cookieSecure,
+        editorSessionStore: db,
+        oauthRateLimitPoints: opts.oauthRateLimitPoints,
+        oauthRateLimitDurationSeconds: opts.oauthRateLimitDurationSeconds,
+      });
+      registerProjectRoutes(instance, {
+        db,
+        readAccess: opts.projectReadAccess ?? "private",
+        appBaseUrl: opts.appBaseUrl,
+      });
+      registerAIRoutes(instance, {
+        aiProvider,
+        codexComplete,
+        litellmBaseUrl: opts.litellmBaseUrl,
+        litellmApiKey: opts.litellmApiKey,
+        litellmModel: opts.litellmModel,
+        appBaseUrl: opts.appBaseUrl,
+        shutdownSignal: aiShutdownController.signal,
+        upstreamTimeoutMs: opts.aiUpstreamTimeoutMs,
+        rateLimitMax: opts.aiRateLimitMax,
+        rateLimitWindowMs: opts.aiRateLimitWindowMs,
+        maxConcurrentRequests: opts.aiMaxConcurrentRequests,
+        maxTokens: opts.aiMaxTokens,
+      });
+    },
+    { prefix: "/api" },
+  );
+
+  return { app, db, aiShutdownController };
+}
+
+function isMainEntrypoint(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  }
+}
+
+async function startServerFromEnv(): Promise<void> {
+  await import("dotenv/config");
+
+  const PORT = Number(process.env.PORT ?? 3001);
+  const HOST = process.env.HOST ?? "127.0.0.1";
+  const DB_PATH = process.env.DB_PATH ?? "./erd.db";
+  const EDIT_PASSWORD = process.env.EDIT_PASSWORD ?? "";
+  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || undefined;
+  const AI_PROVIDER = parseAIProvider(process.env.AI_PROVIDER);
+  const CODEX_MODEL = process.env.CODEX_MODEL || undefined;
+  const LITELLM_BASE_URL = process.env.LITELLM_BASE_URL;
+  const LITELLM_API_KEY = process.env.LITELLM_API_KEY;
+  const LITELLM_MODEL = process.env.LITELLM_MODEL || undefined;
+  const GITHUB_OAUTH_CLIENT_ID = process.env.GITHUB_OAUTH_CLIENT_ID;
+  const GITHUB_OAUTH_CLIENT_SECRET = process.env.GITHUB_OAUTH_CLIENT_SECRET;
+  const COOKIE_SECURE = process.env.COOKIE_SECURE === "1" || process.env.COOKIE_SECURE === "true";
+  const PROJECT_READ_ACCESS = process.env.PROJECT_READ_ACCESS === "public" ? "public" : "private";
+  const EDITOR_SESSION_TTL_HOURS = Number(process.env.EDITOR_SESSION_TTL_HOURS ?? 8);
+  const EDITOR_SESSION_TTL_MS = EDITOR_SESSION_TTL_HOURS * 60 * 60 * 1000;
+
+  assertCodexLocalHost(AI_PROVIDER, HOST);
+
+  if (!EDIT_PASSWORD) {
+    console.error("EDIT_PASSWORD env var is required");
+    process.exit(1);
+  }
+
+  if (!Number.isFinite(EDITOR_SESSION_TTL_HOURS) || EDITOR_SESSION_TTL_HOURS <= 0 || EDITOR_SESSION_TTL_HOURS > 168) {
+    console.error("EDITOR_SESSION_TTL_HOURS must be a number between 0 and 168");
+    process.exit(1);
+  }
+
+  if (ADMIN_PASSWORD && ADMIN_PASSWORD === EDIT_PASSWORD) {
+    console.error("ADMIN_PASSWORD must differ from EDIT_PASSWORD (separating editor vs admin grants no value otherwise)");
+    process.exit(1);
+  }
+
+  if (AI_PROVIDER === "codex" && !ADMIN_PASSWORD) {
+    console.error("ADMIN_PASSWORD is required when AI_PROVIDER=codex");
+    process.exit(1);
+  }
+
+  if (!ADMIN_PASSWORD) {
+    console.warn("ADMIN_PASSWORD not set — AI inference requires an enabled OAuth AI access grant.");
+  }
+
+  let appBaseUrl: string | undefined;
+  try {
+    appBaseUrl = validateAppBaseUrl(process.env.APP_BASE_URL, { nodeEnv: process.env.NODE_ENV });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    if (!COOKIE_SECURE) {
+      console.error("COOKIE_SECURE=true is required in production");
+      process.exit(1);
+    }
+    if ((GITHUB_OAUTH_CLIENT_ID || GITHUB_OAUTH_CLIENT_SECRET) && (!GITHUB_OAUTH_CLIENT_ID || !GITHUB_OAUTH_CLIENT_SECRET)) {
+      console.error("Both GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET are required when OAuth is enabled");
+      process.exit(1);
+    }
+  }
+
+  let aiRateLimitMax: number | undefined;
+  let aiRateLimitWindowMs: number | undefined;
+  let aiMaxConcurrentRequests: number | undefined;
+  let aiMaxTokens: number | undefined;
+  try {
+    aiRateLimitMax = parseOptionalPositiveIntEnv("AI_RATE_LIMIT_MAX", process.env.AI_RATE_LIMIT_MAX);
+    aiRateLimitWindowMs = parseOptionalPositiveIntEnv("AI_RATE_LIMIT_WINDOW_MS", process.env.AI_RATE_LIMIT_WINDOW_MS);
+    aiMaxConcurrentRequests = parseOptionalPositiveIntEnv("AI_MAX_CONCURRENT_REQUESTS", process.env.AI_MAX_CONCURRENT_REQUESTS);
+    aiMaxTokens = parseOptionalPositiveIntEnv("AI_MAX_TOKENS", process.env.AI_MAX_TOKENS);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+
+  const { app, db, aiShutdownController } = await createServerApp({
+    dbPath: DB_PATH,
+    editPassword: EDIT_PASSWORD,
+    adminPassword: ADMIN_PASSWORD,
+    aiProvider: AI_PROVIDER,
+    codexModel: CODEX_MODEL,
+    litellmBaseUrl: LITELLM_BASE_URL,
+    litellmApiKey: LITELLM_API_KEY,
+    litellmModel: LITELLM_MODEL,
+    githubOAuthClientId: GITHUB_OAUTH_CLIENT_ID,
+    githubOAuthClientSecret: GITHUB_OAUTH_CLIENT_SECRET,
+    appBaseUrl,
+    cookieSecure: COOKIE_SECURE,
+    projectReadAccess: PROJECT_READ_ACCESS,
+    editorSessionTtlMs: EDITOR_SESSION_TTL_MS,
+    aiRateLimitMax,
+    aiRateLimitWindowMs,
+    aiMaxConcurrentRequests,
+    aiMaxTokens,
+    logLevel: process.env.LOG_LEVEL ?? "info",
+  });
+
+  // systemd(SIGTERM)/로컬 Ctrl+C(SIGINT) 시 in-flight 요청을 마무리하고 종료한다.
+  // AI passthrough 가 최대 110s 점유 가능하므로, hung 요청이 종료를 systemd grace 너머로
+  // 끌지 않도록 강제 종료 타이머와 race 한다.
+  const SHUTDOWN_GRACE_MS = 10_000;
+  let shuttingDown = false;
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      app.log.info({ signal }, "shutting down gracefully");
+      aiShutdownController.abort();
+      const forceExitTimer = setTimeout(() => {
+        app.log.error("graceful shutdown timed out — forcing exit");
+        try {
+          db.close();
+        } catch (closeErr) {
+          app.log.error(closeErr, "failed to close database during forced shutdown");
+        }
+        process.exit(1);
+      }, SHUTDOWN_GRACE_MS);
+      forceExitTimer.unref();
+
+      void (async () => {
+        let exitCode = 0;
+        try {
+          await app.close();
+        } catch (err) {
+          app.log.error(err);
+          exitCode = 1;
+        } finally {
+          clearTimeout(forceExitTimer);
+          try {
+            db.close();
+          } catch (closeErr) {
+            app.log.error(closeErr, "failed to close database");
+            exitCode = 1;
+          }
+        }
+        process.exit(exitCode);
+      })();
+    });
+  }
+
+  try {
+    await app.listen({ port: PORT, host: HOST });
+  } catch (err) {
+    app.log.error(err);
+    try {
+      db.close();
+    } catch (closeErr) {
+      app.log.error(closeErr, "failed to close database after listen failure");
+    }
+    process.exit(1);
+  }
+}
+
+if (isMainEntrypoint()) {
+  await startServerFromEnv();
 }

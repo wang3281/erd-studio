@@ -34,6 +34,8 @@ clearLegacyAuthStorage();
 export interface LoginResult {
   ok: boolean;
   role?: AuthRole;
+  status?: number;
+  error?: string;
 }
 
 export interface SessionInfo {
@@ -132,17 +134,69 @@ export async function logoutEditorSession(): Promise<boolean> {
 }
 
 export async function login(password: string, signal?: AbortSignal): Promise<LoginResult> {
-  const res = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    body: JSON.stringify({ password }),
-    signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ password }),
+      signal,
+    });
+  } catch {
+    if (signal?.aborted) return { ok: false };
+    return { ok: false, error: "Unable to reach the server. Please try again." };
+  }
+
   if (signal?.aborted) return { ok: false };
-  if (!res.ok) return { ok: false };
-  const data = (await res.json().catch(() => null)) as { ok?: boolean; role?: string } | null;
-  if (!data?.ok || (data.role !== "admin" && data.role !== "editor")) return { ok: false };
+
+  const data = (await res.json().catch(() => null)) as
+    | { ok?: unknown; role?: unknown; error?: unknown }
+    | null;
   if (signal?.aborted) return { ok: false };
+
+  if (!res.ok) {
+    const serverError = typeof data?.error === "string" && data.error.trim()
+      ? data.error.trim()
+      : undefined;
+    if (res.status === 401) {
+      return { ok: false, status: 401, error: "Incorrect password" };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, error: "Too many login attempts. Please try again later." };
+    }
+    if (res.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Login request was blocked (forbidden). Reload the page and try again.",
+      };
+    }
+    if (res.status === 400) {
+      return { ok: false, status: 400, error: serverError ?? "Invalid login request." };
+    }
+    if (res.status >= 500) {
+      return {
+        ok: false,
+        status: res.status,
+        error: "Server error while unlocking. Please try again later.",
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      error: serverError ?? `Login failed (HTTP ${res.status}).`,
+    };
+  }
+
+  if (data?.ok !== true || (data.role !== "admin" && data.role !== "editor")) {
+    return {
+      ok: false,
+      status: res.status,
+      error: "Unexpected authentication response. Please try again.",
+    };
+  }
+
+  sessionGeneration += 1;
   return { ok: true, role: data.role };
 }

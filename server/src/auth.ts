@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
   AuthenticatedUser,
@@ -44,21 +44,22 @@ export function cookieNameFor(baseName: string, secureCookie: boolean | undefine
 }
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_MAX_ATTEMPTS = 10;
+const DEFAULT_LOGIN_RATE_LIMIT_MAX_ENTRIES = 10_000;
+const COMPARE_HMAC_KEY = randomBytes(32);
 
-// timing-safe 문자열 비교. 길이가 다르면 더미 비교를 한 번 돌려 길이 leak 도 최소화.
-function constantTimeEquals(a: string, b: string): boolean {
-  const ab = Buffer.from(a, "utf8");
-  const bb = Buffer.from(b, "utf8");
-  if (ab.length !== bb.length) {
-    timingSafeEqual(ab, ab);
-    return false;
-  }
-  return timingSafeEqual(ab, bb);
+// timing-safe 문자열 비교. 고정 길이 HMAC-SHA-256 다이제스트를 비교해
+// 입력 길이에 따른 분기나 타이밍 leak 을 차단한다.
+export function constantTimeEquals(a: string, b: string): boolean {
+  const ah = createHmac("sha256", COMPARE_HMAC_KEY).update(a, "utf8").digest();
+  const bh = createHmac("sha256", COMPARE_HMAC_KEY).update(b, "utf8").digest();
+  return timingSafeEqual(ah, bh);
 }
 
 interface LoginRateLimiterOptions {
   windowMs: number;
   maxAttempts: number;
+  /** 추적할 최대 IP 엔트리 수. 기본 10,000. 초과 시 가장 오래된 엔트리부터 O(1) 퇴거. */
+  maxEntries?: number;
   /** 테스트에서 시간을 주입하기 위한 hook. 기본 Date.now. */
   now?: () => number;
 }
@@ -66,8 +67,16 @@ interface LoginRateLimiterOptions {
 // 다시 오지 않는 IP 의 만료 엔트리가 무한히 누적되지 않도록 정리(sweep)한다.
 // 단 매 호출 전체 순회는 분산 폭주 시 O(N^2) 증폭 벡터가 되므로 윈도우당 1회로 게이트하고,
 // 정확성(만료 후 재허용)은 키별 lazy 만료 검사로 보장해 check 를 평균 O(1) 로 유지한다.
-export function createLoginRateLimiter({ windowMs, maxAttempts, now = Date.now }: LoginRateLimiterOptions) {
+export function createLoginRateLimiter({
+  windowMs,
+  maxAttempts,
+  maxEntries = DEFAULT_LOGIN_RATE_LIMIT_MAX_ENTRIES,
+  now = Date.now,
+}: LoginRateLimiterOptions) {
   const attempts = new Map<string, { count: number; resetAt: number }>();
+  const capacity = Number.isFinite(maxEntries)
+    ? Math.max(1, Math.floor(maxEntries))
+    : DEFAULT_LOGIN_RATE_LIMIT_MAX_ENTRIES;
   let nextSweepAt = 0;
 
   function sweepExpired(ts: number): void {
@@ -99,12 +108,21 @@ export function createLoginRateLimiter({ windowMs, maxAttempts, now = Date.now }
     const ts = now();
     sweepExpired(ts);
     const entry = attempts.get(ip);
-    if (!entry || ts > entry.resetAt) {
-      attempts.set(ip, { count: 1, resetAt: ts + windowMs });
+    if (entry && ts <= entry.resetAt) {
+      if (entry.count >= maxAttempts) return false;
+      entry.count += 1;
       return true;
     }
-    if (entry.count >= maxAttempts) return false;
-    entry.count += 1;
+    if (entry) {
+      // 만료된 키를 재삽입할 때 Map 의 최신 위치로 이동시키고 무관한 활성 엔트리 퇴거를 방지한다.
+      attempts.delete(ip);
+    }
+    while (attempts.size >= capacity) {
+      const oldestKey = attempts.keys().next().value;
+      if (oldestKey === undefined) break;
+      attempts.delete(oldestKey);
+    }
+    attempts.set(ip, { count: 1, resetAt: ts + windowMs });
     return true;
   }
 
@@ -131,7 +149,7 @@ export function parseCookieHeader(header: string | undefined): Map<string, strin
     if (index === -1) continue;
     const key = part.slice(0, index).trim();
     const value = part.slice(index + 1).trim();
-    if (!key) continue;
+    if (!key || out.has(key)) continue;
     try {
       out.set(key, decodeURIComponent(value));
     } catch {
@@ -139,6 +157,13 @@ export function parseCookieHeader(header: string | undefined): Map<string, strin
     }
   }
   return out;
+}
+
+function readCookies(req: FastifyRequest): Map<string, string> {
+  const cookieHeader = Array.isArray(req.headers.cookie)
+    ? req.headers.cookie.join("; ")
+    : req.headers.cookie;
+  return parseCookieHeader(cookieHeader);
 }
 
 export function serializeCookie(name: string, value: string, options: { maxAge?: number; httpOnly?: boolean; secure?: boolean; sameSite?: "Lax" | "Strict" | "None"; path?: string } = {}): string {
@@ -164,11 +189,39 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function requestOrigin(req: FastifyRequest, appBaseUrl?: string): string {
-  if (appBaseUrl) return new URL(appBaseUrl).origin;
-  const proto = firstHeader(req.headers["x-forwarded-proto"]) ?? "http";
-  const host = firstHeader(req.headers["x-forwarded-host"]) ?? req.headers.host ?? "127.0.0.1";
-  return new URL(`${proto}://${host}`).origin;
+export function resolveRequestOrigin(req: FastifyRequest, appBaseUrl?: string): string {
+  if (appBaseUrl) {
+    const parsed = new URL(appBaseUrl);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error("invalid appBaseUrl");
+    }
+    return parsed.origin;
+  }
+  // Fastify 의 trustProxy 설정이 반영된 req.protocol / req.host 만 사용한다.
+  const rawProto = typeof req.protocol === "string" ? req.protocol.trim().toLowerCase() : "";
+  if (rawProto !== "http" && rawProto !== "https") {
+    throw new Error("invalid request protocol");
+  }
+  const rawHost = typeof req.host === "string" ? req.host.trim() : "";
+  if (!rawHost || /[\s/@?#\\]/.test(rawHost)) {
+    throw new Error("invalid request host");
+  }
+  const parsed = new URL(`${rawProto}://${rawHost}`);
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error("invalid request host");
+  }
+  return parsed.origin;
 }
 
 function sourceOrigin(req: FastifyRequest): string | null {
@@ -182,7 +235,7 @@ function sourceOrigin(req: FastifyRequest): string | null {
 export function isSameOriginRequest(req: FastifyRequest, appBaseUrl?: string): boolean {
   try {
     const source = sourceOrigin(req);
-    return !!source && source === requestOrigin(req, appBaseUrl);
+    return !!source && source === resolveRequestOrigin(req, appBaseUrl);
   } catch {
     return false;
   }
@@ -224,8 +277,7 @@ export function registerAuth(
     req.currentUser = null;
     req.currentAIAccessGrant = null;
 
-    const cookieHeader = Array.isArray(req.headers.cookie) ? req.headers.cookie.join("; ") : req.headers.cookie;
-    const cookies = parseCookieHeader(cookieHeader);
+    const cookies = readCookies(req);
     const editorSessionToken = cookies.get(editorSessionCookieName);
     if (editorSessionToken) {
       const editorSession = editorSessionStore.getEditorSessionByHash(
@@ -250,7 +302,7 @@ export function registerAuth(
   app.post("/auth/login", async (req, reply) => {
     if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
     const body = req.body as { password?: unknown } | null;
-    if (!body || typeof body.password !== "string") {
+    if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.password !== "string") {
       return reply.code(400).send({ ok: false, error: "password required" });
     }
     if (loginRateLimiter.isBlocked(req.ip)) {
@@ -264,6 +316,10 @@ export function registerAuth(
       role = "editor";
     }
     if (role) {
+      const previousToken = readCookies(req).get(editorSessionCookieName);
+      if (previousToken) {
+        editorSessionStore.deleteEditorSessionByHash(hashSessionToken(previousToken));
+      }
       const token = createSessionToken();
       const expiresAt = new Date(now().getTime() + editorSessionTtlMs);
       editorSessionStore.createEditorSession(role, hashSessionToken(token), expiresAt.toISOString());
@@ -283,8 +339,7 @@ export function registerAuth(
 
   app.post("/auth/editor/logout", async (req, reply) => {
     if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
-    const cookieHeader = Array.isArray(req.headers.cookie) ? req.headers.cookie.join("; ") : req.headers.cookie;
-    const token = parseCookieHeader(cookieHeader).get(editorSessionCookieName);
+    const token = readCookies(req).get(editorSessionCookieName);
     if (token) editorSessionStore.deleteEditorSessionByHash(hashSessionToken(token));
     reply.header("set-cookie", serializeCookie(editorSessionCookieName, "", {
       httpOnly: true,

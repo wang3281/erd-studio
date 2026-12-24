@@ -170,7 +170,7 @@ export function EntityEditor({ entityId }: { entityId: string }) {
       <ConfirmDialog
         open={confirmDelete}
         title="Delete entity?"
-        message={`Remove "${entity.name}" and every connected relation? This cannot be undone.`}
+        message={`Remove "${entity.name}" and every connected relation? You can undo this with Cmd/Ctrl+Z.`}
         confirmLabel="Delete"
         cancelLabel="Keep"
         variant="danger"

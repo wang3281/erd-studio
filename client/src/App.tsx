@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useAppState, useAppDispatch } from "./state/hooks";
+import { bootstrapSession, handleAuthFailEvent } from "./state/sessionBootstrap";
 import { CanvasView } from "./components/CanvasView";
 import { Toolbar } from "./components/Toolbar";
 import { PropertyPanel } from "./components/PropertyPanel";
@@ -120,14 +121,18 @@ function AppInner() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showEntityNavigator, setShowEntityNavigator] = useState(false);
   const [showWelcome, setShowWelcome] = useState(() => !isWelcomeDismissed());
+  const toastIdRef = useRef(0);
   const schemaRef = useRef(state.schema);
+  const documentGenerationRef = useRef(state.documentGeneration);
+  const inFlightSaveRef = useRef(false);
   const browserDraft = useBrowserDraft(state, dispatch);
   const offlineSaveMessage = state.persistence.browserDraftAvailable === false
     ? "Local draft — export JSON to keep your work"
     : "Server offline — changes are kept in this browser; export JSON for a file";
 
   const showToast = useCallback((message: string, tone: ToastTone = "info") => {
-    setToast({ id: Date.now(), message, tone });
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, message, tone });
   }, []);
 
   const handleSave = useCallback(async () => {
@@ -143,20 +148,31 @@ function AppInner() {
       showToast("New drafts require Save As", "info");
       return;
     }
-    dispatch({ type: "SET_SAVE_STATE", saveState: "saving" });
+    if (inFlightSaveRef.current) return;
+    inFlightSaveRef.current = true;
+    const snapshot = schemaRef.current;
+    const docGen = documentGenerationRef.current;
+    dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
-      await saveProject(state.schema);
-      dispatch({ type: "MARK_SAVED" });
-      showToast("Saved", "success");
-    } catch (err) {
-      dispatch({ type: "SET_SAVE_STATE", saveState: "error" });
-      if (err instanceof StorageAuthError) {
-        showToast("Editor permission expired — unlock again", "info");
-      } else if (err instanceof StorageConflictError) {
-        showToast("Save conflict — reload the project before saving again", "info");
-      } else {
-        showToast("Save failed", "info");
+      await saveProject(snapshot);
+      const unchanged = schemaRef.current === snapshot;
+      dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
+      if (documentGenerationRef.current === docGen && unchanged) {
+        showToast("Saved", "success");
       }
+    } catch (err) {
+      dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
+      if (documentGenerationRef.current === docGen) {
+        if (err instanceof StorageAuthError) {
+          showToast("Editor permission expired — unlock again", "info");
+        } else if (err instanceof StorageConflictError) {
+          showToast("Save conflict — reload the project before saving again", "info");
+        } else {
+          showToast("Save failed", "info");
+        }
+      }
+    } finally {
+      inFlightSaveRef.current = false;
     }
   }, [
     dispatch,
@@ -165,7 +181,6 @@ function AppInner() {
     offlineSaveMessage,
     state.persistence.hasPersistedProject,
     state.persistence.serverReachable,
-    state.schema,
   ]);
 
   const handleSaveAs = useCallback(async (name: string) => {
@@ -177,25 +192,39 @@ function AppInner() {
       showToast(offlineSaveMessage, "info");
       return;
     }
-    dispatch({ type: "SET_SAVE_STATE", saveState: "saving" });
+    if (inFlightSaveRef.current) return;
+    inFlightSaveRef.current = true;
+    const snapshot = schemaRef.current;
+    const docGen = documentGenerationRef.current;
+    dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
-      await saveProject({ ...state.schema, name });
-      dispatch({ type: "SET_SCHEMA_NAME", name });
-      dispatch({ type: "MARK_SAVED" });
-      showToast(`Saved as "${name}"`, "success");
-      setShowSaveAsDialog(false);
-      setSaveAsName(name);
-    } catch (err) {
-      dispatch({ type: "SET_SAVE_STATE", saveState: "error" });
-      if (err instanceof StorageAuthError) {
-        showToast("Editor permission expired — unlock again", "info");
-      } else if (err instanceof StorageConflictError) {
-        showToast("Save conflict — reload the project before saving again", "info");
-      } else {
-        showToast("Save failed", "info");
+      await saveProject({ ...snapshot, name }, { createOnly: true });
+      const unchanged = schemaRef.current === snapshot;
+      dispatch({ type: "MARK_SAVED", savedSchema: snapshot, name, documentGeneration: docGen });
+      if (documentGenerationRef.current === docGen) {
+        if (unchanged) {
+          showToast(`Saved as "${name}"`, "success");
+        } else {
+          showToast(`Saved copy "${name}" — newer changes remain unsaved`, "info");
+        }
+        setShowSaveAsDialog(false);
+        setSaveAsName(name);
       }
+    } catch (err) {
+      dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
+      if (documentGenerationRef.current === docGen) {
+        if (err instanceof StorageAuthError) {
+          showToast("Editor permission expired — unlock again", "info");
+        } else if (err instanceof StorageConflictError) {
+          showToast(`A project named "${name}" already exists`, "danger");
+        } else {
+          showToast("Save failed", "info");
+        }
+      }
+    } finally {
+      inFlightSaveRef.current = false;
     }
-  }, [dispatch, offlineSaveMessage, showToast, state.isEditor, state.persistence.serverReachable, state.schema]);
+  }, [dispatch, offlineSaveMessage, showToast, state.isEditor, state.persistence.serverReachable]);
 
   const openSaveAsDialog = useCallback(() => {
     setSaveAsName(state.schema.name);
@@ -209,41 +238,19 @@ function AppInner() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 2600);
+    const durationMs = toast.tone === "danger" ? 5000 : 2600;
+    const timer = window.setTimeout(() => setToast(null), durationMs);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
   useEffect(() => {
-    let cancelled = false;
-    const requestGeneration = getSessionGeneration();
-    getSessionInfo().then(
-      (info) => {
-        if (cancelled || requestGeneration !== getSessionGeneration()) return;
-        dispatch({
-          type: "SET_AI_ACCESS",
-          canUseAI: info.canUseAI,
-          authUserEmail: info.user?.email ?? null,
-          aiAccessStatus: info.aiAccessGrant?.status ?? null,
-        });
-        dispatch({ type: "SET_SERVER_REACHABLE", reachable: info.serverReachable });
-        dispatch({
-          type: "SET_AUTH",
-          isEditor: info.serverReachable ? info.canEdit : true,
-          isAdmin: info.serverReachable && info.editorRole === "admin",
-        });
-        // No server to gate writes → local/offline mode is editable without a
-        // password (Save-to-server stays unavailable; local edit/import/export work).
-      },
-      () => {
-        if (!cancelled && requestGeneration === getSessionGeneration()) {
-          dispatch({ type: "SET_SERVER_REACHABLE", reachable: false });
-          dispatch({ type: "SET_AI_ACCESS", canUseAI: state.isAdmin, authUserEmail: null, aiAccessStatus: null });
-          dispatch({ type: "SET_AUTH", isEditor: true, isAdmin: false });
-        }
-      },
-    );
-    return () => { cancelled = true; };
-  }, [dispatch, state.isAdmin]);
+    const { cancel } = bootstrapSession({
+      getSessionInfo,
+      getSessionGeneration,
+      dispatch,
+    });
+    return cancel;
+  }, [dispatch]);
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -317,7 +324,8 @@ function AppInner() {
 
   useEffect(() => {
     schemaRef.current = state.schema;
-  }, [state.schema]);
+    documentGenerationRef.current = state.documentGeneration;
+  }, [state.schema, state.documentGeneration]);
 
   useEffect(() => {
     if (
@@ -327,20 +335,31 @@ function AppInner() {
       || !state.persistence.dirty
     ) return;
     const timer = window.setInterval(() => {
-      dispatch({ type: "SET_SAVE_STATE", saveState: "saving" });
-      saveProject(schemaRef.current).then(
-        () => {
-          dispatch({ type: "MARK_SAVED" });
-          showToast("Auto-saved", "info");
-        },
-        (err) => {
-          dispatch({ type: "SET_SAVE_STATE", saveState: "error" });
-          if (err instanceof StorageConflictError) {
-            showToast("Save conflict — reload the project before saving again", "info");
-          }
-          // Other failures stay silent — auth-fail event handles re-lock.
-        },
-      );
+      if (inFlightSaveRef.current) return;
+      inFlightSaveRef.current = true;
+      const snapshot = schemaRef.current;
+      const docGen = documentGenerationRef.current;
+      dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
+      saveProject(snapshot)
+        .then(
+          () => {
+            const unchanged = schemaRef.current === snapshot;
+            dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
+            if (documentGenerationRef.current === docGen && unchanged) {
+              showToast("Auto-saved", "info");
+            }
+          },
+          (err) => {
+            dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
+            if (documentGenerationRef.current === docGen && err instanceof StorageConflictError) {
+              showToast("Save conflict — reload the project before saving again", "info");
+            }
+            // Other failures stay silent — auth-fail event handles re-lock.
+          },
+        )
+        .finally(() => {
+          inFlightSaveRef.current = false;
+        });
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [
@@ -353,9 +372,8 @@ function AppInner() {
   ]);
 
   useEffect(() => {
-    const handler = () => {
-      dispatch({ type: "SET_AUTH", isEditor: false, isAdmin: false });
-      showToast("Editor session expired — please unlock again", "info");
+    const handler = (event: Event) => {
+      handleAuthFailEvent(event, dispatch, showToast);
     };
     window.addEventListener("erd-auth-fail", handler);
     return () => window.removeEventListener("erd-auth-fail", handler);
@@ -371,6 +389,7 @@ function AppInner() {
         onSave={handleSave}
         onSaveAs={openSaveAsDialog}
         onOpenNavigator={() => setShowEntityNavigator(true)}
+        onNotify={showToast}
       />
       {browserDraft.offer.status === "offer" && (
         <DraftRestoreBanner
@@ -423,7 +442,14 @@ function AppInner() {
         />
       )}
       {showWelcome && <WelcomeOverlay onClose={dismissWelcome} />}
-      {toast && <Toast tone={toast.tone} message={toast.message} onDismiss={() => setToast(null)} />}
+      {toast && (
+        <Toast
+          key={toast.id}
+          tone={toast.tone}
+          message={toast.message}
+          onDismiss={() => setToast(null)}
+        />
+      )}
     </div>
   );
 }

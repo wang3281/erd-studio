@@ -53,7 +53,7 @@ export async function inferRelationsWithAI(
   if (!response.ok) {
     if (response.status === 401) {
       if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("erd-auth-fail"));
+        window.dispatchEvent(new CustomEvent("erd-auth-fail", { detail: { scope: "all" } }));
       }
       throw new Error("Sign in or unlock an editor session to use AI infer.");
     }
@@ -70,8 +70,29 @@ export async function inferRelationsWithAI(
     throw new Error(`API error (${response.status}): ${text || response.statusText}`);
   }
 
-  const data = await response.json();
-  const content = data?.choices?.[0]?.message?.content;
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error(getAIRequestErrorMessage(error), { cause: error });
+    }
+    throw new Error("Unexpected API response format", { cause: error });
+  }
+
+  const choices =
+    typeof data === "object" && data !== null && "choices" in data
+      ? (data as { choices?: unknown }).choices
+      : undefined;
+  const firstChoice = Array.isArray(choices) ? choices[0] : undefined;
+  const message =
+    typeof firstChoice === "object" && firstChoice !== null && "message" in firstChoice
+      ? (firstChoice as { message?: unknown }).message
+      : undefined;
+  const content =
+    typeof message === "object" && message !== null && "content" in message
+      ? (message as { content?: unknown }).content
+      : undefined;
   if (typeof content !== "string") {
     throw new Error("Unexpected API response format");
   }
@@ -87,7 +108,7 @@ function parseAIResponse(content: string): AIInferenceResult {
     throw new Error("Failed to parse AI response as JSON");
   }
 
-  if (typeof parsed !== "object" || parsed === null) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("AI response is not a valid object");
   }
 

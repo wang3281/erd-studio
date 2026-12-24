@@ -71,4 +71,24 @@ describe("Toolbar accessibility", () => {
     expect(html).toContain("New drafts require Save As");
     expect(html).toMatch(/<button(?=[^>]*aria-label="Save As")(?![^>]*disabled)[^>]*>/);
   });
+
+  it("renders cleanly with optional onNotify and gates Import button by edit permission", () => {
+    const editableHtml = renderToStaticMarkup(
+      <AppStateContext.Provider value={{ ...createInitialState(), isEditor: true }}>
+        <AppDispatchContext.Provider value={() => {}}>
+          <Toolbar onNotify={() => {}} />
+        </AppDispatchContext.Provider>
+      </AppStateContext.Provider>,
+    );
+    expect(editableHtml).toMatch(/<button(?=[^>]*aria-label="Import")(?![^>]*disabled)[^>]*>/);
+
+    const readOnlyHtml = renderToStaticMarkup(
+      <AppStateContext.Provider value={{ ...createInitialState(), isEditor: false }}>
+        <AppDispatchContext.Provider value={() => {}}>
+          <Toolbar onNotify={() => {}} />
+        </AppDispatchContext.Provider>
+      </AppStateContext.Provider>,
+    );
+    expect(readOnlyHtml).toMatch(/<button(?=[^>]*aria-label="Import")(?=[^>]*disabled)[^>]*>/);
+  });
 });

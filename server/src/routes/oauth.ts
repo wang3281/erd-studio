@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import type { AuthStore, EditorSessionStore, UpsertOAuthUserInput } from "../db.js";
@@ -11,6 +12,7 @@ import {
   hasAIAccess,
   isActiveAIAccessGrant,
   parseCookieHeader,
+  resolveRequestOrigin,
   serializeCookie,
 } from "../auth.js";
 
@@ -54,11 +56,51 @@ const DEFAULT_OAUTH_TIMEOUT_MS = 15_000;
 const DEFAULT_OAUTH_RATE_LIMIT_POINTS = 30;
 const DEFAULT_OAUTH_RATE_LIMIT_DURATION_SECONDS = 60;
 
+export function timingSafeStringEquals(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.length !== bBuf.length) return false;
+  return timingSafeEqual(aBuf, bBuf);
+}
+
 function absoluteUrl(req: FastifyRequest, path: string, appBaseUrl?: string): string {
-  if (appBaseUrl) return `${appBaseUrl.replace(/\/+$/, "")}${path}`;
-  const proto = req.headers["x-forwarded-proto"] ?? "http";
-  const host = req.headers["x-forwarded-host"] ?? req.headers.host ?? "127.0.0.1";
-  return `${Array.isArray(proto) ? proto[0] : proto}://${Array.isArray(host) ? host[0] : host}${path}`;
+  if (appBaseUrl) {
+    const parsed = new URL(appBaseUrl);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new Error("invalid appBaseUrl");
+    }
+    const basePath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${basePath}${path}`;
+  }
+  return `${resolveRequestOrigin(req)}${path}`;
+}
+
+function callbackRedirectPath(appBaseUrl?: string): string {
+  if (!appBaseUrl) return "/";
+  try {
+    const parsed = new URL(appBaseUrl);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return "/";
+    }
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    if (!basePath || basePath === "/") return "/";
+    const stripped = basePath.replace(/^\/+/, "");
+    return stripped.length > 0 ? `/${stripped}/` : "/";
+  } catch {
+    return "/";
+  }
 }
 
 function clearCookie(
@@ -104,9 +146,19 @@ async function fetchGitHubUser(accessToken: string, signal: AbortSignal): Promis
     },
     signal,
   });
-  if (!userRes.ok) throw new Error("GitHub userinfo failed");
-  const user = (await userRes.json()) as GitHubUserResponse;
-  if (typeof user.id !== "number" && typeof user.id !== "string") {
+  if (!userRes.ok) {
+    await userRes.body?.cancel().catch(() => {});
+    throw new Error("GitHub userinfo failed");
+  }
+  const rawUser = (await userRes.json()) as unknown;
+  if (rawUser === null || typeof rawUser !== "object" || Array.isArray(rawUser)) {
+    throw new Error("GitHub user id missing");
+  }
+  const user = rawUser as GitHubUserResponse;
+  const hasValidId =
+    (typeof user.id === "number" && Number.isSafeInteger(user.id)) ||
+    (typeof user.id === "string" && user.id.trim().length > 0);
+  if (!hasValidId) {
     throw new Error("GitHub user id missing");
   }
 
@@ -121,10 +173,22 @@ async function fetchGitHubUser(accessToken: string, signal: AbortSignal): Promis
       signal,
     });
     if (emailsRes.ok) {
-      const emails = (await emailsRes.json()) as GitHubEmailResponse[];
-      const primary = emails.find((item) => item.primary === true && item.verified === true && typeof item.email === "string");
-      email = typeof primary?.email === "string" ? primary.email : null;
+      const emails = (await emailsRes.json()) as unknown;
+      if (Array.isArray(emails)) {
+        const primary = emails.find(
+          (item): item is GitHubEmailResponse =>
+            item !== null &&
+            typeof item === "object" &&
+            (item as GitHubEmailResponse).primary === true &&
+            (item as GitHubEmailResponse).verified === true &&
+            typeof (item as GitHubEmailResponse).email === "string",
+        );
+        email = typeof primary?.email === "string" ? primary.email : null;
+      } else {
+        email = undefined;
+      }
     } else {
+      await emailsRes.body?.cancel().catch(() => {});
       email = undefined;
     }
   }
@@ -180,11 +244,16 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
       if (!opts.githubClientId || !opts.githubClientSecret) {
         return reply.code(503).send({ ok: false, error: "GitHub OAuth is not configured" });
       }
+      let callbackUrl: string;
+      try {
+        callbackUrl = absoluteUrl(req, "/api/auth/oauth/github/callback", opts.appBaseUrl);
+      } catch {
+        return reply.code(400).send({ ok: false, error: "invalid request origin" });
+      }
       const state = createSessionToken();
       const stateHash = hashSessionToken(state);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       opts.authStore.createOAuthState(stateHash, expiresAt);
-      const callbackUrl = absoluteUrl(req, "/api/auth/oauth/github/callback", opts.appBaseUrl);
       const params = new URLSearchParams({
         client_id: opts.githubClientId,
         redirect_uri: callbackUrl,
@@ -207,12 +276,24 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
       }
       const query = req.query as { code?: unknown; state?: unknown };
       const cookieStateHash = getSessionToken(req, flowCookieName);
-      if (typeof query.code !== "string" || typeof query.state !== "string" || !cookieStateHash) {
+      if (
+        typeof query.code !== "string" ||
+        query.code.trim().length === 0 ||
+        typeof query.state !== "string" ||
+        query.state.length === 0 ||
+        !cookieStateHash
+      ) {
         return reply.code(400).send({ ok: false, error: "invalid OAuth state" });
       }
       const queryStateHash = hashSessionToken(query.state);
-      if (queryStateHash !== cookieStateHash) {
+      if (!timingSafeStringEquals(queryStateHash, cookieStateHash)) {
         return reply.code(400).send({ ok: false, error: "invalid OAuth state" });
+      }
+      let callbackUrl: string;
+      try {
+        callbackUrl = absoluteUrl(req, "/api/auth/oauth/github/callback", opts.appBaseUrl);
+      } catch {
+        return reply.code(400).send({ ok: false, error: "invalid request origin" });
       }
       if (!opts.authStore.consumeOAuthState(queryStateHash, new Date().toISOString())) {
         return reply.code(400).send({ ok: false, error: "invalid OAuth state" });
@@ -227,18 +308,31 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
             client_id: opts.githubClientId,
             client_secret: opts.githubClientSecret,
             code: query.code,
-            redirect_uri: absoluteUrl(req, "/api/auth/oauth/github/callback", opts.appBaseUrl),
+            redirect_uri: callbackUrl,
           }),
           signal,
         });
-        if (!tokenRes.ok) return reply.code(502).send({ ok: false, error: "GitHub OAuth token exchange failed" });
-        const tokenData = (await tokenRes.json()) as GitHubTokenResponse;
-        if (typeof tokenData.access_token !== "string") {
+        if (!tokenRes.ok) {
+          await tokenRes.body?.cancel().catch(() => {});
+          return reply.code(502).send({ ok: false, error: "GitHub OAuth token exchange failed" });
+        }
+        const rawTokenData = (await tokenRes.json()) as unknown;
+        const accessToken =
+          rawTokenData !== null &&
+          typeof rawTokenData === "object" &&
+          typeof (rawTokenData as GitHubTokenResponse).access_token === "string"
+            ? ((rawTokenData as GitHubTokenResponse).access_token as string)
+            : "";
+        if (accessToken.trim().length === 0) {
           return reply.code(502).send({ ok: false, error: "GitHub OAuth token missing" });
         }
 
-        const userInput = await fetchGitHubUser(tokenData.access_token, signal);
+        const userInput = await fetchGitHubUser(accessToken, signal);
         const user = opts.authStore.upsertOAuthUser(userInput);
+        const previousSessionToken = getSessionToken(req, sessionCookieName);
+        if (previousSessionToken) {
+          opts.authStore.deleteSessionByHash(hashSessionToken(previousSessionToken));
+        }
         const sessionToken = createSessionToken();
         const expiresAt = new Date(Date.now() + sessionTtlMs).toISOString();
         opts.authStore.createSession(user.id, hashSessionToken(sessionToken), expiresAt);
@@ -251,12 +345,12 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
             secure: opts.secureCookie,
           }),
         ]);
-        return reply.redirect("/");
+        return reply.redirect(callbackRedirectPath(opts.appBaseUrl));
       } catch (error) {
         if (signal.aborted) {
           return reply.code(504).send({ ok: false, error: "GitHub OAuth upstream timeout" });
         }
-        oauthApp.log.error({ error }, "GitHub OAuth upstream request failed");
+        oauthApp.log.error({ err: error }, "GitHub OAuth upstream request failed");
         return reply.code(502).send({ ok: false, error: "GitHub OAuth upstream request failed" });
       }
     });

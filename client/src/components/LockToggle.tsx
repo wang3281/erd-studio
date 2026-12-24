@@ -1,16 +1,36 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { login, logoutEditorSession } from "../core/auth/index";
 import { ModalFrame } from "./ModalFrame";
+import type { ToastTone } from "./Toast";
+import {
+  executeLockAction,
+  executeUnlockAction,
+  scheduleInlineErrorAutoDismiss,
+} from "./lockToggleController";
 
-export function LockToggle() {
+export interface LockToggleProps {
+  onNotify?: (message: string, tone?: ToastTone) => void;
+}
+
+export function LockToggle({ onNotify }: LockToggleProps = {}) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const [showPwd, setShowPwd] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [locking, setLocking] = useState(false);
   const loginAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    loginAbortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!state.isEditor || !error || onNotify) return;
+    return scheduleInlineErrorAutoDismiss(setError);
+  }, [state.isEditor, error, onNotify]);
 
   const closePwd = () => {
     loginAbortRef.current?.abort();
@@ -22,11 +42,18 @@ export function LockToggle() {
   };
 
   const handleLock = async () => {
-    if (!await logoutEditorSession()) {
-      setError("Could not end the editor session. Try again.");
-      return;
+    if (locking) return;
+    setLocking(true);
+    try {
+      await executeLockAction({
+        logout: logoutEditorSession,
+        dispatch,
+        onNotify,
+        setError,
+      });
+    } finally {
+      setLocking(false);
     }
-    dispatch({ type: "SET_AUTH", isEditor: false, isAdmin: false });
   };
 
   const handleUnlock = async () => {
@@ -35,25 +62,19 @@ export function LockToggle() {
     loginAbortRef.current = controller;
     setSubmitting(true);
     setError(null);
-    let result: { ok: boolean; role?: "admin" | "editor" };
-    try {
-      result = await login(password, controller.signal);
-    } catch {
-      result = { ok: false };
-    }
-    if (controller.signal.aborted || loginAbortRef.current !== controller) return;
-    loginAbortRef.current = null;
-    setSubmitting(false);
-    if (result.ok) {
-      dispatch({
-        type: "SET_AUTH",
-        isEditor: true,
-        isAdmin: result.role === "admin",
-      });
-      closePwd();
-    } else {
-      setError("Incorrect password");
-    }
+    await executeUnlockAction({
+      password,
+      loginFn: login,
+      controller,
+      isCurrentController: () => loginAbortRef.current === controller,
+      dispatch,
+      onSuccess: closePwd,
+      setError,
+      onSettled: () => {
+        loginAbortRef.current = null;
+        setSubmitting(false);
+      },
+    });
   };
 
   if (state.isEditor) {
@@ -62,14 +83,30 @@ export function LockToggle() {
       ? "Admin — click to lock (AI infer enabled)"
       : "Editing — click to lock";
     return (
-      <button
-        type="button"
-        onClick={() => void handleLock()}
-        aria-label={`${label} — switch to read-only mode`}
-        title={title}
-      >
-        {label}
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => void handleLock()}
+          aria-label={`${label} — switch to read-only mode`}
+          title={title}
+          disabled={locking}
+        >
+          {label}
+        </button>
+        {error && !onNotify && (
+          <div className="toast toast-danger" role="alert">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="toast-dismiss"
+              onClick={() => setError(null)}
+              aria-label="Dismiss lock error"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -77,7 +114,10 @@ export function LockToggle() {
     <>
       <button
         type="button"
-        onClick={() => setShowPwd(true)}
+        onClick={() => {
+          setError(null);
+          setShowPwd(true);
+        }}
         aria-label="Read only — unlock for editing"
         title="Read-only — click to unlock"
       >

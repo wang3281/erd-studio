@@ -114,8 +114,8 @@ function beginTermination(signal) {
   }, killGraceMs);
 }
 
-process.once("SIGTERM", onSigterm);
-process.once("SIGINT", onSigint);
+process.on("SIGTERM", onSigterm);
+process.on("SIGINT", onSigint);
 
 child = spawn(realCodexPath, commandArgs, {
   detached: useProcessGroup,

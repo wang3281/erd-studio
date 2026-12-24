@@ -61,7 +61,7 @@ export function RelationEditor({ relationId }: { relationId: string }) {
       <ConfirmDialog
         open={confirmDelete}
         title="Delete relation?"
-        message="Remove this relationship from the diagram? This cannot be undone."
+        message="Remove this relationship from the diagram? You can undo this with Cmd/Ctrl+Z."
         confirmLabel="Delete"
         cancelLabel="Keep"
         variant="danger"

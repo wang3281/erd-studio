@@ -21,9 +21,11 @@ export interface AppState {
   theme: Theme;
   isEditor: boolean;
   isAdmin: boolean;
+  hasOAuthAIAccess: boolean;
   canUseAI: boolean;
   authUserEmail: string | null;
   aiAccessStatus: string | null;
+  documentGeneration: number;
   persistence: {
     serverReachable: boolean | null;
     dirty: boolean;
@@ -82,7 +84,7 @@ export type Action =
   | { type: "UNDO" }
   | { type: "REDO" }
   | { type: "SET_AUTH"; isEditor: boolean; isAdmin: boolean }
-  | { type: "SET_AI_ACCESS"; canUseAI: boolean; authUserEmail: string | null; aiAccessStatus: string | null }
+  | { type: "SET_AI_ACCESS"; canUseAI: boolean; authUserEmail: string | null; aiAccessStatus: string | null; hasOAuthAIAccess?: boolean }
   | { type: "SET_SERVER_REACHABLE"; reachable: boolean }
-  | { type: "SET_SAVE_STATE"; saveState: SaveState }
-  | { type: "MARK_SAVED" };
+  | { type: "SET_SAVE_STATE"; saveState: SaveState; documentGeneration?: number }
+  | { type: "MARK_SAVED"; savedSchema?: ERDSchema; name?: string; documentGeneration?: number };

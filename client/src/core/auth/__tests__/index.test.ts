@@ -177,4 +177,194 @@ describe("cookie auth", () => {
     }));
     expect(storage.size).toBe(0);
   });
+
+  it("returns exact { ok: true, role: 'admin' } on admin login", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      role: "admin",
+    }), { status: 200, headers: { "content-type": "application/json" } })));
+
+    await expect(login("admin-pass")).resolves.toEqual({ ok: true, role: "admin" });
+  });
+
+  it("distinguishes 401, 429, 403, 400, 5xx, network errors, aborts, and invalid 200 responses", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "invalid password" }), { status: 401 })));
+    await expect(login("wrong")).resolves.toEqual({ ok: false, status: 401, error: "Incorrect password" });
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "too many login attempts" }), { status: 429 })));
+    const rateLimited = await login("wrong");
+    expect(rateLimited).toEqual({
+      ok: false,
+      status: 429,
+      error: "Too many login attempts. Please try again later.",
+    });
+    expect(rateLimited.error).not.toBe("Incorrect password");
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "same-origin request required" }), { status: 403 })));
+    const forbidden = await login("pw");
+    expect(forbidden.ok).toBe(false);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.error).toMatch(/blocked|forbidden/i);
+    expect(forbidden.error).not.toBe("Incorrect password");
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "password required" }), { status: 400 })));
+    await expect(login("")).resolves.toEqual({ ok: false, status: 400, error: "password required" });
+
+    for (const status of [500, 502, 503]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>Bad Gateway</html>", { status, headers: { "content-type": "text/html" } })));
+      const serverErr = await login("pw");
+      expect(serverErr.ok).toBe(false);
+      expect(serverErr.status).toBe(status);
+      expect(serverErr.error).toMatch(/server error/i);
+      expect(serverErr.error).not.toBe("Incorrect password");
+    }
+
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    const networkErr = await login("pw");
+    expect(networkErr.ok).toBe(false);
+    expect(networkErr.status).toBeUndefined();
+    expect(networkErr.error).toMatch(/reach the server/i);
+    expect(networkErr.error).not.toBe("Incorrect password");
+
+    const controller = new AbortController();
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      controller.abort();
+      throw new DOMException("aborted", "AbortError");
+    }));
+    await expect(login("pw", controller.signal)).resolves.toEqual({ ok: false });
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>SPA fallback</html>", { status: 200 })));
+    const html200 = await login("pw");
+    expect(html200.ok).toBe(false);
+    expect(html200.status).toBe(200);
+    expect(html200.error).toMatch(/unexpected/i);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, role: "superuser" }), { status: 200 })));
+    const badRole = await login("pw");
+    expect(badRole.ok).toBe(false);
+    expect(badRole.status).toBe(200);
+    expect(badRole.error).toMatch(/unexpected/i);
+  });
+
+  it("rejects HTTP 200 login responses with truthy non-boolean ok values", async () => {
+    for (const payload of [
+      { ok: "false", role: "admin" },
+      { ok: 1, role: "editor" },
+      { ok: {}, role: "admin" },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } })),
+      );
+      await expect(login("pw")).resolves.toEqual({
+        ok: false,
+        status: 200,
+        error: "Unexpected authentication response. Please try again.",
+      });
+    }
+  });
+
+  it("CLI-BUG-01: login() increments sessionGeneration only on validated HTTP 200 role responses", async () => {
+    const startGen = getSessionGeneration();
+
+    // Successful editor and admin logins each increment generation by 1
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, role: "editor" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    await expect(login("edit-pw")).resolves.toEqual({ ok: true, role: "editor" });
+    expect(getSessionGeneration()).toBe(startGen + 1);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, role: "admin" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    await expect(login("admin-pw")).resolves.toEqual({ ok: true, role: "admin" });
+    expect(getSessionGeneration()).toBe(startGen + 2);
+
+    const stableGen = getSessionGeneration();
+
+    // Non-2xx responses MUST NOT increment generation
+    for (const status of [400, 401, 403, 429, 500]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(JSON.stringify({ ok: false, error: "err" }), { status })),
+      );
+      const res = await login("pw");
+      expect(res.ok).toBe(false);
+      expect(getSessionGeneration()).toBe(stableGen);
+    }
+
+    // Network failure MUST NOT increment generation
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    await expect(login("pw")).resolves.toMatchObject({ ok: false });
+    expect(getSessionGeneration()).toBe(stableGen);
+
+    // Pre-aborted and post-fetch-aborted requests MUST NOT increment generation
+    const preAborted = new AbortController();
+    preAborted.abort();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, role: "admin" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    await expect(login("pw", preAborted.signal)).resolves.toEqual({ ok: false });
+    expect(getSessionGeneration()).toBe(stableGen);
+
+    const postAborted = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        postAborted.abort();
+        return new Response(JSON.stringify({ ok: true, role: "admin" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    await expect(login("pw", postAborted.signal)).resolves.toEqual({ ok: false });
+    expect(getSessionGeneration()).toBe(stableGen);
+
+    // Malformed HTTP 200 responses MUST NOT increment generation
+    for (const body of [
+      JSON.stringify({ ok: "false", role: "admin" }),
+      JSON.stringify({ ok: true, role: "superuser" }),
+      "<html>not json</html>",
+    ]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
+      const res = await login("pw");
+      expect(res.ok).toBe(false);
+      expect(getSessionGeneration()).toBe(stableGen);
+    }
+  });
+
+  it("CLI-GAP-03: logoutEditorSession() increments sessionGeneration only on HTTP 2xx", async () => {
+    const startGen = getSessionGeneration();
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 500 })));
+    await expect(logoutEditorSession()).resolves.toBe(false);
+    expect(getSessionGeneration()).toBe(startGen);
+
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network down"); }));
+    await expect(logoutEditorSession()).resolves.toBe(false);
+    expect(getSessionGeneration()).toBe(startGen);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    await expect(logoutEditorSession()).resolves.toBe(true);
+    expect(getSessionGeneration()).toBe(startGen + 1);
+  });
 });

@@ -1,4 +1,15 @@
-import type { Cardinality, ERDSchema, Entity, EntityStatus, Relation } from "../model/types";
+import type { Cardinality, Column, ERDSchema, Entity, EntityStatus, Relation } from "../model/types";
+
+export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+
+const MAX_COORDINATE = 1_000_000;
+const MAX_ENTITY_DIMENSION = 100_000;
+const MIN_VIEWPORT_ZOOM = 1e-6;
+const MAX_VIEWPORT_ZOOM = 1_000;
+const MAX_ENTITIES = 1_000;
+const MAX_COLUMNS_PER_ENTITY = 500;
+const MAX_TOTAL_COLUMNS = 20_000;
+const MAX_RELATIONS = 5_000;
 
 const HEADER_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ENTITY_STATUS_VALUES = new Set<EntityStatus>(["new", "existing", "modified", "deprecated"]);
@@ -9,6 +20,10 @@ export interface ProjectMeta {
   name: string;
   updatedAt: string;
   version?: number;
+}
+
+export interface SaveProjectOptions {
+  createOnly?: boolean;
 }
 
 export class StorageAuthError extends Error {
@@ -28,7 +43,12 @@ export class StorageConflictError extends Error {
   }
 }
 
-const projectVersions = new Map<string, string>();
+const loadedProjectVersions = new Map<string, string>();
+const listedProjectVersions = new Map<string, string>();
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function etagFor(updatedAt: string): string {
   return `"${updatedAt.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -36,10 +56,52 @@ function etagFor(updatedAt: string): string {
 
 function parseETag(value: string | null): string | undefined {
   if (!value) return undefined;
-  const trimmed = value.trim();
-  return trimmed.startsWith('"') && trimmed.endsWith('"')
-    ? trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\")
-    : trimmed;
+  let trimmed = value.trim();
+  if (!trimmed || trimmed === "*") return undefined;
+  const isWeak = trimmed.startsWith("W/");
+  if (isWeak) {
+    trimmed = trimmed.slice(2).trim();
+    if (!trimmed.startsWith('"')) return undefined;
+  }
+  if (trimmed.startsWith('"') || trimmed.endsWith('"')) {
+    if (trimmed.length < 2 || !trimmed.startsWith('"') || !trimmed.endsWith('"')) {
+      return undefined;
+    }
+    const inner = trimmed.slice(1, -1);
+    let unescaped = "";
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (ch === "\\") {
+        if (i + 1 >= inner.length) return undefined;
+        unescaped += inner[i + 1];
+        i++;
+      } else if (ch === '"') {
+        return undefined;
+      } else {
+        unescaped += ch;
+      }
+    }
+    return unescaped.trim().length > 0 ? unescaped : undefined;
+  }
+  if (/\s/.test(trimmed) || trimmed.includes('"') || trimmed === "*") {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function validatorFromMeta(updatedAt: unknown, version: unknown): string | undefined {
+  if (typeof updatedAt !== "string" || updatedAt.trim().length === 0) return undefined;
+  if (typeof version === "number" && Number.isFinite(version)) {
+    return `${updatedAt}:${version}`;
+  }
+  return updatedAt;
+}
+
+function validatorFromResponse(
+  res: Response,
+  data: { updatedAt?: unknown; version?: unknown } | null,
+): string | undefined {
+  return parseETag(res.headers.get("ETag")) ?? validatorFromMeta(data?.updatedAt, data?.version);
 }
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -50,7 +112,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
   if (res.status === 401) {
     if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("erd-auth-fail"));
+      window.dispatchEvent(new CustomEvent("erd-auth-fail", { detail: { scope: "editor" } }));
     }
   }
   return res;
@@ -59,14 +121,24 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
 export async function listProjects(): Promise<ProjectMeta[]> {
   const res = await request("/api/projects");
   if (!res.ok) throw new Error(`Failed to list projects (${res.status})`);
-  const data = (await res.json().catch(() => null)) as { projects?: ProjectMeta[] } | null;
-  const projects = Array.isArray(data?.projects) ? data.projects : [];
-  for (const project of projects) {
-    if (typeof project.updatedAt === "string") {
-      projectVersions.set(
-        project.name,
-        project.version === undefined ? project.updatedAt : `${project.updatedAt}:${project.version}`,
-      );
+  const data = (await res.json().catch(() => null)) as { projects?: unknown } | null;
+  const rawProjects = Array.isArray(data?.projects) ? data.projects : [];
+  const projects: ProjectMeta[] = [];
+  listedProjectVersions.clear();
+  for (const project of rawProjects) {
+    if (!isPlainObject(project) || typeof project.name !== "string") continue;
+    const updatedAt = typeof project.updatedAt === "string" ? project.updatedAt : "";
+    const meta: ProjectMeta = {
+      name: project.name,
+      updatedAt,
+      ...(typeof project.version === "number" && Number.isFinite(project.version)
+        ? { version: project.version }
+        : {}),
+    };
+    projects.push(meta);
+    const validator = validatorFromMeta(meta.updatedAt, meta.version);
+    if (validator) {
+      listedProjectVersions.set(meta.name, validator);
     }
   }
   return projects;
@@ -75,25 +147,36 @@ export async function listProjects(): Promise<ProjectMeta[]> {
 export async function loadProject(name: string): Promise<ERDSchema | null> {
   const res = await request(`/api/projects/${encodeURIComponent(name)}`);
   if (res.status === 404) {
-    projectVersions.delete(name);
+    loadedProjectVersions.delete(name);
+    listedProjectVersions.delete(name);
     return null;
   }
   if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
-  const data = (await res.json().catch(() => null)) as { schema?: ERDSchema; updatedAt?: string } | null;
+  const data = (await res.json().catch(() => null)) as {
+    schema?: unknown;
+    updatedAt?: unknown;
+    version?: unknown;
+  } | null;
   const schema = data?.schema;
   if (!schema) return null;
   const structureError = validateSchemaStructure(schema);
   if (structureError) throw new Error(`Invalid project schema: ${structureError}`);
-  const sanitizedSchema = sanitizeSchema(schema);
-  const updatedAt = parseETag(res.headers.get("ETag")) ?? data?.updatedAt;
-  if (typeof updatedAt === "string") {
-    projectVersions.set(sanitizedSchema.name, updatedAt);
+  const sanitizedSchema = sanitizeSchema(schema as ERDSchema);
+  const validator = validatorFromResponse(res, data);
+  if (validator) {
+    loadedProjectVersions.set(name, validator);
+    if (listedProjectVersions.has(name)) {
+      listedProjectVersions.set(name, validator);
+    }
+  } else {
+    loadedProjectVersions.delete(name);
   }
   return sanitizedSchema;
 }
 
-export async function saveProject(schema: ERDSchema): Promise<void> {
-  const expectedUpdatedAt = projectVersions.get(schema.name);
+export async function saveProject(schema: ERDSchema, options?: SaveProjectOptions): Promise<void> {
+  const createOnly = options?.createOnly === true;
+  const expectedUpdatedAt = createOnly ? undefined : loadedProjectVersions.get(schema.name);
   const headers = new Headers();
   if (expectedUpdatedAt) {
     headers.set("If-Match", etagFor(expectedUpdatedAt));
@@ -108,25 +191,40 @@ export async function saveProject(schema: ERDSchema): Promise<void> {
   });
   if (res.status === 401) throw new StorageAuthError();
   if (res.status === 409) {
-    const data = (await res.json().catch(() => null)) as { currentUpdatedAt?: unknown } | null;
+    const data = (await res.json().catch(() => null)) as {
+      currentUpdatedAt?: unknown;
+      error?: unknown;
+    } | null;
     const currentUpdatedAt = typeof data?.currentUpdatedAt === "string" ? data.currentUpdatedAt : null;
-    throw new StorageConflictError(currentUpdatedAt);
+    const message = typeof data?.error === "string" && data.error.length > 0 ? data.error : undefined;
+    throw new StorageConflictError(currentUpdatedAt, message);
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`Failed to save project (${res.status}): ${text}`);
   }
-  const data = (await res.json().catch(() => null)) as { updatedAt?: unknown } | null;
-  const updatedAt = parseETag(res.headers.get("ETag")) ?? (typeof data?.updatedAt === "string" ? data.updatedAt : undefined);
-  if (updatedAt) projectVersions.set(schema.name, updatedAt);
+  const data = (await res.json().catch(() => null)) as {
+    updatedAt?: unknown;
+    version?: unknown;
+  } | null;
+  const validator = validatorFromResponse(res, data);
+  if (validator) {
+    loadedProjectVersions.set(schema.name, validator);
+    if (listedProjectVersions.has(schema.name)) {
+      listedProjectVersions.set(schema.name, validator);
+    }
+  } else {
+    loadedProjectVersions.delete(schema.name);
+    listedProjectVersions.delete(schema.name);
+  }
 }
 
 export async function deleteProject(name: string): Promise<void> {
-  if (!projectVersions.has(name)) {
+  if (!loadedProjectVersions.has(name) && !listedProjectVersions.has(name)) {
     const projects = await listProjects();
-    if (!projects.some((project) => project.name === name)) return;
+    if (!projects.some((project) => project?.name === name)) return;
   }
-  const expectedValidator = projectVersions.get(name);
+  const expectedValidator = listedProjectVersions.get(name) ?? loadedProjectVersions.get(name);
   if (!expectedValidator) throw new Error("Project validator is unavailable");
   const headers = new Headers({ "If-Match": etagFor(expectedValidator) });
   const res = await request(`/api/projects/${encodeURIComponent(name)}`, {
@@ -135,17 +233,24 @@ export async function deleteProject(name: string): Promise<void> {
   });
   if (res.status === 401) throw new StorageAuthError();
   if (res.status === 404) {
-    projectVersions.delete(name);
+    loadedProjectVersions.delete(name);
+    listedProjectVersions.delete(name);
     return;
   }
   if (res.status === 409) {
-    const data = (await res.json().catch(() => null)) as { currentUpdatedAt?: unknown } | null;
-    throw new StorageConflictError(typeof data?.currentUpdatedAt === "string" ? data.currentUpdatedAt : null);
+    const data = (await res.json().catch(() => null)) as {
+      currentUpdatedAt?: unknown;
+      error?: unknown;
+    } | null;
+    const currentUpdatedAt = typeof data?.currentUpdatedAt === "string" ? data.currentUpdatedAt : null;
+    const message = typeof data?.error === "string" && data.error.length > 0 ? data.error : undefined;
+    throw new StorageConflictError(currentUpdatedAt, message);
   }
   if (!res.ok) {
     throw new Error(`Failed to delete project (${res.status})`);
   }
-  projectVersions.delete(name);
+  loadedProjectVersions.delete(name);
+  listedProjectVersions.delete(name);
 }
 
 export function exportToJSON(schema: ERDSchema): string {
@@ -155,16 +260,12 @@ export function exportToJSON(schema: ERDSchema): string {
 export function importFromJSON(json: string): { schema: ERDSchema; error: string | null } {
   try {
     const parsed = JSON.parse(json) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      return { schema: parsed as ERDSchema, error: "Invalid schema structure" };
-    }
-    const version = (parsed as { version?: unknown }).version;
-    if (version !== 1) return { schema: parsed as ERDSchema, error: "Unsupported schema version" };
     const structureError = validateSchemaStructure(parsed);
-    if (structureError) return { schema: parsed as ERDSchema, error: structureError };
-    const schema = parsed as ERDSchema;
+    if (structureError) {
+      return { schema: null as unknown as ERDSchema, error: structureError };
+    }
     return {
-      schema: sanitizeSchema(schema),
+      schema: sanitizeSchema(parsed as ERDSchema),
       error: null,
     };
   } catch {
@@ -172,46 +273,126 @@ export function importFromJSON(json: string): { schema: ERDSchema; error: string
   }
 }
 
+function fileSizeLimitError(limitBytes: number): string {
+  return limitBytes === MAX_IMPORT_FILE_BYTES
+    ? "File exceeds the 5 MB size limit"
+    : `File exceeds the ${limitBytes} byte size limit`;
+}
+
+export async function importFromJSONFile(
+  file: Pick<File, "size" | "text">,
+  maxBytes: number = MAX_IMPORT_FILE_BYTES,
+): Promise<{ schema: ERDSchema; error: string | null }> {
+  const effectiveMaxBytes =
+    typeof maxBytes === "number" && Number.isFinite(maxBytes) && maxBytes >= 0
+      ? maxBytes
+      : MAX_IMPORT_FILE_BYTES;
+  if (typeof file.size !== "number" || !Number.isFinite(file.size) || file.size < 0) {
+    return {
+      schema: null as unknown as ERDSchema,
+      error: "Invalid file size",
+    };
+  }
+  if (file.size > effectiveMaxBytes) {
+    return {
+      schema: null as unknown as ERDSchema,
+      error: fileSizeLimitError(effectiveMaxBytes),
+    };
+  }
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    return {
+      schema: null as unknown as ERDSchema,
+      error: "Failed to read file",
+    };
+  }
+  if (typeof text !== "string") {
+    return {
+      schema: null as unknown as ERDSchema,
+      error: "Failed to read file",
+    };
+  }
+  if (text.length > effectiveMaxBytes || new TextEncoder().encode(text).byteLength > effectiveMaxBytes) {
+    return {
+      schema: null as unknown as ERDSchema,
+      error: fileSizeLimitError(effectiveMaxBytes),
+    };
+  }
+  return importFromJSON(text);
+}
+
 function validateSchemaStructure(value: unknown): string | null {
-  if (!value || typeof value !== "object") return "Invalid schema structure";
-  const schema = value as Partial<ERDSchema>;
-  if (typeof schema.name !== "string" || schema.name.length === 0 || !Array.isArray(schema.entities)) {
+  if (!isPlainObject(value)) return "Invalid schema structure";
+  if (value.version !== 1) return "Unsupported schema version";
+  if (typeof value.name !== "string" || value.name.length === 0 || !Array.isArray(value.entities)) {
     return "Invalid schema structure";
   }
-  if (schema.viewport !== undefined && (
-    !Number.isFinite(schema.viewport.x) ||
-    !Number.isFinite(schema.viewport.y) ||
-    !Number.isFinite(schema.viewport.zoom) ||
-    schema.viewport.zoom <= 0
-  )) return "Invalid viewport geometry";
+  if (value.relations !== undefined && !Array.isArray(value.relations)) {
+    return "Invalid schema relations";
+  }
+  if (value.entities.length > MAX_ENTITIES) {
+    return `Too many entities (maximum ${MAX_ENTITIES})`;
+  }
+  if (Array.isArray(value.relations) && value.relations.length > MAX_RELATIONS) {
+    return `Too many relations (maximum ${MAX_RELATIONS})`;
+  }
+  if (value.viewport !== undefined) {
+    if (!isPlainObject(value.viewport)) return "Invalid viewport geometry";
+    const { x, y, zoom } = value.viewport;
+    if (
+      typeof x !== "number" || !Number.isFinite(x) || Math.abs(x) > MAX_COORDINATE ||
+      typeof y !== "number" || !Number.isFinite(y) || Math.abs(y) > MAX_COORDINATE ||
+      typeof zoom !== "number" ||
+      !Number.isFinite(zoom) ||
+      zoom < MIN_VIEWPORT_ZOOM ||
+      zoom > MAX_VIEWPORT_ZOOM ||
+      !Number.isFinite(1 / zoom)
+    ) {
+      return "Invalid viewport geometry";
+    }
+  }
 
+  let totalColumns = 0;
   const entityIds = new Set<string>();
-  for (const valueEntity of schema.entities as unknown[]) {
-    if (!valueEntity || typeof valueEntity !== "object") return "Invalid entity structure";
-    const entity = valueEntity as Partial<Entity>;
-    if (typeof entity.id !== "string" || typeof entity.name !== "string" || !Array.isArray(entity.columns)) {
+  for (const valueEntity of value.entities) {
+    if (!isPlainObject(valueEntity)) return "Invalid entity structure";
+    if (typeof valueEntity.id !== "string" || typeof valueEntity.name !== "string" || !Array.isArray(valueEntity.columns)) {
       return "Invalid entity structure";
     }
-    if (entityIds.has(entity.id)) return `Duplicate entity id: ${entity.id}`;
-    entityIds.add(entity.id);
-    if (!entity.position || !Number.isFinite(entity.position.x) || !Number.isFinite(entity.position.y) ||
-        !Number.isFinite(entity.width) || !Number.isFinite(entity.height) || (entity.width ?? 0) <= 0 || (entity.height ?? 0) <= 0) {
-      return `Invalid entity geometry: ${entity.name}`;
+    if (entityIds.has(valueEntity.id)) return `Duplicate entity id: ${valueEntity.id}`;
+    entityIds.add(valueEntity.id);
+    const pos = valueEntity.position;
+    if (
+      !isPlainObject(pos) ||
+      typeof pos.x !== "number" || !Number.isFinite(pos.x) || Math.abs(pos.x) > MAX_COORDINATE ||
+      typeof pos.y !== "number" || !Number.isFinite(pos.y) || Math.abs(pos.y) > MAX_COORDINATE ||
+      typeof valueEntity.width !== "number" || !Number.isFinite(valueEntity.width) || valueEntity.width <= 0 || valueEntity.width > MAX_ENTITY_DIMENSION ||
+      typeof valueEntity.height !== "number" || !Number.isFinite(valueEntity.height) || valueEntity.height <= 0 || valueEntity.height > MAX_ENTITY_DIMENSION
+    ) {
+      return `Invalid entity geometry: ${valueEntity.name}`;
+    }
+    if (valueEntity.columns.length > MAX_COLUMNS_PER_ENTITY) {
+      return `Too many columns in entity ${valueEntity.name} (maximum ${MAX_COLUMNS_PER_ENTITY})`;
+    }
+    totalColumns += valueEntity.columns.length;
+    if (totalColumns > MAX_TOTAL_COLUMNS) {
+      return `Too many total columns (maximum ${MAX_TOTAL_COLUMNS})`;
     }
     const columnIds = new Set<string>();
-    for (const valueColumn of entity.columns as unknown[]) {
-      if (!valueColumn || typeof valueColumn !== "object") return `Invalid column structure: ${entity.name}`;
-      const column = valueColumn as { id?: unknown; name?: unknown; type?: unknown };
-      if (typeof column.id !== "string" || typeof column.name !== "string" || typeof column.type !== "string") {
-        return `Invalid column structure: ${entity.name}`;
+    for (const valueColumn of valueEntity.columns) {
+      if (!isPlainObject(valueColumn)) return `Invalid column structure: ${valueEntity.name}`;
+      if (typeof valueColumn.id !== "string" || typeof valueColumn.name !== "string" || typeof valueColumn.type !== "string") {
+        return `Invalid column structure: ${valueEntity.name}`;
       }
-      if (columnIds.has(column.id)) return `Duplicate column id: ${column.id}`;
-      columnIds.add(column.id);
+      if (columnIds.has(valueColumn.id)) return `Duplicate column id: ${valueColumn.id}`;
+      columnIds.add(valueColumn.id);
     }
   }
   const relationIds = new Set<string>();
-  if (Array.isArray(schema.relations)) {
-    for (const relation of schema.relations) {
+  if (Array.isArray(value.relations)) {
+    for (const relation of value.relations) {
       if (!isRelation(relation)) continue;
       if (relationIds.has(relation.id)) return `Duplicate relation id: ${relation.id}`;
       relationIds.add(relation.id);
@@ -226,48 +407,110 @@ function sanitizeSchema(schema: ERDSchema): ERDSchema {
     entity.id,
     new Set(entity.columns.map((column) => column.id)),
   ]));
-  const relations = Array.isArray(schema.relations)
-    ? schema.relations.filter((relation) => {
-      if (!isRelation(relation)) return false;
+  const relations: Relation[] = [];
+  if (Array.isArray(schema.relations)) {
+    for (const relation of schema.relations) {
+      if (!isRelation(relation)) continue;
       const sourceColumns = columnIdsByEntity.get(relation.sourceEntityId);
       const targetColumns = columnIdsByEntity.get(relation.targetEntityId);
-      return sourceColumns?.has(relation.sourceColumnId) === true && targetColumns?.has(relation.targetColumnId) === true;
-    })
-    : [];
+      if (sourceColumns?.has(relation.sourceColumnId) === true && targetColumns?.has(relation.targetColumnId) === true) {
+        relations.push(sanitizeRelation(relation));
+      }
+    }
+  }
+
+  const viewport = isPlainObject(schema.viewport)
+    ? {
+        x: schema.viewport.x as number,
+        y: schema.viewport.y as number,
+        zoom: schema.viewport.zoom as number,
+      }
+    : { x: 0, y: 0, zoom: 1 };
 
   return {
-    ...schema,
+    version: 1,
+    name: schema.name,
     entities,
     relations,
-    viewport: schema.viewport ?? { x: 0, y: 0, zoom: 1 },
+    viewport,
   };
 }
 
 function isRelation(value: unknown): value is Relation {
-  if (!value || typeof value !== "object") return false;
-  const relation = value as Partial<Relation>;
-  return typeof relation.id === "string" &&
-    typeof relation.sourceEntityId === "string" &&
-    typeof relation.sourceColumnId === "string" &&
-    typeof relation.targetEntityId === "string" &&
-    typeof relation.targetColumnId === "string" &&
-    CARDINALITY_VALUES.has(relation.cardinality as Cardinality) &&
-    RELATION_SOURCE_VALUES.has(relation.source as Relation["source"]);
+  if (!isPlainObject(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.sourceEntityId === "string" &&
+    typeof value.sourceColumnId === "string" &&
+    typeof value.targetEntityId === "string" &&
+    typeof value.targetColumnId === "string" &&
+    typeof value.cardinality === "string" &&
+    CARDINALITY_VALUES.has(value.cardinality as Cardinality) &&
+    typeof value.source === "string" &&
+    RELATION_SOURCE_VALUES.has(value.source as Relation["source"]);
+}
+
+function sanitizeColumn(column: Column): Column {
+  const sanitized: Column = {
+    id: column.id,
+    name: column.name,
+    type: column.type,
+    nullable: typeof column.nullable === "boolean" ? column.nullable : true,
+    isPrimaryKey: column.isPrimaryKey === true,
+    isForeignKey: column.isForeignKey === true,
+  };
+  if (typeof column.isUnique === "boolean") {
+    sanitized.isUnique = column.isUnique;
+  }
+  if (typeof column.isAutoIncrement === "boolean") {
+    sanitized.isAutoIncrement = column.isAutoIncrement;
+  }
+  if (typeof column.defaultValue === "string") {
+    sanitized.defaultValue = column.defaultValue;
+  }
+  if (typeof column.comment === "string") {
+    sanitized.comment = column.comment;
+  }
+  return sanitized;
 }
 
 function sanitizeEntity(entity: Entity): Entity {
-  return {
-    ...entity,
-    columns: Array.isArray(entity.columns) ? entity.columns.map((column) => ({
-      ...column,
-      isUnique: typeof column.isUnique === "boolean" ? column.isUnique : undefined,
-      isAutoIncrement: typeof column.isAutoIncrement === "boolean" ? column.isAutoIncrement : undefined,
-    })) : [],
-    headerColor: typeof entity.headerColor === "string" && HEADER_COLOR_RE.test(entity.headerColor)
-      ? entity.headerColor
-      : undefined,
-    status: isEntityStatus(entity.status) ? entity.status : undefined,
+  const sanitized: Entity = {
+    id: entity.id,
+    name: entity.name,
+    columns: Array.isArray(entity.columns) ? entity.columns.map(sanitizeColumn) : [],
+    position: {
+      x: entity.position.x,
+      y: entity.position.y,
+    },
+    width: entity.width,
+    height: entity.height,
   };
+  if (typeof entity.comment === "string") {
+    sanitized.comment = entity.comment;
+  }
+  if (typeof entity.headerColor === "string" && HEADER_COLOR_RE.test(entity.headerColor)) {
+    sanitized.headerColor = entity.headerColor;
+  }
+  if (isEntityStatus(entity.status)) {
+    sanitized.status = entity.status;
+  }
+  return sanitized;
+}
+
+function sanitizeRelation(relation: Relation): Relation {
+  const sanitized: Relation = {
+    id: relation.id,
+    sourceEntityId: relation.sourceEntityId,
+    sourceColumnId: relation.sourceColumnId,
+    targetEntityId: relation.targetEntityId,
+    targetColumnId: relation.targetColumnId,
+    cardinality: relation.cardinality,
+    source: relation.source,
+  };
+  if (typeof relation.name === "string") {
+    sanitized.name = relation.name;
+  }
+  return sanitized;
 }
 
 function isEntityStatus(value: unknown): value is EntityStatus {

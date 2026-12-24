@@ -25,20 +25,142 @@ function etagFor(updatedAt: string, version: number): string {
   return `"${validator.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function parseIfMatch(value: string | string[] | undefined): string[] | undefined {
-  const raw = Array.isArray(value) ? value[0] : value;
-  if (!raw) return undefined;
-  const values = raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => {
-      if (part === "*") return "*";
-      return part.startsWith('"') && part.endsWith('"')
-        ? part.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\")
-        : part;
-    });
-  return values.length > 0 ? values : undefined;
+type ParsedPrecondition =
+  | { kind: "wildcard" }
+  | { kind: "tags"; tags: string[] }
+  | { kind: "invalid" };
+
+function splitPreconditionTokens(raw: string): string[] | null {
+  const parts: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let escaped = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inQuotes) {
+      current += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+      current += ch;
+    } else if (ch === ",") {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) parts.push(trimmed);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+
+  if (inQuotes || escaped) return null;
+  const trimmed = current.trim();
+  if (trimmed.length > 0) parts.push(trimmed);
+  return parts;
+}
+
+function parsePreconditionTag(part: string): string | null {
+  if (part === "*") return null;
+
+  let candidate = part;
+  if (candidate.startsWith("W/")) {
+    candidate = candidate.slice(2);
+    if (!candidate.startsWith('"')) return null;
+  }
+
+  if (candidate.startsWith('"') || candidate.endsWith('"')) {
+    if (candidate.length < 2 || !candidate.startsWith('"') || !candidate.endsWith('"')) {
+      return null;
+    }
+    let unescaped = "";
+    for (let i = 1; i < candidate.length - 1; i++) {
+      const ch = candidate[i]!;
+      if (ch === "\\") {
+        if (i + 1 >= candidate.length - 1) return null;
+        unescaped += candidate[i + 1]!;
+        i++;
+      } else if (ch === '"') {
+        return null;
+      } else {
+        unescaped += ch;
+      }
+    }
+    return unescaped.trim().length > 0 ? unescaped : null;
+  }
+
+  if (candidate.length === 0 || candidate.includes('"') || /\s/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+function parseIfMatch(value: string | string[] | undefined): ParsedPrecondition | undefined {
+  if (value === undefined) return undefined;
+  const raw = Array.isArray(value) ? value.join(",") : value;
+  const trimmedRaw = raw.trim();
+  if (trimmedRaw.length === 0) return { kind: "invalid" };
+  if (trimmedRaw === "*") return { kind: "wildcard" };
+
+  const parts = splitPreconditionTokens(raw);
+  if (!parts || parts.length === 0) return { kind: "invalid" };
+
+  const tags: string[] = [];
+  for (const part of parts) {
+    const parsed = parsePreconditionTag(part);
+    if (parsed === null) return { kind: "invalid" };
+    tags.push(parsed);
+  }
+  return { kind: "tags", tags };
+}
+
+function validateProjectSchema(schemaValue: unknown, expectedName: string): string | null {
+  if (schemaValue === null || typeof schemaValue !== "object" || Array.isArray(schemaValue)) {
+    return "invalid schema";
+  }
+  const schema = schemaValue as Record<string, unknown>;
+  if (schema.version !== 1) {
+    return "invalid schema version";
+  }
+  if (typeof schema.name !== "string") {
+    return "invalid schema name";
+  }
+  if (schema.name !== expectedName) {
+    return "schema name does not match project name";
+  }
+  if (!Array.isArray(schema.entities)) {
+    return "invalid schema entities";
+  }
+  if (schema.relations !== undefined && !Array.isArray(schema.relations)) {
+    return "invalid schema relations";
+  }
+  if (schema.viewport !== undefined) {
+    const viewport = schema.viewport;
+    if (viewport === null || typeof viewport !== "object" || Array.isArray(viewport)) {
+      return "invalid schema viewport";
+    }
+    const { x, y, zoom } = viewport as Record<string, unknown>;
+    if (
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      typeof zoom !== "number" ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(zoom) ||
+      zoom <= 0
+    ) {
+      return "invalid schema viewport";
+    }
+  }
+  return null;
 }
 
 export function registerProjectRoutes(
@@ -79,58 +201,51 @@ export function registerProjectRoutes(
       }
 
       const body = req.body;
-      if (!body || typeof body !== "object" || body.schema === undefined) {
+      if (!body || typeof body !== "object" || Array.isArray(body) || body.schema === undefined) {
         return reply.code(400).send({ ok: false, error: "schema required" });
       }
 
-      const schemaValue = body.schema;
-      if (schemaValue === null || typeof schemaValue !== "object" || Array.isArray(schemaValue)) {
-        return reply.code(400).send({ ok: false, error: "invalid schema" });
-      }
-      if (schemaValue && typeof schemaValue === "object" && "name" in schemaValue) {
-        const schemaName = (schemaValue as { name?: unknown }).name;
-        if (typeof schemaName === "string" && schemaName !== name) {
-          return reply.code(400).send({ ok: false, error: "schema name does not match project name" });
-        }
+      const schemaError = validateProjectSchema(body.schema, name);
+      if (schemaError) {
+        return reply.code(400).send({ ok: false, error: schemaError });
       }
 
-      const schemaJson = JSON.stringify(schemaValue);
+      const schemaJson = JSON.stringify(body.schema);
       if (Buffer.byteLength(schemaJson, "utf8") > maxSchemaBytes) {
         return reply.code(413).send({ ok: false, error: "schema too large" });
       }
 
-      const ifMatchValues = parseIfMatch(req.headers["if-match"]);
-      const wildcardIfMatch = ifMatchValues?.includes("*") ?? false;
-      const createOnly = parseIfMatch(req.headers["if-none-match"])?.includes("*") ?? false;
-      const currentProject = db.getProject(name);
-      if (createOnly && currentProject) {
-        return reply.code(409).send({
-          ok: false,
-          error: "project already exists",
-          currentUpdatedAt: currentProject.updatedAt,
-          currentVersion: currentProject.version,
-        });
+      const ifMatch = parseIfMatch(req.headers["if-match"]);
+      if (ifMatch?.kind === "invalid") {
+        return reply.code(400).send({ ok: false, error: "invalid If-Match header" });
       }
-      if (wildcardIfMatch && !currentProject) {
-        return reply.code(409).send({
-          ok: false,
-          error: "project was modified by another editor",
-          currentUpdatedAt: null,
-          currentVersion: null,
-        });
+      const ifNoneMatch = parseIfMatch(req.headers["if-none-match"]);
+      if (ifNoneMatch?.kind === "invalid") {
+        return reply.code(400).send({ ok: false, error: "invalid If-None-Match header" });
       }
-      const currentValidator = currentProject ? validatorFor(currentProject.updatedAt, currentProject.version) : null;
-      const matchedIfMatchValidator = ifMatchValues?.find((value) => value !== "*" && value === currentValidator);
-      const expectedValidator = wildcardIfMatch
-        ? undefined
-        : matchedIfMatchValidator
-          ?? (ifMatchValues ? "__if_match_precondition_failed__" : undefined)
-          ?? (typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt : undefined);
-      const result = db.upsertProject(name, schemaJson, expectedValidator);
+      if (ifNoneMatch?.kind === "tags") {
+        return reply.code(400).send({ ok: false, error: "If-None-Match only supports *" });
+      }
+
+      const wildcardIfMatch = ifMatch?.kind === "wildcard";
+      const createOnly = ifNoneMatch?.kind === "wildcard";
+      const expectedValidators = ifMatch?.kind === "tags" ? ifMatch.tags : undefined;
+      const expectedValidator = !ifMatch && typeof body.expectedUpdatedAt === "string"
+        ? body.expectedUpdatedAt
+        : undefined;
+
+      const result = db.upsertProject(name, schemaJson, {
+        createOnly,
+        requireExists: wildcardIfMatch,
+        expectedValidators,
+        expectedValidator,
+      });
       if (!result.ok) {
         return reply.code(409).send({
           ok: false,
-          error: "project was modified by another editor",
+          error: result.reason === "already_exists"
+            ? "project already exists"
+            : "project was modified by another editor",
           currentUpdatedAt: result.currentUpdatedAt,
           currentVersion: result.currentVersion,
         });
@@ -149,26 +264,24 @@ export function registerProjectRoutes(
       if (!NAME_RE.test(name)) {
         return reply.code(400).send({ ok: false, error: "invalid name" });
       }
-      const currentProject = db.getProject(name);
-      if (!currentProject) {
-        return reply.code(404).send({ ok: false, error: "not found" });
+      const ifMatch = parseIfMatch(req.headers["if-match"]);
+      if (ifMatch?.kind === "invalid") {
+        return reply.code(400).send({ ok: false, error: "invalid If-Match header" });
       }
-      const ifMatchValues = parseIfMatch(req.headers["if-match"]);
-      if (!ifMatchValues || ifMatchValues.includes("*")) {
+      if (!ifMatch || ifMatch.kind === "wildcard") {
         return reply.code(428).send({ ok: false, error: "specific If-Match required" });
       }
-      const currentValidator = validatorFor(currentProject.updatedAt, currentProject.version);
-      if (!ifMatchValues.includes("*") && !ifMatchValues.includes(currentValidator)) {
+      const result = db.deleteProject(name, ifMatch.tags);
+      if (result.status === "not_found") {
+        return reply.code(404).send({ ok: false, error: "not found" });
+      }
+      if (result.status === "conflict") {
         return reply.code(409).send({
           ok: false,
           error: "project was modified by another editor",
-          currentUpdatedAt: currentProject.updatedAt,
-          currentVersion: currentProject.version,
+          currentUpdatedAt: result.currentUpdatedAt,
+          currentVersion: result.currentVersion,
         });
-      }
-      const ok = db.deleteProject(name);
-      if (!ok) {
-        return reply.code(404).send({ ok: false, error: "not found" });
       }
       return { ok: true };
     },
