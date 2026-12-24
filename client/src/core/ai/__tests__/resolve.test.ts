@@ -126,4 +126,37 @@ describe("resolveAISuggestions", () => {
 
     expect(resolveAISuggestions([suggestion], [users, orders], [])[0].unresolvable).toBe(false);
   });
+
+  it("does not suffer pairKey delimiter collisions when entity or column IDs contain ':' or '->'", () => {
+    const col1 = { ...createColumn({ name: "c1", type: "INT" }), id: "b:c" };
+    const col2 = { ...createColumn({ name: "c2", type: "INT" }), id: "c" };
+    const colTarget = { ...createColumn({ name: "id", type: "INT", isPrimaryKey: true }), id: "tcol" };
+    const ent1 = { ...createEntity({ name: "ent1", columns: [col1] }), id: "a" };
+    const ent2 = { ...createEntity({ name: "ent2", columns: [col2] }), id: "a:b" };
+    const target = { ...createEntity({ name: "target", columns: [colTarget] }), id: "t" };
+
+    const existing: Relation[] = [
+      {
+        id: "r1",
+        sourceEntityId: ent1.id, // "a"
+        sourceColumnId: col1.id, // "b:c" -> old key "a:b:c->t:tcol"
+        targetEntityId: target.id,
+        targetColumnId: colTarget.id,
+        cardinality: "N:1",
+        source: "ddl",
+      },
+    ];
+
+    // Suggestion references ent2 ("a:b") + col2 ("c") -> old key would also be "a:b:c->t:tcol"
+    const suggestion = makeSuggestion({
+      sourceEntityName: "ent2",
+      sourceColumnName: "c2",
+      targetEntityName: "target",
+      targetColumnName: "id",
+    });
+
+    const result = resolveAISuggestions([suggestion], [ent1, ent2, target], existing);
+    expect(result[0].unresolvable).toBe(false);
+    expect(result[0].duplicate).toBe(false);
+  });
 });

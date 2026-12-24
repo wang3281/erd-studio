@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { registerAuth, hashSessionToken } from "../../auth.js";
 import { registerAIRoutes } from "../ai.js";
 import { registerOAuthRoutes, timingSafeStringEquals } from "../oauth.js";
+import { registerApiErrorHandler, registerApiSecurityHeaders } from "../../index.js";
 import { initDb } from "../../db.js";
 import type { AuthStore, AuthenticatedUser, AIAccessGrantRow, UpsertOAuthUserInput } from "../../db.js";
 
@@ -1465,6 +1466,102 @@ test("SRV-BUG-03 & SRV-GAP-02: OAuth callback validates code/state, upstream con
       await Promise.allSettled(apps.map((instance) => instance.close()));
     } finally {
       db?.close();
+    }
+  }
+});
+
+test("#47: OAuth callback filters whitespace-only emails and maps post-fetch SQLITE_BUSY to 503 with Retry-After", async () => {
+  const originalFetch = globalThis.fetch;
+  const db = initDb(":memory:");
+  let failUpsertBusy = false;
+  const wrappedStore: AuthStore = {
+    upsertOAuthUser(input: UpsertOAuthUserInput) {
+      if (failUpsertBusy) {
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      }
+      return db.upsertOAuthUser(input);
+    },
+    createOAuthState: (h, exp) => db.createOAuthState(h, exp),
+    consumeOAuthState: (h, now) => db.consumeOAuthState(h, now),
+    createSession: (u, h, exp) => db.createSession(u, h, exp),
+    getUserBySessionHash: (h, now) => db.getUserBySessionHash(h, now),
+    deleteSessionByHash: (h) => db.deleteSessionByHash(h),
+    getAIAccessGrantForUser: (u) => db.getAIAccessGrantForUser(u),
+    setAIAccessGrant: (r) => db.setAIAccessGrant(r),
+  };
+
+  const app = Fastify({ logger: false });
+  registerApiSecurityHeaders(app);
+  registerApiErrorHandler(app);
+  registerOAuthRoutes(app, {
+    authStore: wrappedStore,
+    githubClientId: "cid",
+    githubClientSecret: "csec",
+    appBaseUrl: "https://erd.example.com",
+    secureCookie: false,
+  });
+
+  try {
+    await app.ready();
+
+    // 1. Blank/whitespace email from /user and /user/emails must not be stored as "" or "   "
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/login/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "tok-blank" }), { status: 200 });
+      }
+      if (url.endsWith("/user")) {
+        return new Response(JSON.stringify({ id: 9001, login: "blankuser", email: "   " }), { status: 200 });
+      }
+      if (url.endsWith("/user/emails")) {
+        return new Response(
+          JSON.stringify([
+            { email: "   ", primary: true, verified: true },
+            { email: "", primary: true, verified: true },
+          ]),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as typeof fetch;
+
+    const start1 = await app.inject({ method: "GET", url: "/auth/oauth/github/start" });
+    assert.equal(start1.statusCode, 302);
+    const state1 = new URL(String(start1.headers.location)).searchParams.get("state")!;
+    const flowCookie1 = String(start1.headers["set-cookie"]).split(";")[0]!;
+
+    const cb1 = await app.inject({
+      method: "GET",
+      url: `/auth/oauth/github/callback?code=ok&state=${encodeURIComponent(state1)}`,
+      headers: { cookie: flowCookie1 },
+    });
+    assert.equal(cb1.statusCode, 302);
+    const storedUser = db.upsertOAuthUser({ provider: "github", providerUserId: "9001", email: undefined });
+    assert.equal(storedUser.email, null, "whitespace-only GitHub emails must resolve to null");
+
+    // 2. Post-fetch SQLITE_BUSY during upsertOAuthUser returns sanitized 503 + Retry-After (not 502)
+    failUpsertBusy = true;
+    const start2 = await app.inject({ method: "GET", url: "/auth/oauth/github/start" });
+    assert.equal(start2.statusCode, 302);
+    const state2 = new URL(String(start2.headers.location)).searchParams.get("state")!;
+    const flowCookie2 = String(start2.headers["set-cookie"]).split(";")[0]!;
+
+    const cb2 = await app.inject({
+      method: "GET",
+      url: `/auth/oauth/github/callback?code=ok&state=${encodeURIComponent(state2)}`,
+      headers: { cookie: flowCookie2 },
+    });
+    assert.equal(cb2.statusCode, 503);
+    assert.equal(cb2.headers["retry-after"], "1");
+    assert.equal(cb2.headers["cache-control"], "no-store");
+    assert.equal(cb2.headers["x-content-type-options"], "nosniff");
+    assert.deepEqual(cb2.json(), { ok: false, error: "database temporarily busy; please retry" });
+  } finally {
+    globalThis.fetch = originalFetch;
+    try {
+      await app.close();
+    } finally {
+      db.close();
     }
   }
 });

@@ -71,6 +71,19 @@ function isLoopbackAddress(address: string): boolean {
   return isIP(ipv4) === 4 && Number(ipv4.split(".", 1)[0]) === 127;
 }
 
+export function sanitizeUrlForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return "<invalid-url>";
+  }
+}
+
 function validateAndBuildAIRequest(
   rawBody: unknown,
   limits: {
@@ -384,6 +397,7 @@ export function registerAIRoutes(app: FastifyInstance, opts: RouteOptions): void
           const url = aiProvider === "litellm"
             ? `${base!.replace(/\/+$/, "")}/chat/completions`
             : "codex://local";
+          const safeLogUrl = sanitizeUrlForLog(url);
           const headers: Record<string, string> = {
             "Content-Type": "application/json",
           };
@@ -467,18 +481,18 @@ export function registerAIRoutes(app: FastifyInstance, opts: RouteOptions): void
           } catch (err) {
             if (controller.signal.aborted) {
               if (abortCause === "shutdown") {
-                aiApp.log.info({ url }, "server shutdown — LiteLLM call aborted");
+                aiApp.log.info({ url: safeLogUrl }, "server shutdown — LiteLLM call aborted");
                 return reply.code(503).send({ error: "AI provider is shutting down" });
               }
               if (abortCause === "timeout") {
-                aiApp.log.error({ url }, "LiteLLM upstream timeout");
+                aiApp.log.error({ url: safeLogUrl }, "LiteLLM upstream timeout");
                 return reply.code(504).send({ error: "LiteLLM upstream timeout" });
               }
               // 클라이언트가 먼저 끊은 경우 — 응답을 보낼 곳이 없으므로 조용히 종료
               aiApp.log.info("client disconnected — LiteLLM call aborted");
               return;
             }
-            aiApp.log.error({ err }, "LiteLLM upstream error");
+            aiApp.log.error({ url: safeLogUrl, err }, "LiteLLM upstream error");
             return reply.code(502).send({ error: "LiteLLM unreachable" });
           }
 
@@ -511,24 +525,24 @@ export function registerAIRoutes(app: FastifyInstance, opts: RouteOptions): void
           } catch (err) {
             if (err instanceof UpstreamResponseTooLargeError || abortCause === "oversize") {
               aiApp.log.error(
-                { url, maxBytes: maxUpstreamResponseBytes },
+                { url: safeLogUrl, maxBytes: maxUpstreamResponseBytes },
                 "LiteLLM upstream response exceeded size limit",
               );
               return reply.code(502).send({ error: "LiteLLM upstream response too large" });
             }
             if (controller.signal.aborted) {
               if (abortCause === "shutdown") {
-                aiApp.log.info({ url }, "server shutdown while reading LiteLLM body");
+                aiApp.log.info({ url: safeLogUrl }, "server shutdown while reading LiteLLM body");
                 return reply.code(503).send({ error: "AI provider is shutting down" });
               }
               if (abortCause === "timeout") {
-                aiApp.log.error({ url }, "LiteLLM upstream body timeout");
+                aiApp.log.error({ url: safeLogUrl }, "LiteLLM upstream body timeout");
                 return reply.code(504).send({ error: "LiteLLM upstream timeout" });
               }
               aiApp.log.info("client disconnected while reading LiteLLM body");
               return;
             }
-            aiApp.log.error({ err }, "LiteLLM body read error");
+            aiApp.log.error({ url: safeLogUrl, err }, "LiteLLM body read error");
             return reply.code(502).send({ error: "LiteLLM unreachable" });
           }
 

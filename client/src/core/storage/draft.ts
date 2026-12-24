@@ -74,6 +74,10 @@ function openDB(): Promise<IDBDatabase | null> {
         db.close();
         dbPromise = null;
       };
+      // Reset cached connection if the browser closes IndexedDB (e.g. site-data eviction).
+      db.onclose = () => {
+        dbPromise = null;
+      };
       resolve(db);
     };
     request.onerror = () => resolve(null);

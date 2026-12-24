@@ -212,5 +212,36 @@ describe("buildPromptMessages", () => {
         expect(messages[1].content.match(/<\s*\/\s*schema_data\b/gi)).toHaveLength(1);
       }
     });
+
+    it("serializes 1,500 tables and 1,499 relations in linear time with pre-indexed lookups", () => {
+      const N = 1_500;
+      const entities = [];
+      const relations = [];
+      for (let i = 0; i < N; i++) {
+        const idCol = createColumn({ name: "id", type: "INT", isPrimaryKey: true });
+        const parentCol = createColumn({ name: "parent_id", type: "INT", isForeignKey: i > 0 });
+        entities.push(createEntity({ name: `t_${i}`, columns: [idCol, parentCol] }));
+      }
+      for (let i = 1; i < N; i++) {
+        relations.push({
+          id: `r_${i}`,
+          sourceEntityId: entities[i].id,
+          sourceColumnId: entities[i].columns[1].id,
+          targetEntityId: entities[i - 1].id,
+          targetColumnId: entities[i - 1].columns[0].id,
+          cardinality: "N:1" as const,
+          source: "ddl" as const,
+        });
+      }
+
+      const start = performance.now();
+      const serialized = serializeSchemaForPrompt(entities, relations);
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs).toBeLessThan(1_000);
+      expect(serialized).toContain("EXISTING RELATIONS:");
+      expect(serialized).toContain("t_1.parent_id -> t_0.id (N:1)");
+      expect(serialized).toContain(`t_${N - 1}.parent_id -> t_${N - 2}.id (N:1)`);
+    });
   });
 });

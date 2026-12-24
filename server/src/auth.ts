@@ -299,7 +299,7 @@ export function registerAuth(
     req.currentAIAccessGrant = authStore.getAIAccessGrantForUser(user.id);
   });
 
-  app.post("/auth/login", async (req, reply) => {
+  app.post("/auth/login", { bodyLimit: 4096 }, async (req, reply) => {
     if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
     const body = req.body as { password?: unknown } | null;
     if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.password !== "string") {

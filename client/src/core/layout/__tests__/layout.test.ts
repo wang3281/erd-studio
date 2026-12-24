@@ -396,4 +396,16 @@ describe("autoLayout", () => {
       prevY = bY;
     }
   });
+
+  it("clamps non-positive or non-finite maxColumnsPerRow in layoutGrid without NaN positions", () => {
+    const nodes = [makeNode("a"), makeNode("b"), makeNode("c")];
+    for (const badCols of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const laidOut = layoutGrid(nodes, { maxColumnsPerRow: badCols });
+      expect(laidOut).toHaveLength(3);
+      for (const entity of laidOut) {
+        expect(Number.isFinite(entity.position.x)).toBe(true);
+        expect(Number.isFinite(entity.position.y)).toBe(true);
+      }
+    }
+  });
 });

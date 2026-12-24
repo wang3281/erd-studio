@@ -66,7 +66,7 @@ export function resolveAISuggestions(
 }
 
 function pairKey(srcEnt: string, srcCol: string, tgtEnt: string, tgtCol: string): string {
-  return `${srcEnt}:${srcCol}->${tgtEnt}:${tgtCol}`;
+  return JSON.stringify([srcEnt, srcCol, tgtEnt, tgtCol]);
 }
 
 function unresolvedResult(s: AIRelationSuggestion, reason: string): ResolvedSuggestion {
