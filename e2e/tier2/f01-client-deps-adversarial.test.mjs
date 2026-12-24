@@ -84,16 +84,29 @@ test("T2-F01-04: client lockfile cryptographic integrity and HTTPS registry hygi
   assert.deepEqual(badEntries, [], "Lockfile integrity/resolved violations in client/package-lock.json");
 });
 
-test("T2-F01-05: deferred breaking-major guard preserves Node 20 and peer-dep stability", () => {
+test("T2-F01-05: upgraded client majors and deferred breaking-major peer-dep guard", () => {
   const lock = readJson(lockPath);
-  const caps = [
+  const upgradedMins = [
     ["vite", 8],
     ["@vitejs/plugin-react", 6],
     ["vitest", 5],
     ["globals", 17],
     ["typescript", 6],
   ];
-  for (const [name, forbiddenMajor] of caps) {
+  for (const [name, minMajor] of upgradedMins) {
+    const ver = getTopLevelVersion(lock, name);
+    assert.ok(ver, `Expected ${name} in client/package-lock.json`);
+    assert.ok(
+      parseSemver(ver).major >= minMajor,
+      `Expected upgraded major ${name}@${ver} >= ${minMajor}.0.0`,
+    );
+  }
+
+  const deferredCaps = [
+    ["typescript", 7],
+    ["@types/node", 26],
+  ];
+  for (const [name, forbiddenMajor] of deferredCaps) {
     const ver = getTopLevelVersion(lock, name);
     assert.ok(ver, `Expected ${name} in client/package-lock.json`);
     assert.ok(
