@@ -84,15 +84,6 @@ function parseArgs(argv) {
       printUsage();
       process.exit(2);
     }
-    try {
-      const m = /^\/(.*)\/([a-z]*)$/.exec(filter);
-      if (m) new RegExp(m[1], m[2]);
-      else new RegExp(filter);
-    } catch (err) {
-      console.error(`Invalid --filter regex "${filter}": ${err.message}`);
-      printUsage();
-      process.exit(2);
-    }
   }
 
   return { tier, filter, fileSubstr, concurrency };
