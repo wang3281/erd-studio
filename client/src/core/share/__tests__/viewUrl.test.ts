@@ -14,6 +14,7 @@ describe("shared view URL", () => {
       domains: ["order", "인증/회원, 신규"],
       focus: "주문 & 결제=100%",
       depth: 2,
+      relation: ["a.b", "id", "c,d", "id"],
       zoom: 0.85,
       center: { x: -420, y: 310 },
       mode: "keys",
@@ -31,7 +32,7 @@ describe("shared view URL", () => {
 
   it("ignores values that are out of range or malformed", () => {
     expect(parseSharedView(
-      "?depth=99&zoom=1e9&x=NaN&y=1&mode=evil&line=zigzag&path=only-one&focus=%20&inferred=yes&project=" + "a".repeat(300),
+      "?depth=99&zoom=1e9&x=NaN&y=1&mode=evil&line=zigzag&path=only-one&relation=a,b,c&focus=%20&inferred=yes&project=" + "a".repeat(300),
     )).toEqual({});
     expect(parseSharedView("?zoom=-5&x=99999999&y=0")).toEqual({});
     expect(isEmptySharedView(parseSharedView("?utm_source=mail"))).toBe(true);

@@ -4,6 +4,7 @@ import { recalcEntityDimensions } from "../../canvas/measure";
 import { screenToWorld } from "../../canvas/viewport";
 import { layoutByDomain } from "../../core/layout/domain";
 import { resolveDomains } from "../../core/model/domains";
+import { createEntity } from "../../core/model/factory";
 import { createEcommerceSample } from "../../core/samples/ecommerce";
 import { parseSharedView } from "../../core/share/viewUrl";
 import { createInitialState, reducer } from "../../state/reducer";
@@ -97,5 +98,38 @@ describe("sharing a view", () => {
     expect(applied.selection).toEqual({ type: "none" });
     expect(applied.view.hiddenEntityIds).toEqual([]);
     expect(applied.view.domains).toEqual([]);
+  });
+
+  it("carries a selected relation, whichever dots its names contain", () => {
+    const state = sampleState();
+    const relation = state.schema.relations.find((item) => item.targetEntityId === idOf(state, "users"))!;
+    const sender = { ...state, selection: { type: "relation" as const, relationId: relation.id } };
+    const search = buildViewSearch(sender, CANVAS, "");
+    expect(search).toMatch(/relation=\w+,user_id,users,id&/);
+    const open = (from: string) => applySharedView(parseSharedView(from), state.schema, new Map()).selection;
+    expect(open(search)).toEqual(sender.selection);
+    // A focused table wins, and a relation that is gone selects nothing.
+    expect(open(`${search}&focus=orders`)).toEqual({ type: "entity", entityId: idOf(state, "orders") });
+    expect(open("?relation=orders,nope,users,id")).toEqual({ type: "none" });
+  });
+
+  it("tells tables with the same name apart", () => {
+    const state = sampleState();
+    const [first, second] = ["users", "users"].map((name) => createEntity({ name }));
+    const schema = { ...state.schema, entities: [...state.schema.entities.filter((entity) => entity.name !== "users"), first, second], relations: [] };
+    const reopen = (changes: Partial<AppState>) => {
+      const search = buildViewSearch({ ...state, schema, ...changes }, CANVAS, "");
+      return { search, ...applySharedView(parseSharedView(search), schema, new Map()) };
+    };
+    const focusOn = (entityId: string) => reopen({ selection: { type: "entity", entityId } });
+    expect(focusOn(first.id)).toMatchObject({ search: expect.stringContaining("focus=users&"), selection: { entityId: first.id } });
+    expect(focusOn(second.id)).toMatchObject({ search: expect.stringContaining("focus=users~2&"), selection: { entityId: second.id } });
+    expect(reopen({ view: { ...state.view, hiddenEntityIds: [first.id, second.id] } }).view.hiddenEntityIds).toEqual([first.id, second.id]);
+    expect(reopen({ view: { ...state.view, path: { fromId: first.id, toId: second.id } } }).view.path)
+      .toEqual({ fromId: first.id, toId: second.id });
+    // A table that is really called that is found by its own name.
+    const literal = createEntity({ name: "users~2" });
+    expect(applySharedView({ focus: "users~2" }, { entities: [first, second, literal], relations: [] }, new Map()).selection)
+      .toEqual({ type: "entity", entityId: literal.id });
   });
 });

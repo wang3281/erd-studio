@@ -22,13 +22,13 @@ export function FlowOverlay({ diagram, viewport, theme, badgesRef }: {
   badgesRef: RefObject<readonly Bounds[]>;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { display, routes, emphasis } = diagram;
+  const { display, flows, routes, emphasis } = diagram;
 
   const paths = useMemo(
     () => (emphasis && emphasis.kind !== "domain"
-      ? getFlowPaths(display, routes, emphasis.relationIds, viewport)
+      ? getFlowPaths(display, routes, emphasis.relationIds, viewport, flows)
       : []),
-    [display, routes, emphasis, viewport],
+    [display, flows, routes, emphasis, viewport],
   );
 
   const cards = useMemo(

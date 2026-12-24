@@ -1,5 +1,5 @@
 import type { ERDSchema } from "../core/model/types";
-import { getRelationFlow } from "../core/model/graph";
+import { getRelationFlow, type RelationFlow } from "../core/model/graph";
 import type { Point, RouteResult } from "./routing";
 import { worldToScreen, type Viewport } from "./viewport";
 import { flowsAlongRoute, getRouteCornerRadius, traceRoute, type Bounds } from "./renderer";
@@ -15,13 +15,14 @@ export function getFlowPaths(
   routes: ReadonlyMap<string, RouteResult>,
   activeRelationIds: ReadonlySet<string>,
   viewport: Viewport,
+  flows?: ReadonlyMap<string, RelationFlow>,
 ): Point[][] {
   const paths: Point[][] = [];
   for (const relation of schema.relations) {
     if (!activeRelationIds.has(relation.id)) continue;
     const route = routes.get(relation.id);
     if (!route) continue;
-    const { parentEntityId, parentColumnId } = getRelationFlow(relation, schema);
+    const { parentEntityId, parentColumnId } = flows?.get(relation.id) ?? getRelationFlow(relation, schema);
     const points = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
     paths.push(flowsAlongRoute(relation, parentEntityId, parentColumnId) ? points : points.reverse());
   }

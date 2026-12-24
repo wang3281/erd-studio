@@ -120,3 +120,27 @@ describe("hitTest - 렌더 라우트와 클릭 판정 일치 (M1)", () => {
     expect(hitTest(schema, vp, px, py, overlappingRoutes)).toEqual({ type: "relation", relationId: rel2.id });
   });
 });
+
+describe("hitTest - highlighted relations", () => {
+  it("prefers a highlighted line over a dimmed one in the same lane", () => {
+    const users = createEntity({ name: "users", columns: [createColumn({ name: "id", type: "INT" })] });
+    const bright = createEntity({ name: "orders", columns: [createColumn({ name: "user_id", type: "INT" })] });
+    const dimmed = createEntity({ name: "carts", columns: [createColumn({ name: "user_id", type: "INT" })] });
+    users.position = { x: 900, y: 900 };
+    const relationTo = (child: typeof bright) => createRelation({
+      sourceEntityId: child.id, sourceColumnId: child.columns[0].id,
+      targetEntityId: users.id, targetColumnId: users.columns[0].id, cardinality: "N:1",
+    });
+    const relations = [relationTo(bright), relationTo(dimmed)];
+    const lane = { srcSide: "right" as const, tgtSide: "left" as const, points: [{ x: 300, y: 500 }, { x: 600, y: 500 }] };
+    const routes = new Map(relations.map((relation) => [relation.id, lane]));
+    const at = (activeRelationIds?: ReadonlySet<string>) => hitTest(
+      { entities: [users], relations }, { offsetX: 0, offsetY: 0, zoom: 1 }, 450, 500, routes, { activeRelationIds },
+    );
+
+    expect(at()).toEqual({ type: "relation", relationId: relations[1].id });
+    expect(at(new Set([relations[0].id]))).toEqual({ type: "relation", relationId: relations[0].id });
+    // A dimmed line can still be picked where nothing brighter is in the way.
+    expect(at(new Set(["elsewhere"]))).toEqual({ type: "relation", relationId: relations[1].id });
+  });
+});

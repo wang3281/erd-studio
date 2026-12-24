@@ -1,6 +1,7 @@
 import type { Column, ERDSchema, Entity, Relation } from "../core/model/types";
 import type { Domain } from "../core/model/domains";
-import { getRelationFlow, isRelationVisible } from "../core/model/graph";
+import { DOMAIN_BOX_PADDING, DOMAIN_LABEL_HEIGHT } from "../core/layout/domain";
+import { getRelationFlow, isRelationVisible, type RelationFlow } from "../core/model/graph";
 import type { RelationNotation } from "../core/share/viewUrl";
 import type { Viewport } from "./viewport";
 import { worldToScreen } from "./viewport";
@@ -48,6 +49,7 @@ const OVERVIEW_LINE_HEIGHT = 1.08;
 const MIN_TEXT_SQUEEZE = 0.66;
 const CORNER_RADIUS = 8;
 const IDLE_BADGE_ALPHA = 0.3;
+const COMPACT_BADGE_ZOOM = 0.75;
 
 export interface Bounds {
   x: number;
@@ -65,6 +67,8 @@ export interface RenderView {
   focusIds: ReadonlySet<string>;
   domains: ReadonlyMap<string, Domain>;
   domainBoxes: readonly DomainBox[];
+  /** Parent and child of each relation, for when `schema` is a projection that lacks some columns. */
+  flows?: ReadonlyMap<string, RelationFlow>;
   theme: Theme;
   /** For exports: every line at full strength in a neutral color, because nobody can click a picture. */
   print?: boolean;
@@ -98,7 +102,7 @@ interface ViewRelation {
   alpha: number;
 }
 
-/** Draws one frame. Returns the badges on the lines, so moving dashes can go around them. */
+/** Draws one frame. Returns the labels that lie on lines, so moving dashes can go around them. */
 export function render(
   ctx: CanvasRenderingContext2D,
   schema: Pick<ERDSchema, "entities" | "relations">,
@@ -151,7 +155,7 @@ export function render(
     if (!route) continue;
     const active = emphasis?.relationIds.has(rel.id) ?? false;
     const hovered = hoveredRelationId === rel.id;
-    const flow = getRelationFlow(rel, schema);
+    const flow = view.flows?.get(rel.id) ?? getRelationFlow(rel, schema);
     const screenPoints = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
     const strong = hovered || (active && isFocusKind);
     relations.push({
@@ -174,6 +178,8 @@ export function render(
   for (const item of relations) {
     withAlpha(ctx, item.alpha, () => drawViewRelationLine(ctx, item, viewport, view.notation));
   }
+  // Over the lines, which would otherwise strike through the names.
+  const labels = view.domainBoxes.flatMap((box) => drawDomainLabel(ctx, box, viewport, view.theme, colors) ?? []);
 
   // Layer 4: entity foregrounds (text, icons, badges — always readable)
   const highlightedColumns = new Set<string>();
@@ -188,7 +194,7 @@ export function render(
   }
 
   // Layer 5: cardinality badges and endpoint names
-  const occupied: Bounds[] = [];
+  const occupied: Bounds[] = [...labels];
   const pinned = level === "overview" || viewport.zoom < RELATION_PIN_MIN_ZOOM ? [] : relations.filter((item) => item.hovered || item.selected);
   for (const { rel, route } of pinned) {
     const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
@@ -211,7 +217,7 @@ export function render(
     const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
     drawRelationPinPair(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport, colors);
   }
-  return badges;
+  return [...labels, ...badges];
 }
 
 /** Routes run source → target. True when that is also the parent → child direction. */
@@ -247,6 +253,10 @@ function getRelationColor(rel: Relation, strong: boolean, print: boolean, colors
   return strong ? colors.focus : colors.relationLineIdle;
 }
 
+function getDomainFillAlpha(theme: Theme): number {
+  return theme === "dark" ? 0.07 : 0.06;
+}
+
 function drawDomainBox(ctx: CanvasRenderingContext2D, box: DomainBox, vp: Viewport, theme: Theme): void {
   const { x, y } = worldToScreen(vp, box.x, box.y);
   const width = box.width * vp.zoom;
@@ -259,20 +269,50 @@ function drawDomainBox(ctx: CanvasRenderingContext2D, box: DomainBox, vp: Viewpo
     ctx.beginPath();
     ctx.roundRect(x, y, width, height, radius);
     ctx.fillStyle = color;
-    ctx.globalAlpha = theme === "dark" ? 0.07 : 0.06;
+    ctx.globalAlpha = getDomainFillAlpha(theme);
     ctx.fill();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1;
     ctx.globalAlpha = 0.45;
     ctx.stroke();
+  } finally {
+    ctx.restore();
+  }
+}
 
-    ctx.globalAlpha = 1;
+function drawDomainLabel(
+  ctx: CanvasRenderingContext2D,
+  box: DomainBox,
+  vp: Viewport,
+  theme: Theme,
+  colors: ColorScheme,
+): Bounds | null {
+  const { x, y } = worldToScreen(vp, box.x, box.y);
+  ctx.save();
+  try {
+    const font = scaledFontBetween(FONTS.domainLabel, vp.zoom, 11, 20);
+    ctx.font = font;
     ctx.textBaseline = "middle";
-    ctx.font = scaledFontBetween(FONTS.domainLabel, vp.zoom, 11, 20);
     const pad = Math.min(18, Math.max(6, 24 * vp.zoom));
-    // The label strip above the tables is (label height + padding) tall in world units.
-    const labelY = y + Math.max(10, 44 * vp.zoom);
-    ctx.fillText(fitText(ctx, box.label, width - pad * 2), x + pad, labelY);
+    const label = fitText(ctx, box.label, box.width * vp.zoom - pad * 2);
+    if (!label) return null;
+    const height = fontPixels(font) * 1.3;
+    // The strip above the tables is this tall. Far out it is thinner than the
+    // text, which then rises over the box's top edge instead of behind the cards.
+    const strip = (DOMAIN_LABEL_HEIGHT + DOMAIN_BOX_PADDING) * vp.zoom;
+    const centerY = y + Math.min(Math.max(10, 44 * vp.zoom), strip - height / 2);
+    const bounds = { x: x + pad - 3, y: centerY - height / 2, width: ctx.measureText(label).width + 6, height };
+    // The same tone as the box, so only a line that ends here shows there is a background.
+    ctx.beginPath();
+    ctx.roundRect(bounds.x, bounds.y, bounds.width, bounds.height, 3);
+    ctx.fillStyle = colors.bg;
+    ctx.fill();
+    ctx.fillStyle = box.color[theme];
+    ctx.globalAlpha = getDomainFillAlpha(theme);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillText(label, x + pad, centerY);
+    return bounds;
   } finally {
     ctx.restore();
   }
@@ -374,10 +414,14 @@ function drawFlowBadge(
 ): Bounds | null {
   ctx.save();
   try {
-    ctx.font = scaledFontBetween(FONTS.columnType, vp.zoom, MIN_OVERVIEW_FONT, 14);
-    const textWidth = ctx.measureText(label).width;
+    ctx.font = scaledFontAtLeast(FONTS.columnType, vp.zoom, MIN_OVERVIEW_FONT);
+    // The text stops shrinking with the diagram, but the gap between cards does
+    // not. A tighter badge leaves both ends of the line visible in it.
+    const compact = vp.zoom < COMPACT_BADGE_ZOOM;
+    const text = compact ? label.replaceAll(" ", "") : label;
+    const textWidth = ctx.measureText(text).width;
     const height = Math.max(16, 20 * vp.zoom);
-    const width = textWidth + height * 0.8;
+    const width = textWidth + height * (compact ? 0.5 : 0.8);
     for (const position of BADGE_POSITIONS) {
       const anchor = getPolylinePoint(points, position);
       if (!anchor) return null;
@@ -385,14 +429,18 @@ function drawFlowBadge(
       if (occupied.some((other) => rectsOverlap(expandBounds(bounds, 3), other))) continue;
       ctx.beginPath();
       ctx.roundRect(bounds.x, bounds.y, width, height, height / 2);
+      // Opaque even when the badge is faint, or the line would run through the text.
+      const alpha = ctx.globalAlpha;
+      ctx.globalAlpha = 1;
       ctx.fillStyle = colors.entityBg;
       ctx.fill();
+      ctx.globalAlpha = alpha;
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.fillStyle = color;
       ctx.textBaseline = "middle";
-      ctx.fillText(label, anchor.x - textWidth / 2, anchor.y);
+      ctx.fillText(text, anchor.x - textWidth / 2, anchor.y);
       return bounds;
     }
     return null;
@@ -512,7 +560,11 @@ function drawEntityOverview(
   const subLine = fontPixels(subFont) * OVERVIEW_LINE_HEIGHT;
 
   ctx.font = nameFont;
-  const nameLines = available >= nameLine * 2 ? wrapName(ctx, entity.name, maxWidth) : [squeezeText(ctx, entity.name, maxWidth)];
+  // Two lines for the name, unless one is enough and the second is needed for the logical name.
+  const fitsOneLine = ctx.measureText(entity.name).width * MIN_TEXT_SQUEEZE <= maxWidth;
+  const mayWrap = available >= nameLine * 2
+    && (!entity.comment || !fitsOneLine || available >= nameLine * 2 + subLine);
+  const nameLines = mayWrap ? wrapName(ctx, entity.name, maxWidth) : [squeezeText(ctx, entity.name, maxWidth)];
   const showSubtitle = available >= nameLines.length * nameLine + subLine;
   const gap = showSubtitle ? Math.min(4, (available - nameLines.length * nameLine - subLine) / 3) : 0;
 

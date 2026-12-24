@@ -74,6 +74,13 @@ function TableDetails({
   const tab = tabs.some(({ key }) => key === current.tab) ? current.tab : "columns";
   const select = (next: Tab) => setCurrent({ entityId: entity.id, tab: next });
 
+  // Going to another table from in here, or from the join path, removes the
+  // button that was pressed. The new table's name takes over the focus.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (document.activeElement === document.body) headingRef.current?.focus({ preventScroll: true });
+  }, [entity.id]);
+
   const domain = diagram.domains.get(entity.id);
   const status = entity.status ? getColors(theme).entityStatus[entity.status] : undefined;
 
@@ -94,7 +101,7 @@ function TableDetails({
     <aside className="drawer" aria-label="테이블 상세 정보" lang="ko">
       <header className="drawer-header">
         <div className="drawer-title">
-          <h2><code>{entity.name || "이름 없는 테이블"}</code></h2>
+          <h2 ref={headingRef} tabIndex={-1}><code>{entity.name || "이름 없는 테이블"}</code></h2>
           <p>{entity.comment || "논리명 없음"}</p>
         </div>
         <button type="button" className="icon-button" aria-label="상세 정보 닫기" title="닫기 (Esc)" onClick={onClose}>

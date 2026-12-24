@@ -40,7 +40,8 @@ const drawer = (state: AppState) => renderWith(state, (diagram) => (
 const header = (state: AppState) => renderWith(state, (diagram) => (
   <AppHeader
     diagram={diagram} members={[]} displayName="" sidebarOpen toolsOpen={false} unlockRequest={0}
-    onToggleSidebar={noop} onToggleTools={noop} onOpenNavigator={noop} onShare={noop} onInvite={noop} onNotify={noop}
+    onToggleSidebar={noop} onToggleTools={noop} onOpenNavigator={noop} onShare={noop} onInvite={noop}
+    onToggleTheme={noop} onNotify={noop}
   />
 ));
 
@@ -51,7 +52,7 @@ describe("TableDrawer", () => {
 
   it("shows names, types, key badges and nullability of the selected table", () => {
     const html = drawer({ ...loaded, selection: selected("orders") });
-    expect(html).toContain("<h2><code>orders</code></h2><p>주문</p>");
+    expect(html).toMatch(/<h2[^>]*><code>orders<\/code><\/h2><p>주문<\/p>/);
     expect(html).toMatch(/<code class="column-name">user_id<\/code><span class="key-badge key-fk">.*?FK<\/span>/);
     expect(html).toMatch(/<code class="column-name">id<\/code><span class="key-badge key-pk">.*?PK<\/span>/);
     expect(html).toContain("NOT NULL");
@@ -100,6 +101,7 @@ describe("ExplorerSidebar", () => {
     <ExplorerSidebar
       groups={diagram.domainGroups} hiddenEntityIds={new Set(hidden)} activeDomains={activeDomains}
       selectedEntityId={id("orders")} theme="dark" onChangeDomains={noop} onChangeHidden={noop} onSelectTable={noop}
+      onInvite={noop} onToggleTheme={noop}
     />
   ));
 

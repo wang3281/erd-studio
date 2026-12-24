@@ -1,9 +1,10 @@
-import type { AppState, Action, ViewState } from "./types";
+import type { AppState, Action } from "./types";
 import type { ERDSchema } from "../core/model/types";
 import { createSchema } from "../core/model/factory";
 import { recalcEntityDimensions } from "../canvas/measure";
 import { layoutByDomain } from "../core/layout/domain";
 import { loadThemePreference } from "./preferences";
+import { DEFAULT_VIEW, pruneView, resetView } from "./view";
 
 /** Recalc width+height for all entities in a schema. */
 function recalcAllEntities(schema: ERDSchema): ERDSchema {
@@ -11,20 +12,6 @@ function recalcAllEntities(schema: ERDSchema): ERDSchema {
     ...schema,
     entities: schema.entities.map(recalcEntityDimensions),
   };
-}
-
-const DEFAULT_VIEW: ViewState = {
-  domains: [],
-  hiddenEntityIds: [],
-  detail: "auto",
-  notation: "arrow",
-  depth: 1,
-  path: null,
-};
-
-/** A different document starts unfiltered. Display preferences carry over. */
-function resetView(view: ViewState): ViewState {
-  return { ...DEFAULT_VIEW, detail: view.detail, notation: view.notation };
 }
 
 export interface OAuthAIAccessSessionLike {
@@ -130,9 +117,6 @@ function reduceCore(state: AppState, action: Action): AppState {
           ),
         },
         selection,
-        view: state.view.path && [state.view.path.fromId, state.view.path.toId].includes(action.entityId)
-          ? { ...state.view, path: null }
-          : state.view,
         mode: cancelsPendingRelation ? "select" : state.mode,
         addRelationState: cancelsPendingRelation ? null : state.addRelationState,
       };
@@ -406,6 +390,9 @@ function reduceCore(state: AppState, action: Action): AppState {
         isEditor: action.isEditor,
         isAdmin: action.isAdmin,
         canUseAI: action.isAdmin || state.hasOAuthAIAccess,
+        // A viewer cannot finish a relation, nor reach the button that cancels one.
+        mode: action.isEditor ? state.mode : "select",
+        addRelationState: action.isEditor ? state.addRelationState : null,
       };
 
     case "SET_AI_ACCESS": {
@@ -498,8 +485,11 @@ const SCHEMA_MUTATION_ACTIONS = new Set<Action["type"]>([
 export function reducer(state: AppState, action: Action): AppState {
   const next = reduceCore(state, action);
   if (next === state || !SCHEMA_MUTATION_ACTIONS.has(action.type)) return next;
+  // Dragging changes the tables on every frame, but never which ones there are.
+  const tablesMayBeGone = next.schema.entities !== state.schema.entities && action.type !== "MOVE_ENTITY";
   return {
     ...next,
+    view: tablesMayBeGone ? pruneView(next.view, next.schema) : next.view,
     persistence: {
       ...next.persistence,
       dirty: true,

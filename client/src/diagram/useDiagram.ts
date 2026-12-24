@@ -2,11 +2,13 @@ import { useMemo } from "react";
 import type { ERDSchema } from "../core/model/types";
 import type { AppState } from "../state/types";
 import { groupByDomain, resolveDomains, type Domain, type DomainGroup } from "../core/model/domains";
+import { getRelationFlow, type RelationFlow } from "../core/model/graph";
 import {
   buildDisplaySchema,
   getDomainBoxes,
   resolveDetailLevel,
   type DetailLevel,
+  type DetailMode,
   type DisplaySchema,
   type DomainBox,
 } from "../canvas/display";
@@ -15,8 +17,12 @@ import { getAllRelationRoutes, type RouteResult } from "../canvas/routing";
 
 /** Everything the canvas, minimap, explorer and drawer derive from the same state. */
 export interface Diagram extends EmphasisResult {
+  /** What decides the level: the chosen mode, or "full" while columns are being picked. */
+  detail: DetailMode;
   level: DetailLevel;
   display: DisplaySchema;
+  /** Parent and child of every relation, by relation id. */
+  flows: ReadonlyMap<string, RelationFlow>;
   routes: Map<string, RouteResult>;
   domains: ReadonlyMap<string, Domain>;
   domainGroups: DomainGroup[];
@@ -24,13 +30,17 @@ export interface Diagram extends EmphasisResult {
   hiddenEntityIds: ReadonlySet<string>;
 }
 
-type DiagramState = Pick<AppState, "schema" | "viewport" | "selection" | "view" | "ui">;
+type DiagramState = Pick<AppState, "schema" | "viewport" | "selection" | "view" | "ui" | "mode">;
 
-export function useDiagram({ schema, viewport, selection, view, ui }: DiagramState): Diagram {
+export function useDiagram({ schema, viewport, selection, view, ui, mode }: DiagramState): Diagram {
   // Panning replaces the schema object but not these arrays, so nothing below
   // is recomputed while the camera moves within one detail level.
   const { entities, relations }: Pick<ERDSchema, "entities" | "relations"> = schema;
-  const level = resolveDetailLevel(view.detail, viewport.zoom);
+  // Drawing a relation means clicking two columns, usually ones that are not
+  // keys yet, so every column is shown and no table is dimmed.
+  const pickingColumns = mode === "addRelation";
+  const detail = pickingColumns ? "full" : view.detail;
+  const level = resolveDetailLevel(detail, viewport.zoom);
   const { showInferredRelations } = ui;
 
   const domains = useMemo(() => resolveDomains(entities), [entities]);
@@ -41,6 +51,11 @@ export function useDiagram({ schema, viewport, selection, view, ui }: DiagramSta
     [entities, relations, level, hiddenEntityIds],
   );
   const routes = useMemo(() => getAllRelationRoutes(display), [display]);
+  // From the full model: the projection leaves out columns that tell which side is the child.
+  const flows = useMemo(
+    () => new Map(relations.map((relation) => [relation.id, getRelationFlow(relation, { entities, relations })])),
+    [entities, relations],
+  );
 
   const domainBoxes = useMemo(() => {
     const selected = new Set(view.domains);
@@ -53,18 +68,18 @@ export function useDiagram({ schema, viewport, selection, view, ui }: DiagramSta
       // Paths and neighbours are looked up in the full model, not the projection,
       // so hiding a table never changes the join path that is reported.
       schema: { entities, relations },
-      selection,
+      selection: pickingColumns ? { type: "none" } : selection,
       depth: view.depth,
-      path: view.path,
-      domainKeys: new Set(view.domains),
+      path: pickingColumns ? null : view.path,
+      domainKeys: new Set(pickingColumns ? [] : view.domains),
       domains,
       showInferredRelations,
     }),
-    [entities, relations, selection, view.depth, view.path, view.domains, domains, showInferredRelations],
+    [entities, relations, pickingColumns, selection, view.depth, view.path, view.domains, domains, showInferredRelations],
   );
 
   return useMemo(
-    () => ({ level, display, routes, domains, domainGroups, domainBoxes, hiddenEntityIds, ...emphasis }),
-    [level, display, routes, domains, domainGroups, domainBoxes, hiddenEntityIds, emphasis],
+    () => ({ detail, level, display, flows, routes, domains, domainGroups, domainBoxes, hiddenEntityIds, ...emphasis }),
+    [detail, level, display, flows, routes, domains, domainGroups, domainBoxes, hiddenEntityIds, emphasis],
   );
 }

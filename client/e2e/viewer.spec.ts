@@ -97,9 +97,9 @@ test("filters: domains and checkboxes decide what is on the canvas", async ({ pa
 });
 
 test("pathfinder: Shift+click on two tables lights the shortest join path", async ({ page }) => {
+  // With orders in focus, as the sample opens. The first click only sets the
+  // start: the view stays put, so the second table is still where it was.
   await openSample(page);
-  await page.getByRole("button", { name: "뷰 초기화" }).click();
-  await expect(drawer(page)).toHaveCount(0);
 
   const banner = page.getByRole("region", { name: "조인 경로" });
   const from = await headerPoint(page, "users");
@@ -146,6 +146,102 @@ test("sharing: the link is copied with a notice, and a reload brings the view ba
   await page.getByRole("button", { name: "Restore" }).click();
   await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("users");
   await expect.poll(() => page.url()).toBe(link);
+});
+
+test("links: a view in the address bar is not applied to an unrelated diagram", async ({ page }) => {
+  await page.goto("/?focus=orders&zoom=300&x=90000&y=90000&hide=users");
+  await page.getByRole("button", { name: "이커머스 샘플 보기" }).click();
+  await expect(page.getByRole("checkbox", { name: "users 캔버스에 표시" })).toBeChecked();
+  await expect.poll(() => param(page, "hide")).toBeNull();
+  expect(Number(param(page, "zoom"))).toBeLessThanOrEqual(100);
+  await expect(page.locator(".toast")).toHaveCount(0);
+});
+
+test("relation mode: every column can be picked, and Escape leaves the mode", async ({ page }) => {
+  await openSample(page);
+  await page.getByRole("button", { name: "뷰 초기화" }).click();
+  const relations = page.getByRole("status");
+  await expect(relations).toContainText("Relations: 7");
+
+  await page.locator(".toolbar").getByRole("button", { name: "1:N", exact: true }).click();
+  await expect(relations).toContainText("Mode: Add Relation");
+  await page.keyboard.press("Escape");
+  await expect(relations).not.toContainText("Mode: Add Relation");
+
+  await page.locator(".toolbar").getByRole("button", { name: "1:N", exact: true }).click();
+  // `email` and `recipient_name` are not keys, so at this zoom they are normally folded away.
+  const row = async (name: string, index: number) => {
+    const header = await headerPoint(page, name);
+    const zoom = Number(param(page, "zoom")) / 100;
+    return { x: header.x, y: header.y + (58 - 12 + 28 * (index + 0.5)) * zoom };
+  };
+  const [from, to] = [await row("users", 1), await row("shipping_addresses", 2)];
+  await page.mouse.click(from.x, from.y);
+  await page.mouse.click(to.x, to.y);
+  await expect(relations).toContainText("Relations: 8");
+  await expect(relations).not.toContainText("Mode: Add Relation");
+});
+
+test("keyboard: focus is never lost when a panel closes, and shortcuts work after a checkbox", async ({ page }) => {
+  await openSample(page);
+  const focused = () => page.evaluate(() => document.activeElement?.tagName);
+  await drawer(page).getByRole("tab", { name: "관계 흐름" }).click();
+  await drawer(page).getByRole("button", { name: /^payments/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(drawer(page).getByRole("heading", { level: 2 })).toBeFocused();
+  await drawer(page).getByRole("button", { name: "여기서 조인 경로 찾기" }).focus();
+  await page.keyboard.press("Enter");
+  expect(await focused()).toBe("CANVAS");
+  await page.getByRole("button", { name: "조인 경로 닫기" }).focus();
+  await page.keyboard.press("Enter");
+  expect(await focused()).toBe("CANVAS");
+
+  await table(page, "orders").click();
+  await page.getByRole("checkbox", { name: "users 캔버스에 표시" }).click();
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).toHaveCount(0);
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("two fingers zoom around their middle, and never select a table", async ({ page }) => {
+    await openSample(page);
+    await page.getByRole("button", { name: "뷰 초기화" }).click();
+    await expect.poll(() => param(page, "focus")).toBeNull();
+    await page.waitForTimeout(500);
+    const before = Number(param(page, "zoom"));
+    const client = await page.context().newCDPSession(page);
+    const fingers = (...points: Array<[number, number]>) => points.map(([x, y], id) => ({ x, y, id }));
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: ReturnType<typeof fingers>) =>
+      client.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await touch("touchStart", fingers([180, 450]));
+    await touch("touchStart", fingers([180, 450], [220, 450]));
+    for (let step = 1; step <= 5; step++) await touch("touchMove", fingers([180 - 12 * step, 450], [220 + 12 * step, 450]));
+    await touch("touchEnd", []);
+    await expect.poll(() => Number(param(page, "zoom"))).toBeGreaterThan(before * 3);
+    await expect(drawer(page)).toHaveCount(0);
+  });
+
+  test("the explorer makes way for the table it opens, and holds the menu items", async ({ page }) => {
+    await openSample(page);
+    await page.getByRole("button", { name: "테이블 탐색기 펼치기" }).click();
+    await page.getByRole("button", { name: "밝은 테마로", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.getByRole("button", { name: "초대", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await table(page, "payments").click();
+    await expect(page.getByRole("complementary", { name: "테이블 탐색기" })).toHaveCount(0);
+    await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("payments");
+
+    // On its side, the drawer stands beside the canvas and scrolls as a whole.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await drawer(page).getByRole("tab", { name: "편집" }).click();
+    await drawer(page).getByRole("textbox").first().scrollIntoViewIfNeeded();
+    await expect(drawer(page).getByRole("textbox").first()).toBeInViewport({ ratio: 1 });
+    expect((await page.locator(".canvas-container").boundingBox())!.width).toBeGreaterThan(400);
+  });
 });
 
 for (const [width, height, theme] of [[1440, 900, "dark"], [1024, 768, "light"], [390, 844, "dark"]] as const) {

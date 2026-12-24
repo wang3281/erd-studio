@@ -12,6 +12,8 @@ interface ExplorerSidebarProps {
   onChangeDomains: (keys: string[]) => void;
   onChangeHidden: (entityIds: string[]) => void;
   onSelectTable: (entityId: string) => void;
+  onInvite: () => void;
+  onToggleTheme: () => void;
 }
 
 function TriStateCheckbox({ checked, mixed, label, onChange }: {
@@ -36,6 +38,8 @@ export const ExplorerSidebar = memo(function ExplorerSidebar({
   onChangeDomains,
   onChangeHidden,
   onSelectTable,
+  onInvite,
+  onToggleTheme,
 }: ExplorerSidebarProps) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const total = groups.reduce((sum, group) => sum + group.entities.length, 0);
@@ -152,6 +156,14 @@ export const ExplorerSidebar = memo(function ExplorerSidebar({
           })}
         </ul>
       </section>
+
+      {/* On phones the header has no room for these, so only there they are shown here. */}
+      <div className="explorer-actions">
+        <button type="button" onClick={onInvite}><Icon name="invite" />초대</button>
+        <button type="button" onClick={onToggleTheme}>
+          <Icon name={theme === "dark" ? "sun" : "theme"} />{theme === "dark" ? "밝은 테마로" : "어두운 테마로"}
+        </button>
+      </div>
     </aside>
   );
 });

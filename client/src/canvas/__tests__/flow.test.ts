@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createColumn, createEntity, createRelation } from "../../core/model/factory";
+import { getRelationFlow } from "../../core/model/graph";
 import { COLORS } from "../constants";
 import { drawFlow, getFlowPaths } from "../flow";
 
@@ -27,6 +28,17 @@ describe("getFlowPaths", () => {
     const oneToMany = pair("1:N");
     expect(getFlowPaths(oneToMany.schema, oneToMany.routes, new Set([oneToMany.relation.id]), viewport))
       .toEqual([[{ x: 10, y: 0 }, { x: 210, y: 0 }]]);
+  });
+
+  it("keeps the direction of the full model when the projection has lost the columns", () => {
+    const { schema, relation, routes } = pair("N:1");
+    relation.cardinality = "1:1";
+    schema.entities[1].columns[0].isForeignKey = true;
+    const flows = new Map([[relation.id, getRelationFlow(relation, schema)]]);
+    const overview = { ...schema, entities: schema.entities.map((entity) => ({ ...entity, columns: [] })) };
+    const active = new Set([relation.id]);
+    expect(getFlowPaths(overview, routes, active, viewport, flows)).toEqual(getFlowPaths(schema, routes, active, viewport));
+    expect(getFlowPaths(overview, routes, active, viewport)).not.toEqual(getFlowPaths(schema, routes, active, viewport));
   });
 
   it("skips lines that are not active", () => {

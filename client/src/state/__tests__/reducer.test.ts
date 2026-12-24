@@ -37,6 +37,33 @@ describe("view state", () => {
     expect(after.history).toBe(before.history);
   });
 
+  it("drops filters and paths that point at tables which are gone", () => {
+    const history = withHistory(reducer);
+    const parcels = createEntity({ name: "parcels", domain: "delivery" });
+    let state = history(loaded(), {
+      type: "IMPORT_SCHEMA",
+      schema: { ...createInitialState().schema, name: "other", entities: [parcels] },
+    });
+    const filter = { domains: ["delivery"], hiddenEntityIds: [parcels.id], path: { fromId: parcels.id, toId: null } };
+    state = history(state, { type: "SET_VIEW", changes: { ...filter, detail: "full" } });
+
+    const undone = history(state, { type: "UNDO" });
+    expect(undone.view).toMatchObject({ domains: [], hiddenEntityIds: [], path: null, detail: "full" });
+
+    const deleted = history(state, { type: "DELETE_ENTITY", entityId: parcels.id });
+    expect(deleted.view).toMatchObject({ domains: [], hiddenEntityIds: [], path: null });
+
+    const moved = history(state, { type: "MOVE_ENTITY", entityId: parcels.id, position: { x: 1, y: 1 } });
+    expect(moved.view).toBe(state.view);
+  });
+
+  it("leaves relation mode when editing is locked", () => {
+    let state = reducer({ ...loaded(), isEditor: true }, { type: "SET_MODE", mode: "addRelation" });
+    state = reducer(state, { type: "SET_ADD_RELATION_STATE", state: { cardinality: "1:N" } });
+    expect(reducer(state, { type: "SET_AUTH", isEditor: true, isAdmin: true }).mode).toBe("addRelation");
+    expect(reducer(state, { type: "SET_AUTH", isEditor: false, isAdmin: false })).toMatchObject({ mode: "select", addRelationState: null });
+  });
+
   it("starts another document unfiltered but keeps how cards and lines are drawn", () => {
     const state = reducer(loaded(), {
       type: "SET_VIEW",

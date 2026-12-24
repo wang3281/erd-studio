@@ -251,10 +251,6 @@ kbd {
   white-space: nowrap;
 }
 
-.toolbar button:hover:enabled {
-  background: var(--color-bg-hover);
-}
-
 .toolbar button.active {
   background: var(--color-accent-primary);
   color: var(--color-text-inverse);
@@ -1302,7 +1298,8 @@ kbd {
 /* ---- Header ------------------------------------------------------------ */
 .app-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(200px, 420px) minmax(0, 1fr);
+  /* Search is centered when there is room; the buttons on the right are never covered. */
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 420px) minmax(max-content, 1fr);
   align-items: center;
   gap: var(--space-5);
   height: var(--header-height);
@@ -1568,6 +1565,19 @@ code {
   text-decoration: underline;
 }
 
+.explorer-actions {
+  display: none;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-top: var(--border-width-hairline) solid var(--color-border-subtle);
+}
+
+.explorer-actions button {
+  flex: 1;
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
 .explorer-empty,
 .drawer-empty {
   color: var(--color-text-muted);
@@ -1825,6 +1835,13 @@ code {
   min-height: 0;
   border-left: var(--border-width-hairline) solid var(--color-border-subtle);
   background: var(--color-bg-surface-raised);
+  /* Keeps the sticky column search inside from covering the explorer when that floats. */
+  isolation: isolate;
+}
+
+/* The heading only takes the focus after a jump from table to table. */
+.drawer h2:focus {
+  outline: none;
 }
 
 /* Only the content slides. The drawer takes its width at once, so the canvas
@@ -2134,6 +2151,30 @@ code {
 
 /* Narrow screens: the explorer floats over the canvas and the drawer becomes a bottom sheet. */
 @media (max-width: 960px) {
+  .app-header {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  /* Icons only, but the buttons keep their names. */
+  .header-search {
+    width: 36px;
+    flex-shrink: 0;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .header-search span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .header-search kbd {
+    display: none;
+  }
+
   .main-area {
     position: relative;
     flex-direction: column;
@@ -2169,8 +2210,6 @@ code {
 }
 
 @media (max-width: 720px) {
-  /* Icons only, but the buttons keep their names. */
-  .header-search span,
   .header-share span {
     position: absolute;
     width: 1px;
@@ -2194,14 +2233,6 @@ code {
     flex: 1;
   }
 
-  .header-search {
-    width: 36px;
-    flex-shrink: 0;
-    justify-content: center;
-    padding: 0;
-  }
-
-  .header-search kbd,
   .header-invite,
   .header-theme,
   .header-divider,
@@ -2214,6 +2245,10 @@ code {
   .header-share {
     width: 36px;
     padding: 0;
+  }
+
+  .explorer-actions {
+    display: flex;
   }
 
   .minimap canvas {
@@ -2231,6 +2266,42 @@ code {
 
   .drawer-footer button {
     font-size: var(--font-size-xs);
+  }
+}
+
+/* Short windows, such as a phone on its side or a page zoomed to 200%: whole
+   panels scroll, because their headers alone can be taller than the window. */
+@media (max-height: 560px) {
+  .drawer,
+  .explorer {
+    overflow-y: auto;
+  }
+
+  .drawer-body,
+  .explorer-tables,
+  .tree {
+    flex: none;
+    overflow-y: visible;
+  }
+}
+
+@media (max-height: 560px) and (min-width: 600px) and (max-width: 960px) {
+  .main-area {
+    flex-direction: row;
+  }
+
+  .drawer {
+    width: var(--drawer-width);
+    height: auto;
+    border-top: 0;
+    border-left: var(--border-width-hairline) solid var(--color-border-subtle);
+  }
+}
+
+@media (pointer: coarse) {
+  .tree input[type="checkbox"] {
+    width: 24px;
+    height: 24px;
   }
 }
 

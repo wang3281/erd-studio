@@ -49,8 +49,8 @@ import {
 } from "./state/preferences";
 import "./App.css";
 
-/** Below this width the explorer starts closed, because it would cover most of the canvas. */
-const NARROW_WIDTH = 960;
+/** On screens this narrow the explorer floats over the canvas. Same breakpoint as in App.css. */
+const NARROW_SCREEN = "(max-width: 960px)";
 const WELCOME_STORAGE_KEY = "erd-tool:welcome-dismissed";
 
 function isWelcomeDismissed(): boolean {
@@ -77,12 +77,20 @@ interface ToastState {
   tone: ToastTone;
 }
 
+/** `ids` without `removed`. The same array when nothing changes, so nothing is recomputed for it. */
+function without(ids: string[], removed: ReadonlySet<string>): string[] {
+  return ids.some((id) => removed.has(id)) ? ids.filter((id) => !removed.has(id)) : ids;
+}
+
+/** Inputs that take no text keep the focus after a click, but shortcuts should still work. */
+const NON_TEXT_INPUTS = ["checkbox", "radio", "button", "color", "range", "file"];
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement) return !NON_TEXT_INPUTS.includes(target.type);
   const tagName = target.tagName;
   return (
     target.isContentEditable ||
-    tagName === "INPUT" ||
     tagName === "TEXTAREA" ||
     tagName === "SELECT"
   );
@@ -155,7 +163,7 @@ function AppInner() {
   const [unlockRequest, setUnlockRequest] = useState(0);
   const [displayName, setDisplayName] = useState(loadDisplayName);
   const [sidebarOpen, setSidebarOpen] = useState(
-    () => window.innerWidth >= NARROW_WIDTH && (loadSidebarPreference() ?? true),
+    () => !window.matchMedia(NARROW_SCREEN).matches && (loadSidebarPreference() ?? true),
   );
   // Viewers get the four-panel layout from the spec; editors also see their tools.
   const [editToolsPreference, setEditToolsPreference] = useState(loadEditToolsPreference);
@@ -202,12 +210,10 @@ function AppInner() {
   const { showInferredRelations } = state.ui;
 
   const pickPathTable = useCallback((entityId: string) => {
-    // Always the two tables picked last: the end of the current path, or the
-    // selected table, becomes the start of the next one.
-    const selectedId = state.selection.type === "entity" || state.selection.type === "column"
-      ? state.selection.entityId
-      : null;
-    const fromId = path?.toId ?? path?.fromId ?? selectedId;
+    // Only a path still waiting for its end is continued. The selected table is
+    // not taken as the start: the first click would then already draw a path,
+    // and move the camera away from the second table.
+    const fromId = path?.toId === null ? path.fromId : null;
     dispatch({ type: "SET_SELECTION", selection: { type: "none" } });
     if (!fromId || fromId === entityId) {
       dispatch({ type: "SET_VIEW", changes: { path: { fromId: entityId, toId: null } } });
@@ -219,16 +225,16 @@ function AppInner() {
       type: "SET_VIEW",
       changes: {
         path: { fromId, toId: entityId },
-        hiddenEntityIds: hiddenEntityIds.filter((id) => !shown.has(id)),
+        hiddenEntityIds: without(hiddenEntityIds, shown),
       },
     });
     moveCamera({ kind: "fit", entityIds: [...shown] });
-  }, [dispatch, entities, hiddenEntityIds, moveCamera, path, relations, showInferredRelations, state.selection]);
+  }, [dispatch, entities, hiddenEntityIds, moveCamera, path, relations, showInferredRelations]);
 
   const focusTable = useCallback((entityId: string, columnId: string | undefined, camera: CameraMove) => {
     dispatch({
       type: "SET_VIEW",
-      changes: { path: null, hiddenEntityIds: hiddenEntityIds.filter((id) => id !== entityId) },
+      changes: { path: null, hiddenEntityIds: without(hiddenEntityIds, new Set([entityId])) },
     });
     dispatch({
       type: "SET_SELECTION",
@@ -240,21 +246,30 @@ function AppInner() {
   const waitingForPathEnd = path !== null && path.toId === null;
 
   /** A click on the canvas: the table is already on screen, so only keep it clear of the drawer. */
-  const selectOnCanvas = useCallback((entityId: string, columnId?: string) => {
+  const selectOnCanvas = useCallback((entityId: string, columnId: string | undefined, point: { x: number; y: number }) => {
     if (waitingForPathEnd) pickPathTable(entityId);
-    else focusTable(entityId, columnId, { kind: "reveal", entityId });
+    else focusTable(entityId, columnId, { kind: "reveal", entityId, point });
   }, [focusTable, pickPathTable, waitingForPathEnd]);
 
   /** From search, the explorer or the drawer: bring the table to the middle. */
   const jumpToTable = useCallback((entityId: string, columnId?: string) => {
+    // Only for now: the saved preference is about wide screens, where it covers nothing.
+    if (window.matchMedia(NARROW_SCREEN).matches) setSidebarOpen(false);
     if (waitingForPathEnd) pickPathTable(entityId);
     else focusTable(entityId, columnId, { kind: "entity", entityId });
   }, [focusTable, pickPathTable, waitingForPathEnd]);
 
+  /** Before a panel closes with the focus inside, or the keyboard would be left nowhere. */
+  const releasePanelFocus = useCallback(() => {
+    if (!document.activeElement?.closest(".drawer, .path-banner")) return;
+    canvasContainerRef.current?.querySelector("canvas")?.focus({ preventScroll: true });
+  }, [canvasContainerRef]);
+
   const clearFocus = useCallback(() => {
+    releasePanelFocus();
     if (path) dispatch({ type: "SET_VIEW", changes: { path: null } });
     else dispatch({ type: "SET_SELECTION", selection: { type: "none" } });
-  }, [dispatch, path]);
+  }, [dispatch, path, releasePanelFocus]);
 
   const changeDomains = useCallback((domains: string[]) => {
     dispatch({ type: "SET_VIEW", changes: { domains, path: null } });
@@ -309,12 +324,19 @@ function AppInner() {
   const copySelect = (entity: Entity) =>
     void copyWithToast(generateSelectTemplate(entity), `${entity.name} SELECT 쿼리가 복사되었습니다`);
 
+  const openInvite = useCallback(() => setShowInvite(true), []);
+  const toggleTheme = useCallback(() => {
+    dispatch({ type: "SET_THEME", theme: state.theme === "dark" ? "light" : "dark" });
+  }, [dispatch, state.theme]);
+
   const toggleSidebar = () => {
     saveSidebarPreference(!sidebarOpen);
     setSidebarOpen(!sidebarOpen);
   };
   const toolsOpen = editToolsPreference ?? state.isEditor;
   const toggleTools = () => {
+    // The button that leaves relation mode is about to disappear.
+    if (toolsOpen && state.mode === "addRelation") dispatch({ type: "SET_MODE", mode: "select" });
     saveEditToolsPreference(!toolsOpen);
     setEditToolsPreference(!toolsOpen);
   };
@@ -468,7 +490,8 @@ function AppInner() {
 
       if (editable || hasBlockingOverlay) return;
       if (event.key === "Escape" && !event.defaultPrevented) {
-        clearFocus();
+        if (state.mode === "addRelation") dispatch({ type: "SET_MODE", mode: "select" });
+        else clearFocus();
         return;
       }
       if (!(event.ctrlKey || event.metaKey)) return;
@@ -510,6 +533,7 @@ function AppInner() {
     showShortcuts,
     showWelcome,
     state.isEditor,
+    state.mode,
     state.persistence.serverReachable,
     state.ui.showAIModal,
     state.ui.showAISettingsModal,
@@ -599,7 +623,8 @@ function AppInner() {
         onToggleTools={toggleTools}
         onOpenNavigator={() => setShowEntityNavigator(true)}
         onShare={shareView}
-        onInvite={() => setShowInvite(true)}
+        onInvite={openInvite}
+        onToggleTheme={toggleTheme}
         onNotify={showToast}
       />
       {toolsOpen && (
@@ -627,7 +652,10 @@ function AppInner() {
       {browserDraft.offer.status === "offer" && (
         <DraftRestoreBanner
           draft={browserDraft.offer.draft}
-          onRestore={browserDraft.restore}
+          onRestore={() => {
+            viewUrl.expectDraft();
+            browserDraft.restore();
+          }}
           onDiscard={browserDraft.discard}
         />
       )}
@@ -642,6 +670,8 @@ function AppInner() {
             onChangeDomains={changeDomains}
             onChangeHidden={changeHidden}
             onSelectTable={jumpToTable}
+            onInvite={openInvite}
+            onToggleTheme={toggleTheme}
           />
         )}
         <main className="canvas-container" ref={canvasContainerRef}>
@@ -674,7 +704,7 @@ function AppInner() {
                     path={path}
                     joinPath={diagram.joinPath}
                     onSelectTable={jumpToTable}
-                    onClose={() => dispatch({ type: "SET_VIEW", changes: { path: null } })}
+                    onClose={clearFocus}
                   />
                 )}
               </div>
@@ -693,6 +723,7 @@ function AppInner() {
           diagram={diagram}
           onSelectTable={jumpToTable}
           onStartPath={(entityId) => {
+            releasePanelFocus();
             dispatch({ type: "SET_SELECTION", selection: { type: "none" } });
             dispatch({ type: "SET_VIEW", changes: { path: { fromId: entityId, toId: null } } });
           }}

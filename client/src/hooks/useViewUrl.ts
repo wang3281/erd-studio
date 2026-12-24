@@ -22,12 +22,15 @@ interface Options {
  * Keeps the address bar and the view in step.
  *
  * A link opened with `?project=` loads that project first. The rest of the link
- * is applied once there are tables to match it against, which also restores the
- * view of a local draft after a reload. Until then the URL is left alone.
+ * is applied once that project is open. A link without a project shows a local
+ * draft, so it is applied when the draft is restored after a reload. A view is
+ * never applied to any other document. Until then the URL is left alone.
  */
 export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissingTables }: Options) {
   const [initialView] = useState<SharedView>(() => parseSharedView(window.location.search));
   const pendingRef = useRef<SharedView | null>(isEmptySharedView(initialView) ? null : initialView);
+  /** True once the document that `pendingRef` describes is being opened. */
+  const expectedRef = useRef(false);
   const [link, setLink] = useState<{ project: string; status: Exclude<LinkStatus, "offline"> } | null>(
     initialView.project ? { project: initialView.project, status: "loading" } : null,
   );
@@ -38,6 +41,10 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
   useLayoutEffect(() => {
     latest.current = state;
   });
+
+  // Another document took the place of the one the link asked for. Loading that
+  // one later, on the next unlock, would replace what the person is working on.
+  if (link && (!isEmpty || persistence.hasPersistedProject)) setLink(null);
 
   const linkProject = link?.project;
   const { serverReachable } = persistence;
@@ -53,7 +60,8 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
         if (now.documentGeneration !== generation || now.persistence.dirty) {
           setLink(null);
         } else if (loaded) {
-          if (pendingRef.current) pendingRef.current = { ...pendingRef.current, project: undefined };
+          expectedRef.current = true;
+          if (loaded.entities.length === 0) pendingRef.current = null; // nothing to apply it to
           setLink(null);
           dispatch({ type: "LOAD_SCHEMA", schema: loaded });
         } else {
@@ -74,7 +82,7 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
     const pending = pendingRef.current;
     if (!pending || isEmpty) return;
     pendingRef.current = null;
-    if (pending.project) return; // another document was opened instead of the linked one
+    if (!expectedRef.current) return; // the view belongs to another document than this one
     const applied = applySharedView(pending, schema, resolveDomains(schema.entities));
     dispatch({ type: "SET_VIEW", changes: applied.view });
     dispatch({ type: "SET_SELECTION", selection: applied.selection });
@@ -91,7 +99,7 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
     const timer = window.setTimeout(() => {
       const { search, pathname, hash } = window.location;
       const next = isEmpty
-        ? mergeSharedView(search, {})
+        ? mergeSharedView(search, persistence.hasPersistedProject ? { project: schema.name } : {})
         : buildViewSearch({ schema, viewport, selection, view, ui, persistence }, getCanvasSize(), search);
       if (next !== search) window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
     }, URL_SYNC_DELAY_MS);
@@ -103,6 +111,11 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
     const { origin, pathname, search } = window.location;
     return `${origin}${pathname}${buildViewSearch(latest.current, getCanvasSize(), search)}`;
   }, [getCanvasSize]);
+
+  /** The draft about to be restored is what the view in the URL was showing, unless that names a saved project. */
+  const expectDraft = useCallback(() => {
+    expectedRef.current = pendingRef.current !== null && !pendingRef.current.project;
+  }, []);
 
   const dismissLink = useCallback(() => {
     pendingRef.current = null;
@@ -117,5 +130,5 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
   const notice = link && isEmpty
     ? { project: link.project, status: serverReachable === false ? ("offline" as const) : link.status }
     : null;
-  return { notice, openedFromLink: !isEmptySharedView(initialView), getShareUrl, dismissLink, retryLink };
+  return { notice, openedFromLink: !isEmptySharedView(initialView), getShareUrl, expectDraft, dismissLink, retryLink };
 }

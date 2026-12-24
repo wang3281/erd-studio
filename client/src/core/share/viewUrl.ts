@@ -17,6 +17,8 @@ export interface SharedView {
   domains?: string[];
   focus?: string;
   depth?: number;
+  /** A selected line: source table, source column, target table, target column. */
+  relation?: [string, string, string, string];
   /** 1 = 100%. */
   zoom?: number;
   /** World coordinates at the middle of the canvas. */
@@ -32,7 +34,7 @@ export interface SharedView {
 }
 
 export const VIEW_PARAM_KEYS = [
-  "project", "domain", "focus", "depth", "zoom", "x", "y", "mode", "line", "hide", "only", "path", "inferred",
+  "project", "domain", "focus", "depth", "relation", "zoom", "x", "y", "mode", "line", "hide", "only", "path", "inferred",
 ] as const;
 
 export const MAX_FOCUS_DEPTH = 3;
@@ -50,13 +52,17 @@ function decodeItem(item: string): string {
   return item.replace(/%2C/gi, ",").replace(/%25/g, "%");
 }
 
-function readList(raw: string | null): string[] | undefined {
-  if (!raw) return undefined;
-  const items = raw
+function readItems(raw: string | null): string[] {
+  return (raw ?? "")
     .split(",")
     .slice(0, MAX_LIST_ITEMS)
     .map((item) => decodeItem(item).trim())
     .filter((item) => item.length > 0 && item.length <= MAX_NAME_LENGTH);
+}
+
+/** A set of names, without repeats. */
+function readList(raw: string | null): string[] | undefined {
+  const items = readItems(raw);
   return items.length > 0 ? [...new Set(items)] : undefined;
 }
 
@@ -83,6 +89,9 @@ export function parseSharedView(search: string): SharedView {
   if (focus) view.focus = focus;
   const depth = readNumber(params.get("depth"), 1, MAX_FOCUS_DEPTH);
   if (depth !== undefined) view.depth = Math.round(depth);
+  // Both columns can be called `id`, so repeats count here.
+  const [sourceTable, sourceColumn, targetTable, targetColumn, ...extra] = readItems(params.get("relation"));
+  if (targetColumn && extra.length === 0) view.relation = [sourceTable, sourceColumn, targetTable, targetColumn];
   const zoom = readNumber(params.get("zoom"), 1, 1_000);
   if (zoom !== undefined) view.zoom = zoom / 100;
   const x = readNumber(params.get("x"), -MAX_COORDINATE, MAX_COORDINATE);
@@ -116,6 +125,7 @@ export function serializeSharedView(view: SharedView): string {
     pairs.push(["focus", view.focus]);
     pairs.push(["depth", String(view.depth ?? 1)]);
   }
+  if (view.relation) pairs.push(["relation", list(view.relation)]);
   if (view.zoom !== undefined) pairs.push(["zoom", String(Math.round(view.zoom * 100))]);
   if (view.center) {
     pairs.push(["x", String(Math.round(view.center.x))]);

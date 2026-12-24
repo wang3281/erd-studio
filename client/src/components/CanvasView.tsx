@@ -3,7 +3,7 @@ import { useAppState, useAppDispatch } from "../state/hooks";
 import { render, type Bounds, type RenderView } from "../canvas/renderer";
 import { hitTest, type HitTarget } from "../canvas/hitTest";
 import { attachNonPassiveWheelListener, getWheelZoomFactor, shouldRecordDragMove } from "../canvas/events";
-import { clampZoom, type Viewport } from "../canvas/viewport";
+import { clampZoom, screenToWorld, type Viewport } from "../canvas/viewport";
 import { createRelation, createEntity } from "../core/model/factory";
 import { getColors } from "../canvas/constants";
 import { findEmptyPosition } from "../core/layout/index";
@@ -24,24 +24,56 @@ export interface CameraRequest {
 interface CanvasViewProps {
   diagram: Diagram;
   cameraRequest: CameraRequest | null;
-  onSelectTable: (entityId: string, columnId?: string) => void;
+  /** `point` is where the table was clicked, in world coordinates. */
+  onSelectTable: (entityId: string, columnId: string | undefined, point: { x: number; y: number }) => void;
   onPickPathTable: (entityId: string) => void;
   onLoadSample: () => void;
 }
 
 interface Drag {
   pointerId: number;
+  pointerType: string;
   hit: HitTarget;
   /** The table being moved, or null when the canvas is being panned. */
   entityId: string | null;
   shiftKey: boolean;
   startX: number;
   startY: number;
+  /** Where the pointer is now. */
+  x: number;
+  y: number;
   origX: number;
   origY: number;
   moved: boolean;
   historyRecorded: boolean;
   historyStartDepth: number;
+}
+
+/** Two fingers on the canvas: what is between them stays between them. */
+interface Pinch {
+  fingers: Map<number, { x: number; y: number }>;
+  distance: number;
+  viewport: Viewport;
+  /** World point that was in the middle when the second finger came down. */
+  center: { x: number; y: number };
+}
+
+function measureFingers(fingers: Pinch["fingers"]) {
+  const [a, b] = [...fingers.values()];
+  return { distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+/** The panels that float over the canvas, in canvas pixels. Measured, because they wrap and hide on narrow screens. */
+function measureOverlays(canvas: HTMLCanvasElement) {
+  const origin = canvas.getBoundingClientRect();
+  const boxOf = (selector: string) => {
+    const rect = canvas.parentElement?.querySelector(selector)?.getBoundingClientRect();
+    return rect && rect.width > 0
+      ? { x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height }
+      : null;
+  };
+  const top = boxOf(".canvas-top");
+  return { topInset: top ? top.y + top.height : 0, minimap: boxOf(".minimap") };
 }
 
 export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTable, onLoadSample }: CanvasViewProps) {
@@ -53,6 +85,7 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
   >(null);
   const [hovered, setHovered] = useState<HitTarget>({ type: "canvas" });
   const dragRef = useRef<Drag | null>(null);
+  const pinchRef = useRef<Pinch | null>(null);
   const handledRequestRef = useRef(0);
   // Several wheel or pointer events can arrive before React renders again, so
   // each one continues from the viewport the previous one asked for.
@@ -68,7 +101,7 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
 
   const colors = useMemo(() => getColors(state.theme), [state.theme]);
   // 화면에 그리는 투영(display)과 라우트를 render와 hitTest가 공유한다 → 보이는 선과 클릭 판정이 일치한다.
-  const { display, routes, level, emphasis, focusIds, domains, domainBoxes } = diagram;
+  const { detail, display, flows, routes, level, emphasis, focusIds, domains, domainBoxes } = diagram;
   const { showInferredRelations } = state.ui;
   const hoveredRelationId = hovered.type === "relation" ? hovered.relationId : undefined;
 
@@ -80,9 +113,10 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
       focusIds,
       domains,
       domainBoxes,
+      flows,
       theme: state.theme,
     }),
-    [level, state.view.notation, emphasis, focusIds, domains, domainBoxes, state.theme],
+    [level, state.view.notation, emphasis, focusIds, domains, domainBoxes, flows, state.theme],
   );
 
   // 최신 그리기 로직을 ref로 보관해 ResizeObserver와 폰트 로드 이벤트가 항상 최신 상태로 그리게 한다
@@ -134,19 +168,21 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
   // Runs after layout, so the canvas already has its size with the drawer open.
   useLayoutEffect(() => {
     if (!cameraRequest || cameraRequest.id === handledRequestRef.current) return;
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0) return;
+    const canvas = canvasRef.current;
+    const rect = canvas?.getBoundingClientRect();
+    if (!canvas || !rect || rect.width === 0) return;
     handledRequestRef.current = cameraRequest.id;
     const next = resolveCameraMove(cameraRequest.move, {
       schema: state.schema,
       hiddenEntityIds: diagram.hiddenEntityIds,
-      detail: state.view.detail,
+      detail,
       viewport: state.viewport,
       width: rect.width,
       height: rect.height,
+      ...measureOverlays(canvas),
     });
     if (next) setViewport(next);
-  }, [cameraRequest, diagram.hiddenEntityIds, setViewport, state.schema, state.view.detail, state.viewport]);
+  }, [cameraRequest, detail, diagram.hiddenEntityIds, setViewport, state.schema, state.viewport]);
 
   const locate = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = canvasRef.current!.getBoundingClientRect();
@@ -154,8 +190,11 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
   }, []);
 
   const hitAt = useCallback(
-    (x: number, y: number) => hitTest(display, state.viewport, x, y, routes, { showInferredRelations }),
-    [display, state.viewport, routes, showInferredRelations],
+    (x: number, y: number) => hitTest(display, state.viewport, x, y, routes, {
+      showInferredRelations,
+      activeRelationIds: emphasis?.relationIds,
+    }),
+    [display, state.viewport, routes, showInferredRelations, emphasis],
   );
 
   const pickRelationColumn = (hit: HitTarget) => {
@@ -192,8 +231,19 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (event.button !== 0 || dragRef.current) return;
+    if (event.button !== 0 || pinchRef.current) return;
     const { x, y } = locate(event);
+    const drag = dragRef.current;
+    if (drag) {
+      if (event.pointerType !== "touch" || drag.pointerType !== "touch") return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const fingers = new Map([[drag.pointerId, { x: drag.x, y: drag.y }], [event.pointerId, { x, y }]]);
+      const { distance, ...middle } = measureFingers(fingers);
+      const viewport = viewportRef.current;
+      pinchRef.current = { fingers, distance, viewport, center: screenToWorld(viewport, middle.x, middle.y) };
+      dragRef.current = null;
+      return;
+    }
     const hit = hitAt(x, y);
     if (state.mode === "addRelation") {
       pickRelationColumn(hit);
@@ -206,11 +256,14 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       hit,
       entityId: grabbed?.id ?? null,
       shiftKey: event.shiftKey,
       startX: x,
       startY: y,
+      x,
+      y,
       origX: grabbed ? grabbed.position.x : viewportRef.current.offsetX,
       origY: grabbed ? grabbed.position.y : viewportRef.current.offsetY,
       moved: false,
@@ -221,6 +274,15 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const { x, y } = locate(event);
+    const pinch = pinchRef.current;
+    if (pinch) {
+      if (!pinch.fingers.has(event.pointerId)) return;
+      pinch.fingers.set(event.pointerId, { x, y });
+      const { distance, ...middle } = measureFingers(pinch.fingers);
+      const zoom = clampZoom(pinch.viewport.zoom * (distance / pinch.distance));
+      setViewport({ offsetX: middle.x - pinch.center.x * zoom, offsetY: middle.y - pinch.center.y * zoom, zoom });
+      return;
+    }
     const drag = dragRef.current;
     if (!drag) {
       const hit = hitAt(x, y);
@@ -229,6 +291,8 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     }
     if (drag.pointerId !== event.pointerId) return;
 
+    drag.x = x;
+    drag.y = y;
     const dx = x - drag.startX;
     const dy = y - drag.startY;
     if (!drag.moved && Math.hypot(dx, dy) <= DRAG_THRESHOLD) return;
@@ -252,7 +316,34 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     });
   };
 
+  /** The finger that stays down goes on panning. It never counts as a click. */
+  const endPinch = (pointerId: number): boolean => {
+    const pinch = pinchRef.current;
+    if (!pinch) return false;
+    if (!pinch.fingers.delete(pointerId)) return true;
+    pinchRef.current = null;
+    const [[remainingId, { x, y }]] = pinch.fingers;
+    dragRef.current = {
+      pointerId: remainingId,
+      pointerType: "touch",
+      hit: { type: "canvas" },
+      entityId: null,
+      shiftKey: false,
+      startX: x,
+      startY: y,
+      x,
+      y,
+      origX: viewportRef.current.offsetX,
+      origY: viewportRef.current.offsetY,
+      moved: true,
+      historyRecorded: false,
+      historyStartDepth: state.history.length,
+    };
+    return true;
+  };
+
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (endPinch(event.pointerId)) return;
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
@@ -261,7 +352,10 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     const { hit } = drag;
     if (hit.type === "entity" || hit.type === "column") {
       if (drag.shiftKey) onPickPathTable(hit.entityId);
-      else onSelectTable(hit.entityId, hit.type === "column" ? hit.columnId : undefined);
+      else {
+        const point = screenToWorld(viewportRef.current, drag.startX, drag.startY);
+        onSelectTable(hit.entityId, hit.type === "column" ? hit.columnId : undefined, point);
+      }
       return;
     }
     if (drag.shiftKey) return; // a missed Shift+click should not throw the path away
@@ -327,7 +421,9 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={() => { dragRef.current = null; }}
+        onPointerCancel={(event) => {
+          if (!endPinch(event.pointerId) && dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
+        }}
         onPointerLeave={() => setHovered({ type: "canvas" })}
         onContextMenu={handleContextMenu}
       />

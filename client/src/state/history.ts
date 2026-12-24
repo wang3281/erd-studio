@@ -1,4 +1,5 @@
 import type { AppState, Action } from "./types";
+import { pruneView } from "./view";
 
 const MAX_HISTORY = 50;
 
@@ -43,6 +44,7 @@ export function withHistory(
       return {
         ...state,
         schema: { ...previous, viewport: state.schema.viewport },
+        view: pruneView(state.view, previous),
         history: state.history.slice(0, -1),
         future: [state.schema, ...state.future],
         mode: "select",
@@ -62,6 +64,7 @@ export function withHistory(
       return {
         ...state,
         schema: { ...next, viewport: state.schema.viewport },
+        view: pruneView(state.view, next),
         history: [...state.history, state.schema],
         future: state.future.slice(1),
         mode: "select",

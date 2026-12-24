@@ -19,6 +19,7 @@ interface AppHeaderProps {
   onOpenNavigator: () => void;
   onShare: () => void;
   onInvite: () => void;
+  onToggleTheme: () => void;
   onNotify: (message: string, tone?: ToastTone) => void;
 }
 
@@ -36,6 +37,7 @@ export function AppHeader({
   onOpenNavigator,
   onShare,
   onInvite,
+  onToggleTheme,
   onNotify,
 }: AppHeaderProps) {
   const state = useAppState();
@@ -112,7 +114,7 @@ export function AppHeader({
           className="icon-button header-theme"
           aria-label={state.theme === "dark" ? "밝은 테마로 전환" : "어두운 테마로 전환"}
           title={state.theme === "dark" ? "밝은 테마로 전환" : "어두운 테마로 전환"}
-          onClick={() => dispatch({ type: "SET_THEME", theme: state.theme === "dark" ? "light" : "dark" })}
+          onClick={onToggleTheme}
         >
           <Icon name={state.theme === "dark" ? "sun" : "theme"} />
         </button>

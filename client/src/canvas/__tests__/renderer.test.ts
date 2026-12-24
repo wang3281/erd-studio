@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { render } from "../renderer";
+import { getDomainBoxes } from "../display";
+import { createPrintView, render, type RenderView } from "../renderer";
 import type { RouteResult } from "../routing";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 import { COLORS } from "../constants";
@@ -467,5 +468,53 @@ describe("render", () => {
       expect(stackMetrics.depth).toBe(0);
       expect(stackMetrics.minDepth).toBe(0);
     }
+  });
+});
+
+describe("render - 화면 상태별 라벨", () => {
+  const viewFor = (zoom: number, overrides: Partial<RenderView> = {}): RenderView =>
+    createPrintView(zoom, { print: false, ...overrides });
+
+  it("축소하면 배지를 줄여 카드 사이에 선이 보이게 한다", () => {
+    const { schema } = buildTwoEntitySchema({ cardinality: "N:1" });
+    const draw = (zoom: number) => {
+      const { ctx, fillText } = createMockContext();
+      const [badge] = render(
+        ctx, schema, { offsetX: 0, offsetY: 0, zoom }, { type: "none" }, 1200, 800,
+        COLORS, true, undefined, undefined, viewFor(zoom, { level: "keys" }),
+      );
+      return { badge, fillText };
+    };
+    expect(draw(1).fillText).toHaveBeenCalledWith("1 : N", expect.any(Number), expect.any(Number));
+    const small = draw(0.6);
+    expect(small.fillText).toHaveBeenCalledWith("1:N", expect.any(Number), expect.any(Number));
+    expect(small.badge.width).toBeLessThan(draw(1).badge.width);
+  });
+
+  it.each([0.1, 0.25, 0.8])("%f배에서 도메인 이름은 카드에 가리지 않고, 점선이 비켜 갈 영역으로 돌려준다", (zoom) => {
+    const { schema } = buildTwoEntitySchema();
+    const [entity] = schema.entities;
+    const color = { dark: "#38BDF8", light: "#0369A1" };
+    const [box] = getDomainBoxes([entity], new Map([[entity.id, { key: "order", label: "주문/결제", color }]]));
+    const { ctx, fillText } = createMockContext();
+    const [label] = render(
+      ctx, schema, { offsetX: 0, offsetY: 0, zoom }, { type: "none" }, 1200, 800,
+      COLORS, true, undefined, undefined, viewFor(zoom, { domainBoxes: [{ ...box, width: 4_000 }] }),
+    );
+    expect(fillText).toHaveBeenCalledWith("주문/결제", expect.any(Number), expect.closeTo(label.y + label.height / 2));
+    expect(label.y + label.height).toBeLessThanOrEqual(entity.position.y * zoom + 0.001);
+  });
+
+  it("간략 화면에서 이름이 길어도 논리명을 남긴다", () => {
+    const { schema } = buildTwoEntitySchema();
+    schema.entities[0] = { ...schema.entities[0], name: "discount_coupons", comment: "할인쿠폰", columns: [], width: 420, height: 120 };
+    const { ctx, fillText } = createMockContext();
+    render(
+      ctx, { entities: [schema.entities[0]], relations: [] }, { offsetX: 0, offsetY: 0, zoom: 0.25 }, { type: "none" }, 1200, 800,
+      COLORS, true, undefined, undefined, viewFor(0.25),
+    );
+    const texts = fillText.mock.calls.map(([text]) => text);
+    expect(texts).toContain("discount_coupons");
+    expect(texts).toContain("할인쿠폰");
   });
 });
