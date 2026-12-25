@@ -1,7 +1,7 @@
 {
   "name": "erd-server",
   "private": true,
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "description": "Optional Fastify and SQLite collaboration server for ERD Studio",
   "license": "Apache-2.0",
   "type": "module",

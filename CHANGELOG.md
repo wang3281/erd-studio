@@ -2,45 +2,76 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
-## Unreleased
+## 0.1.0-alpha.3 — 2026-12-25
+
+### Upgrading from 0.1.0-alpha.2
+
+- Install Node.js 22.14 or newer, or 24, then run `npm ci` and build the client and the server again. On Linux the server also needs glibc 2.34 or newer.
+- Back up the database first, with `sqlite3 erd.db ".backup 'copy.db'"` or by copying `erd.db` together with `erd.db-wal`. The first start adds one column to `editor_sessions` and does not change projects. Going back to alpha.2 works with the same database.
+- Everyone enters the editor or admin password once more. GitHub sign-ins stay valid.
+- If your `.env` still has `ADMIN_PASSWORD=[SET_LOCALLY]`, set a password of your own or remove the line. The server does not start with it.
+- `APP_BASE_URL` is checked in development too. It must be a full `http://` or `https://` address without a user name, `?` or `#`.
+- The new systemd example lets the service write only to `/var/lib/erd`. If you copy it, move the database there and set `DB_PATH=/var/lib/erd/erd.db`.
+- Scripts that call the API: a saved schema needs `version`, `name` and `entities`, a malformed `If-Match` gives 400, and deleting without `If-Match` gives 428.
+- The client needs Chrome or Edge 111, Firefox 114, Safari 16.4, or newer.
 
 ### Added
 
-- A domain explorer: filter the diagram by business domain, show or hide single tables, and set a table's domain by hand.
-- Focus on a table: its parents, children and relations stay bright with flowing lines while everything else is dimmed. Depth 1–3.
-- Shortest join path between two tables with `Shift`+click or from the detail panel.
-- A detail panel with column information, relations to jump along, and a SELECT template to copy.
-- Shareable views. The address bar follows the current focus, filter and camera, and a link with `?project=` opens the saved project. Private projects ask for the password first.
-- Presence: avatars of the people who have the same project open, over a new in-memory `POST /api/presence/:name` endpoint. An invite link and a display name.
-- Minimap, zoom buttons, pinch to zoom on touch screens, three detail levels that follow the zoom, and crow's foot as an option.
-- Search also matches logical names and comments.
-- A seven-table e-commerce sample on the empty canvas, which can be linked to with `?sample=ecommerce`.
+- A domain explorer: filter the diagram by business domain, show or hide single tables, and set a table's domain by hand. (#55)
+- Focus on a table: its parents, children and relations stay bright with flowing lines while everything else is dimmed. Depth 1–3. (#55)
+- Shortest join path between two tables with `Shift`+click or from the detail panel. (#55)
+- A detail panel with column information, relations to jump along, and a SELECT template to copy. (#55)
+- Shareable views. The address bar follows the current focus, filter and camera, and a link with `?project=` opens the saved project. Private projects ask for the password first. (#55)
+- Presence: avatars of the people who have the same project open, over a new in-memory `POST /api/presence/:name` endpoint. An invite link and a display name. (#55)
+- Minimap, zoom buttons, pinch to zoom on touch screens, three detail levels that follow the zoom, and crow's foot as an option. (#55)
+- Search also matches logical names and comments. (#55)
+- A seven-table e-commerce sample on the empty canvas, which can be linked to with `?sample=ecommerce`. (#55)
+- Limits for AI requests that operators can set: `AI_RATE_LIMIT_MAX` (20 a minute), `AI_RATE_LIMIT_WINDOW_MS`, `AI_MAX_CONCURRENT_REQUESTS` (8, or 2 with Codex) and `AI_MAX_TOKENS` (4,096 for an answer). (#44)
 
 ### Changed
 
-- The app opens in a dark theme built on new color tokens, no longer follows the system setting, and remembers the theme you choose. Exports follow the same colors.
-- Table editing moved to the 편집 tab of the detail panel. The toolbar became a second row that viewers do not see by default.
-- Relations are drawn from parent to child with `1 : N`, `1 : 1` and `N : M` badges.
-- Auto layout and Replace imports arrange tables in one group per domain.
-- The canvas can zoom out to 10%.
-- Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another. Restoring one, or opening a project, keeps the unsaved work that was on the canvas.
-- Pretendard and JetBrains Mono (SIL OFL 1.1) are bundled with the client.
-- Imports are limited to 1,000 tables, 500 columns per table, 20,000 columns and 5,000 relations, and JSON files to 5 MB. Larger projects and unsaved work that are already there still open.
-- The SQL export says how many default values it left out because they could not be checked for safety, such as `timezone('utc', now())`.
-- The server does not start while a password is still the `[SET_LOCALLY]` of `.env.example`, or on a Node.js version that it cannot run on.
+- The app opens in a dark theme built on new color tokens, no longer follows the system setting, and remembers the theme you choose. Exports follow the same colors. (#55)
+- Table editing moved to the 편집 tab of the detail panel. The toolbar became a second row that viewers do not see by default. (#55)
+- Relations are drawn from parent to child with `1 : N`, `1 : 1` and `N : M` badges. (#55)
+- Auto layout and Replace imports arrange tables in one group per domain. (#55)
+- The canvas can zoom out to 10%. (#55)
+- Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another. Restoring one, or opening a project, keeps the unsaved work that was on the canvas. (#55)
+- Pretendard and JetBrains Mono (SIL OFL 1.1) are bundled with the client. (#55)
+- Node.js 20, and Node.js 22 before 22.14, are no longer supported. The server says so and stops. (#51, #52, #57)
+- Imports are limited to 1,000 tables, 500 columns per table, 20,000 columns and 5,000 relations, and JSON files to 5 MB. Larger projects and unsaved work that are already there still open. (#44, #57)
+- SQL exports leave out default values that cannot be checked for safety, such as `timezone('utc', now())`, and write such types as `TEXT`. A message says how many default values are missing. The project and the JSON export keep them. (#44, #57)
+- Updated Vite 8.4.6, Vitest 5.1.2, TypeScript 6.0.3, Playwright 1.66.1, ESLint 10.17.0, Fastify 5.12.10, `better-sqlite3` 13.2.0, `dotenv` 18.0.10 and `@openai/codex-sdk` 0.180.0. (#44, #52, #53)
 
 ### Fixed
 
-- Smart Merge keeps every table when several on the canvas have the same name, for example `auth.users` and `shop.users`. It used to drop all but the first, without saying so, on any import.
-- Smart Merge no longer mixes up two columns of one table that have the same name, or no name yet, or where a new column takes the old name of a renamed one. Both columns got one id, and the project could not be opened again after saving.
-- Relations follow a column that `CHANGE COLUMN` renames, also when it is part of a foreign key.
-- PNG export no longer cuts off relation lines that run outside the tables.
-- Edits made less than a second before a reload are no longer lost.
-- Closing a dialog returns the keyboard focus to where it was.
-- Pressing Enter to finish a Korean, Japanese or Chinese word in a dialog no longer submits it as well.
-- Adding a table moves the canvas to it, and importing a JSON file fits the diagram into view.
-- While a relation is being added, the first column you pick is marked.
-- Moving through search results with the arrow keys keeps the current one in view.
+- Smart Merge keeps every table when several on the canvas have the same name, for example `auth.users` and `shop.users`. It used to drop all but the first, without saying so, on any import. (#56)
+- Smart Merge no longer mixes up two columns of one table that have the same name, or no name yet, or where a new column takes the old name of a renamed one. Both columns got one id, and the project could not be opened again after saving. (#56)
+- Relations follow a column that `CHANGE COLUMN` renames, also when it is part of a foreign key. (#56)
+- Save As no longer replaces another project that has the same name. (#44)
+- Undo after a save, and edits made while a save is running, count as unsaved changes. (#44)
+- Edits made less than a second before a reload are no longer lost. (#55)
+- Importing a JSON file while a saved project is open starts a new draft instead of changing that project. (#44)
+- DDL import keeps MySQL tables that have unique keys with a prefix length or escaped quotes in comments. It no longer creates tables from `#` comments or function bodies. (#44)
+- Very large DDL and long chains of relations no longer freeze or crash the page. (#44)
+- SQL exports quote reserved words such as `user` and `limit`, and Mermaid exports keep tables with Korean names apart. (#44)
+- PNG export no longer cuts off relation lines that run outside the tables, and scales very large diagrams down to a size that browsers can create. (#44, #55)
+- Projects with names of 101 to 120 characters can be opened and saved. (#44)
+- The unlock dialog says whether the password is wrong, there were too many attempts, or the server cannot be reached. (#44)
+- Closing a dialog returns the keyboard focus to where it was. (#55)
+- Pressing Enter to finish a Korean, Japanese or Chinese word in a dialog no longer submits it as well. (#55)
+- Adding a table moves the canvas to it, and importing a JSON file fits the diagram into view. (#55)
+- While a relation is being added, the first column you pick is marked. (#55)
+- Moving through search results with the arrow keys keeps the current one in view. (#55)
+- The nginx example loads on versions before 1.25.1 too. (#57)
+
+### Security
+
+- The server does not start while a password is still the public placeholder of `.env.example`, which used to work as the admin password. (#57)
+- Changing or removing a password signs out everyone who used it, at the next server start. (#44, #49)
+- Names, comments, types and default values in a schema can no longer add statements to SQL, DBML or Mermaid exports. (#44)
+- The AI proxy forwards only known fields, checks sizes, and no longer passes error text from the AI service to the browser. The schema is marked as untrusted data in the prompt. (#44, #49)
+- API responses are never cached, and forwarded headers are trusted only from a proxy on the same machine. (#44)
+- The nginx and systemd examples are stricter, and the dependency audit fails on moderate advisories. (#44)
 
 ## 0.1.0-alpha.2 — 2026-11-01
 
