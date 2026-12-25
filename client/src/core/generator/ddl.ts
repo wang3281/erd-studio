@@ -4,6 +4,8 @@ export type SQLDialect = "postgresql" | "mysql";
 
 export interface GenerateDDLOptions {
   dialect?: SQLDialect;
+  /** Called for every column whose default value is left out, because it is not known to be safe SQL. */
+  onDefaultOmitted?: (column: Column) => void;
 }
 
 export function normalizeSingleLineText(text: string): string {
@@ -479,7 +481,12 @@ function mapTypeToMysql(rawType: string): string {
   return type;
 }
 
-function formatColumn(col: Column, emitInlinePK: boolean, dialect: SQLDialect): string {
+function formatColumn(
+  col: Column,
+  emitInlinePK: boolean,
+  dialect: SQLDialect,
+  onDefaultOmitted?: (column: Column) => void,
+): string {
   const quotedName = quoteIdentifier(col.name, dialect);
   let type: string;
   let checkSuffix = "";
@@ -519,6 +526,8 @@ function formatColumn(col: Column, emitInlinePK: boolean, dialect: SQLDialect): 
         else if (defaultValue === "0") defaultValue = "FALSE";
       }
       parts.push(`DEFAULT ${defaultValue}`);
+    } else if (col.defaultValue.trim() !== "") {
+      onDefaultOmitted?.(col);
     }
   }
   if (checkSuffix) parts.push(checkSuffix);
@@ -539,7 +548,7 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     const useInlinePK = pkCols.length <= 1;
 
     const colDefs = entity.columns.map((col) =>
-      `  ${formatColumn(col, useInlinePK, dialect)}`,
+      `  ${formatColumn(col, useInlinePK, dialect, options.onDefaultOmitted)}`,
     );
 
     if (!useInlinePK) {

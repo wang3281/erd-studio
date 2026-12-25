@@ -196,6 +196,13 @@ describe("browser draft storage", () => {
     expect(await loadBrowserDraft()).toBeNull();
   });
 
+  it("keeps a draft that is larger than what can be imported", async () => {
+    const entities = Array.from({ length: 1_001 }, (_, i) => createEntity({ name: `t${i}` }));
+    await saveBrowserDraft({ ...sampleSchema(), entities }, { fromServerProject: false });
+    expect((await loadBrowserDraft())?.schema.entities).toHaveLength(1_001);
+    expect((await loadBrowserDraft())?.schema.entities).toHaveLength(1_001);
+  });
+
   it("degrades to a no-op when IndexedDB is unavailable", async () => {
     setDraftStorageFactory(null);
     expect(await saveBrowserDraft(sampleSchema(), { fromServerProject: false })).toBe(false);

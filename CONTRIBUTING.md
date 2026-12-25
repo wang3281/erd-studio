@@ -11,7 +11,7 @@ Thank you for helping improve ERD Studio. This project is currently an alpha, so
 
 ## Local checks
 
-Use Node.js 22 or 24.
+Use Node.js 22.14 or newer, or 24.
 
 ```bash
 cd client

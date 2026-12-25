@@ -498,6 +498,19 @@ describe("storage", () => {
     expect(getSizeProblem({ entities: many.slice(1), relations: [] })).toBeNull();
   });
 
+  it("opens a saved project that is larger than what can be imported", async () => {
+    const wide = createEntity({ name: "wide", columns: Array.from({ length: 501 }, (_, i) => createColumn({ name: `c${i}`, type: "INT" })) });
+    const schema = {
+      ...createSchema({ name: "big" }),
+      entities: [wide, ...Array.from({ length: 1_000 }, (_, i) => createEntity({ name: `t${i}` }))],
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ schema, updatedAt: "2026-11-01 00:00:00", version: 1 }))));
+
+    const loaded = await loadProject("big");
+    expect(loaded?.entities).toHaveLength(1_001);
+    expect(loaded?.entities[0].columns).toHaveLength(501);
+  });
+
   describe("SEC-05 JSON import validation & allowlist sanitization", () => {
     it("rejects viewport: null and invalid viewport shapes cleanly without throwing", async () => {
       const base = createSchema({ name: "vp-test" });

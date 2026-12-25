@@ -526,6 +526,23 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
     expect(mysqlDdl).toContain("perms SET('read','write')");
   });
 
+  it("reports every default value that it leaves out", () => {
+    const entity = createEntity({ name: "events" });
+    entity.columns = [
+      createColumn({ name: "id", type: "INT", defaultValue: "0" }),
+      createColumn({ name: "at", type: "TIMESTAMP", defaultValue: "timezone('utc', now())" }),
+      createColumn({ name: "note", type: "TEXT", defaultValue: " " }),
+    ];
+    const schema = { ...createSchema({ name: "S" }), entities: [entity] };
+    for (const dialect of ["postgresql", "mysql"] as const) {
+      const omitted: string[] = [];
+      const ddl = generateDDL(schema, { dialect, onDefaultOmitted: (column) => omitted.push(column.name) });
+      expect(omitted).toEqual(["at"]);
+      expect(ddl).not.toContain("timezone");
+      expect(ddl).toContain("DEFAULT 0");
+    }
+  });
+
   it("omits malicious or unsafe defaultValue payloads completely", () => {
     const payloads = [
       "0); DROP TABLE users; --",

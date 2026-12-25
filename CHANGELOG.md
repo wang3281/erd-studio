@@ -25,6 +25,9 @@ All notable changes will be documented in this file. The project follows Semanti
 - The canvas can zoom out to 10%.
 - Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another. Restoring one, or opening a project, keeps the unsaved work that was on the canvas.
 - Pretendard and JetBrains Mono (SIL OFL 1.1) are bundled with the client.
+- Imports are limited to 1,000 tables, 500 columns per table, 20,000 columns and 5,000 relations, and JSON files to 5 MB. Larger projects and unsaved work that are already there still open.
+- The SQL export says how many default values it left out because they could not be checked for safety, such as `timezone('utc', now())`.
+- The server does not start while a password is still the `[SET_LOCALLY]` of `.env.example`, or on a Node.js version that it cannot run on.
 
 ### Fixed
 
@@ -37,7 +40,6 @@ All notable changes will be documented in this file. The project follows Semanti
 - Pressing Enter to finish a Korean, Japanese or Chinese word in a dialog no longer submits it as well.
 - Adding a table moves the canvas to it, and importing a JSON file fits the diagram into view.
 - While a relation is being added, the first column you pick is marked.
-- A DDL import that is too large to be opened again is refused with the reason, instead of failing after it was saved.
 - Moving through search results with the arrow keys keeps the current one in view.
 
 ## 0.1.0-alpha.2 — 2026-11-01

@@ -6,7 +6,7 @@
 
 ## 소스 전용 squash 가져오기
 
-1. 루트 README에 기록된 client/server 검증과 High/Critical audit을 완료합니다.
+1. 루트 README에 기록된 client/server 검증과 의존성 audit(Moderate 이상)을 완료합니다.
 2. 검증된 작업 트리에서 추적 중이며 공개 대상으로 명시적으로 검토된 파일만 사용해 소스 archive를 만듭니다. `.git`, `.env*`, 데이터베이스, `artifacts/`, `node_modules/`, 빌드 결과물, 에디터 상태, 비공개 하네스 파일 및 인증정보는 제외합니다.
 3. archive 파일 목록을 검사하고 압축을 푼 archive에 비밀정보 스캔을 실행합니다.
 4. 공개 전 최종 검증을 위한 새로운 빈 비공개 저장소를 만듭니다.

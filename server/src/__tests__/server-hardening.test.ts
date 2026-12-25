@@ -12,6 +12,8 @@ import Fastify from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import {
   createServerApp,
+  describeUnsupportedNode,
+  findPlaceholderPassword,
   hashPasswordFingerprint,
   parseOptionalPositiveIntEnv,
   registerApiErrorHandler,
@@ -69,6 +71,19 @@ function waitWithAbort<T>(promise: Promise<T>, signal: AbortSignal, label: strin
     );
   });
 }
+
+test("passwords left as in .env.example are recognised", () => {
+  assert.equal(findPlaceholderPassword({ EDIT_PASSWORD: "[SET_LOCALLY]" }), "EDIT_PASSWORD");
+  assert.equal(findPlaceholderPassword({ EDIT_PASSWORD: "own", ADMIN_PASSWORD: " [SET_LOCALLY] " }), "ADMIN_PASSWORD");
+  assert.equal(findPlaceholderPassword({ EDIT_PASSWORD: "own", LITELLM_API_KEY: "[SET_LOCALLY]" }), undefined);
+});
+
+test("Node.js versions that better-sqlite3 cannot run on are named", () => {
+  assert.match(describeUnsupportedNode({ node: "22.13.1", napi: "9" }) ?? "", /22\.13\.1 is not supported.*22\.14/);
+  assert.match(describeUnsupportedNode({ node: "22.13.1" }) ?? "", /not supported/);
+  assert.equal(describeUnsupportedNode({ node: "22.14.0", napi: "10" }), undefined);
+  assert.equal(describeUnsupportedNode(process.versions), undefined);
+});
 
 test("F07: validateAppBaseUrl validates URL syntax, credentials, protocol, query/fragment, and production HTTPS", () => {
   assert.equal(validateAppBaseUrl(undefined), undefined);

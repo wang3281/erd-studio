@@ -7,6 +7,10 @@ const MAX_COORDINATE = 1_000_000;
 const MAX_ENTITY_DIMENSION = 100_000;
 const MIN_VIEWPORT_ZOOM = 1e-6;
 const MAX_VIEWPORT_ZOOM = 1_000;
+
+// What can be added to a diagram: by import, or in the editor. Work that the app
+// stored itself is opened whatever its size, because versions before
+// 0.1.0-alpha.3 had no such limits.
 const MAX_ENTITIES = 1_000;
 export const MAX_COLUMNS_PER_ENTITY = 500;
 const MAX_TOTAL_COLUMNS = 20_000;
@@ -166,7 +170,7 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
   } | null;
   const schema = data?.schema;
   if (!schema) return null;
-  const structureError = validateSchemaStructure(schema);
+  const structureError = validateSchemaStructure(schema, { limitSize: false });
   if (structureError) throw new Error(`Invalid project schema: ${structureError}`);
   const sanitizedSchema = sanitizeSchema(schema as ERDSchema);
   const validator = validatorFromResponse(res, data);
@@ -264,10 +268,13 @@ export function exportToJSON(schema: ERDSchema): string {
   return JSON.stringify(schema, null, 2);
 }
 
-export function importFromJSON(json: string): { schema: ERDSchema; error: string | null } {
+export function importFromJSON(
+  json: string,
+  options: { limitSize: boolean } = { limitSize: true },
+): { schema: ERDSchema; error: string | null } {
   try {
     const parsed = JSON.parse(json) as unknown;
-    const structureError = validateSchemaStructure(parsed);
+    const structureError = validateSchemaStructure(parsed, options);
     if (structureError) {
       return { schema: null as unknown as ERDSchema, error: structureError };
     }
@@ -330,10 +337,7 @@ export async function importFromJSONFile(
   return importFromJSON(text);
 }
 
-/**
- * Why a schema is too large to be opened again, or null. What is imported some
- * other way than from JSON has to be checked too, or it could be saved but never loaded.
- */
+/** Why a schema is larger than what can be imported, or null. */
 export function getSizeProblem({ entities, relations }: Pick<ERDSchema, "entities" | "relations">): string | null {
   if (entities.length > MAX_ENTITIES) return `Too many entities (maximum ${MAX_ENTITIES})`;
   if (relations.length > MAX_RELATIONS) return `Too many relations (maximum ${MAX_RELATIONS})`;
@@ -343,7 +347,7 @@ export function getSizeProblem({ entities, relations }: Pick<ERDSchema, "entitie
   return totalColumns > MAX_TOTAL_COLUMNS ? `Too many total columns (maximum ${MAX_TOTAL_COLUMNS})` : null;
 }
 
-function validateSchemaStructure(value: unknown): string | null {
+function validateSchemaStructure(value: unknown, { limitSize }: { limitSize: boolean }): string | null {
   if (!isPlainObject(value)) return "Invalid schema structure";
   if (value.version !== 1) return "Unsupported schema version";
   if (typeof value.name !== "string" || value.name.length === 0 || !Array.isArray(value.entities)) {
@@ -352,10 +356,10 @@ function validateSchemaStructure(value: unknown): string | null {
   if (value.relations !== undefined && !Array.isArray(value.relations)) {
     return "Invalid schema relations";
   }
-  if (value.entities.length > MAX_ENTITIES) {
+  if (limitSize && value.entities.length > MAX_ENTITIES) {
     return `Too many entities (maximum ${MAX_ENTITIES})`;
   }
-  if (Array.isArray(value.relations) && value.relations.length > MAX_RELATIONS) {
+  if (limitSize && Array.isArray(value.relations) && value.relations.length > MAX_RELATIONS) {
     return `Too many relations (maximum ${MAX_RELATIONS})`;
   }
   if (value.viewport !== undefined) {
@@ -393,11 +397,11 @@ function validateSchemaStructure(value: unknown): string | null {
     ) {
       return `Invalid entity geometry: ${valueEntity.name}`;
     }
-    if (valueEntity.columns.length > MAX_COLUMNS_PER_ENTITY) {
+    if (limitSize && valueEntity.columns.length > MAX_COLUMNS_PER_ENTITY) {
       return `Too many columns in entity ${valueEntity.name} (maximum ${MAX_COLUMNS_PER_ENTITY})`;
     }
     totalColumns += valueEntity.columns.length;
-    if (totalColumns > MAX_TOTAL_COLUMNS) {
+    if (limitSize && totalColumns > MAX_TOTAL_COLUMNS) {
       return `Too many total columns (maximum ${MAX_TOTAL_COLUMNS})`;
     }
     const columnIds = new Set<string>();

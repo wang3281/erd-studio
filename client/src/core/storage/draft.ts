@@ -209,7 +209,7 @@ export function isBlankDraft({ schema, fromServerProject }: Pick<BrowserDraft, "
 function parseDraft(key: string, value: unknown): BrowserDraft | null {
   const stored = (value ?? {}) as Partial<StoredDraft>;
   if (stored.format !== 1 || typeof stored.schemaJSON !== "string" || typeof stored.savedAt !== "string") return null;
-  const { schema, error } = importFromJSON(stored.schemaJSON);
+  const { schema, error } = importFromJSON(stored.schemaJSON, { limitSize: false });
   return error ? null : { key, schema, savedAt: stored.savedAt, fromServerProject: stored.fromServerProject === true };
 }
 
@@ -231,7 +231,7 @@ interface LoadOptions {
 
 /**
  * Read all drafts, newest first. Empty, invalid or corrupt records are removed
- * and left out, using the same validation as JSON import.
+ * and left out, using the same validation as JSON import except for its size limits.
  */
 export async function loadBrowserDrafts({ inUse, first }: LoadOptions = {}): Promise<BrowserDraft[]> {
   await collectPartingDrafts(inUse);
