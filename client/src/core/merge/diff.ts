@@ -48,17 +48,48 @@ function colFieldEqual(a: Column, b: Column, field: ColumnField): boolean {
   }
 }
 
-export function diffColumns(current: Column[], incoming: Column[]): ColumnDiff[] {
-  const curByKey = new Map<string, Column>();
-  for (const c of current) curByKey.set(normName(c.name), c);
+/**
+ * Finds the canvas column that each incoming column stands for. No canvas column
+ * is used twice, or the merged table would hold two columns with one id.
+ *
+ * What an ALTER leaves behind still carries the id of its canvas column, so ids
+ * go first. A column with such an id and another name was renamed: it keeps the
+ * id and is listed as added, and its canvas column as removed. The others are
+ * matched by name, the nth of a name with the nth free canvas column.
+ */
+function pairColumns(current: Column[], incoming: Column[]): Map<Column, Column> {
+  const pairs = new Map<Column, Column>();
+  const currentById = new Map(current.map((c) => [c.id, c]));
+  const taken = new Set<Column>();
+  for (const inc of incoming) {
+    const cur = currentById.get(inc.id);
+    if (!cur || taken.has(cur)) continue;
+    taken.add(cur);
+    if (normName(cur.name) === normName(inc.name)) pairs.set(inc, cur);
+  }
+  const freeByKey = new Map<string, Column[]>();
+  for (const cur of current) {
+    if (taken.has(cur)) continue;
+    const key = normName(cur.name);
+    const free = freeByKey.get(key);
+    if (free) free.push(cur);
+    else freeByKey.set(key, [cur]);
+  }
+  for (const inc of incoming) {
+    if (currentById.has(inc.id)) continue;
+    const cur = freeByKey.get(normName(inc.name))?.shift();
+    if (cur) pairs.set(inc, cur);
+  }
+  return pairs;
+}
 
-  const incomingKeys = new Set<string>();
+/** Lists the incoming columns in their order, then the canvas columns that are gone. */
+export function diffColumns(current: Column[], incoming: Column[]): ColumnDiff[] {
+  const pairs = pairColumns(current, incoming);
   const out: ColumnDiff[] = [];
 
   for (const inc of incoming) {
-    const key = normName(inc.name);
-    incomingKeys.add(key);
-    const cur = curByKey.get(key);
+    const cur = pairs.get(inc);
     if (!cur) {
       out.push({ kind: "added", incoming: inc });
       continue;
@@ -81,10 +112,9 @@ export function diffColumns(current: Column[], incoming: Column[]): ColumnDiff[]
     }
   }
 
+  const kept = new Set(pairs.values());
   for (const cur of current) {
-    if (!incomingKeys.has(normName(cur.name))) {
-      out.push({ kind: "removed", current: cur });
-    }
+    if (!kept.has(cur)) out.push({ kind: "removed", current: cur });
   }
 
   return out;
@@ -137,12 +167,17 @@ export function diffEntity(current: Entity | undefined, incoming: Entity | undef
   };
 }
 
+function columnRef(entityId: string, columnId: string): string {
+  return `${entityId}|${columnId}`;
+}
+
 interface RelationLookup {
   resolveEntityKey: (entityId: string) => string | undefined;
   resolveColumnKey: (entityId: string, columnId: string) => string | undefined;
 }
 
-function makeLookup(schema: ERDSchema): RelationLookup {
+/** `columnNames` holds the names that columns have after the merge, by `columnRef`, where they differ. */
+function makeLookup(schema: ERDSchema, columnNames?: ReadonlyMap<string, string>): RelationLookup {
   const eMap = new Map<string, Entity>();
   for (const e of schema.entities) eMap.set(e.id, e);
   const colMapByEntityId = new Map<string, Map<string, Column>>();
@@ -152,6 +187,8 @@ function makeLookup(schema: ERDSchema): RelationLookup {
       return e ? normName(e.name) : undefined;
     },
     resolveColumnKey: (entityId, columnId) => {
+      const newName = columnNames?.get(columnRef(entityId, columnId));
+      if (newName !== undefined) return normName(newName);
       const e = eMap.get(entityId);
       if (!e) return undefined;
       let colMap = colMapByEntityId.get(entityId);
@@ -166,6 +203,13 @@ function makeLookup(schema: ERDSchema): RelationLookup {
       return c ? normName(c.name) : undefined;
     },
   };
+}
+
+/** For relations that have no key of their own to be listed under. */
+function describeRelation(rel: Relation, lookup: RelationLookup): string {
+  const end = (entityId: string, columnId: string) =>
+    `${lookup.resolveEntityKey(entityId) ?? ""}.${lookup.resolveColumnKey(entityId, columnId) ?? ""}`;
+  return `${end(rel.sourceEntityId, rel.sourceColumnId)}->${end(rel.targetEntityId, rel.targetColumnId)}|${rel.cardinality}`;
 }
 
 export function relationKey(rel: Relation, lookup: RelationLookup): string | null {
@@ -285,21 +329,36 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   }
 
   // Relations: only ddl-source ones participate in diff. non-ddl are carried through at apply.
-  const currentLookup = makeLookup(current);
+  // A relation follows a column that the import renames.
+  const renamedColumns = new Map<string, string>();
+  const goneColumns = new Set<string>();
+  for (const d of entityDiffs) {
+    if (d.kind !== "modified") continue;
+    const incomingById = new Map(d.incomingEntity.columns.map((c) => [c.id, c]));
+    for (const c of d.columns) {
+      if (c.kind !== "removed" || !c.current) continue;
+      const ref = columnRef(d.currentEntity.id, c.current.id);
+      const renamedTo = incomingById.get(c.current.id);
+      if (renamedTo) renamedColumns.set(ref, renamedTo.name);
+      else goneColumns.add(ref);
+    }
+  }
+  const currentLookup = makeLookup(current, renamedColumns);
   const incomingLookup = makeLookup(incoming);
 
   const currentDdl = current.relations.filter((r) => r.source === "ddl");
   const incomingDdl = incoming.relations.filter((r) => r.source === "ddl");
 
-  const touchesShadowedEntity = (r: Relation) =>
-    shadowedEntityIds.has(r.sourceEntityId) || shadowedEntityIds.has(r.targetEntityId);
+  // Relations are matched by the names at both ends. The ones that names cannot
+  // tell apart are followed by id instead: a table or column without a name, a
+  // table that shares its name, or a second relation between the same columns.
   const currentByRelKey = new Map<string, Relation>();
-  const shadowedRelations: Array<{ key: string; rel: Relation }> = [];
+  const followedById: Array<{ key: string | null; rel: Relation }> = [];
   for (const r of currentDdl) {
-    const k = relationKey(r, currentLookup);
-    if (!k) continue;
-    if (touchesShadowedEntity(r)) shadowedRelations.push({ key: k, rel: r });
-    else if (!currentByRelKey.has(k)) currentByRelKey.set(k, r);
+    const key = relationKey(r, currentLookup);
+    const isShadowed = shadowedEntityIds.has(r.sourceEntityId) || shadowedEntityIds.has(r.targetEntityId);
+    if (key === null || isShadowed || currentByRelKey.has(key)) followedById.push({ key, rel: r });
+    else currentByRelKey.set(key, r);
   }
 
   const merged = mergedNameSets(current, incoming);
@@ -321,24 +380,21 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   }
 
   const relationDiffs: RelationDiff[] = [];
-  const incomingColKeysByEntity = new Map<Entity, Set<string>>();
-  for (const [index, { key, rel }] of shadowedRelations.entries()) {
-    // An import that repeats this relation means this line, unless one between
-    // the first tables of those names already stands for it.
-    if (incomingByRelKey.has(key) && !currentByRelKey.has(key)) {
+  const followedDiffs: RelationDiff[] = [];
+  for (const [index, { key, rel }] of followedById.entries()) {
+    // An import that repeats this relation means this line, unless another one
+    // already stands for it.
+    if (key !== null && incomingByRelKey.has(key) && !currentByRelKey.has(key)) {
       currentByRelKey.set(key, rel);
       continue;
     }
-    const endpointStays = (entityId: string, columnId: string) => {
-      if (shadowedEntityIds.has(entityId)) return true;
-      const entityKey = currentLookup.resolveEntityKey(entityId);
-      const columnKey = currentLookup.resolveColumnKey(entityId, columnId);
-      return entityKey !== undefined && columnKey !== undefined &&
-        partialEndpointStillValid(entityKey, columnKey, incomingByKey, incomingColKeysByEntity);
-    };
-    const stays = endpointStays(rel.sourceEntityId, rel.sourceColumnId) &&
-      endpointStays(rel.targetEntityId, rel.targetColumnId);
-    relationDiffs.push({ kind: stays ? "unchanged" : "removed", key: `${key}|#${index + 2}`, currentRelation: rel });
+    const isGone = goneColumns.has(columnRef(rel.sourceEntityId, rel.sourceColumnId)) ||
+      goneColumns.has(columnRef(rel.targetEntityId, rel.targetColumnId));
+    followedDiffs.push({
+      kind: isGone ? "removed" : "unchanged",
+      key: `${key ?? describeRelation(rel, currentLookup)}|#${index + 2}`,
+      currentRelation: rel,
+    });
   }
   for (const [k, payload] of incomingByRelKey) {
     const existing = currentByRelKey.get(k);
@@ -358,6 +414,7 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       });
     }
   }
+  const incomingColKeysByEntity = new Map<Entity, Set<string>>();
   for (const [k, rel] of currentByRelKey) {
     if (!incomingByRelKey.has(k)) {
       if (
@@ -370,6 +427,7 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       }
     }
   }
+  relationDiffs.push(...followedDiffs);
 
   const stats = {
     entitiesAdded: entityDiffs.filter((d) => d.kind === "added").length,

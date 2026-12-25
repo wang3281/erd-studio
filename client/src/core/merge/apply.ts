@@ -111,7 +111,7 @@ export function applyDiff(
       case "modified": {
         const cur = d.currentEntity;
         const inc = d.incomingEntity;
-        const mergedColumns = mergeColumns(cur.columns, inc.columns, d.columns);
+        const mergedColumns = mergeColumns(d.columns);
         const mergedEntity: Entity = {
           ...cur,
           // Use incoming name (DDL is SSOT for naming/casing).
@@ -279,29 +279,20 @@ export function applyDiff(
  * Merge columns inside a single entity:
  *  - unchanged → keep current Column (id preserved).
  *  - modified → start from current (id preserved), override mutable fields from incoming.
- *  - added → keep incoming Column (parser-generated id is fine).
+ *  - added → keep incoming Column. Its id is new, or that of the canvas column it renames.
  *  - removed → drop from output.
  *
- * Output ordering follows the incoming column order, with any remaining current-only
- * (already-removed) columns naturally absent. This means DDL-driven re-ordering takes effect.
+ * The diffs list the incoming columns in their order, so DDL-driven re-ordering takes effect.
  */
-function mergeColumns(currentCols: Column[], incomingCols: Column[], colDiffs: ColumnDiff[]): Column[] {
-  const currentByKey = new Map<string, Column>();
-  for (const c of currentCols) currentByKey.set(normName(c.name), c);
-
-  const diffByIncomingKey = new Map<string, ColumnDiff>();
-  for (const d of colDiffs) {
-    if (d.incoming) diffByIncomingKey.set(normName(d.incoming.name), d);
-  }
-
+function mergeColumns(colDiffs: ColumnDiff[]): Column[] {
   const out: Column[] = [];
-  for (const inc of incomingCols) {
-    const key = normName(inc.name);
-    const d = diffByIncomingKey.get(key);
-    const cur = currentByKey.get(key);
-    if (d?.kind === "unchanged" && cur) {
+  for (const { kind, current: cur, incoming: inc } of colDiffs) {
+    if (!inc) continue;
+    if (!cur) {
+      out.push(inc);
+    } else if (kind === "unchanged") {
       out.push(cur);
-    } else if (d?.kind === "modified" && cur) {
+    } else {
       out.push({
         ...cur,
         name: inc.name,
@@ -314,9 +305,6 @@ function mergeColumns(currentCols: Column[], incomingCols: Column[], colDiffs: C
         defaultValue: inc.defaultValue,
         comment: inc.comment !== undefined ? inc.comment : cur.comment,
       });
-    } else {
-      // added (or fallback)
-      out.push(inc);
     }
   }
   return out;

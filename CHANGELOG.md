@@ -29,6 +29,8 @@ All notable changes will be documented in this file. The project follows Semanti
 ### Fixed
 
 - Smart Merge keeps every table when several on the canvas have the same name, for example `auth.users` and `shop.users`. It used to drop all but the first, without saying so, on any import.
+- Smart Merge no longer mixes up two columns of one table that have the same name, or no name yet, or where a new column takes the old name of a renamed one. Both columns got one id, and the project could not be opened again after saving.
+- Relations follow a column that `CHANGE COLUMN` renames, also when it is part of a foreign key.
 - PNG export no longer cuts off relation lines that run outside the tables.
 - Edits made less than a second before a reload are no longer lost.
 - Closing a dialog returns the keyboard focus to where it was.
