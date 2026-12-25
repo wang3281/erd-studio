@@ -22,7 +22,7 @@ ERD Studio는 로컬 우선 방식의 시각적 데이터베이스 설계 도구
 
 ## 빠른 시작
 
-Node.js 22 또는 24를 지원합니다.
+Node.js 22.14 이상 또는 24를 지원합니다.
 
 ```bash
 git clone <your-fork-url>

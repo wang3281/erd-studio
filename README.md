@@ -22,7 +22,7 @@ The public example in [`examples/marketplace-platform.sql`](examples/marketplace
 
 ## Quick start
 
-Node.js 22 or 24 is supported.
+Node.js 22.14 or newer, or 24, is supported.
 
 ```bash
 git clone <your-fork-url>

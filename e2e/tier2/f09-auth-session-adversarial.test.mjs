@@ -284,6 +284,8 @@ test("T2-F09-08: startup password/TTL/codex guards fail closed and COOKIE_SECURE
   const badEnvs = [
     { label: "missing EDIT_PASSWORD", env: { EDIT_PASSWORD: undefined } },
     { label: "ADMIN_PASSWORD === EDIT_PASSWORD", env: { EDIT_PASSWORD: "dup", ADMIN_PASSWORD: "dup" } },
+    { label: "EDIT_PASSWORD left as in .env.example", env: { EDIT_PASSWORD: "[SET_LOCALLY]" } },
+    { label: "ADMIN_PASSWORD left as in .env.example", env: { ADMIN_PASSWORD: "[SET_LOCALLY]" } },
     { label: "AI_PROVIDER=codex without ADMIN_PASSWORD", env: { AI_PROVIDER: "codex", ADMIN_PASSWORD: undefined } },
     { label: "AI_PROVIDER=codex on 0.0.0.0", env: { AI_PROVIDER: "codex", ADMIN_PASSWORD: "adm", HOST: "0.0.0.0" } },
     { label: "EDITOR_SESSION_TTL_HOURS=0", env: { EDITOR_SESSION_TTL_HOURS: "0" } },

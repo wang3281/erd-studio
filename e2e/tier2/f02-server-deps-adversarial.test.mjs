@@ -95,11 +95,11 @@ test("T2-F02-04: server lockfile cryptographic integrity and HTTPS registry hygi
   assert.deepEqual(badEntries, [], "Lockfile integrity/resolved violations in server/package-lock.json");
 });
 
-test("T2-F02-05: Node 22+ engine, upgraded majors, allowScripts pin, and deferred major guard", () => {
+test("T2-F02-05: Node 22.14+ engine, upgraded majors, allowScripts pin, and deferred major guard", () => {
   const pkg = readJson(pkgPath);
   const lock = readJson(lockPath);
 
-  assert.equal(pkg.engines?.node, ">=22", "server/package.json must require engines.node >=22");
+  assert.equal(pkg.engines?.node, ">=22.14", "server/package.json must require the first Node.js 22 that better-sqlite3 13 runs on");
   const betterSqliteVer = getTopLevelVersion(lock, "better-sqlite3");
   assert.ok(betterSqliteVer && parseSemver(betterSqliteVer).major >= 13, "better-sqlite3 must be >= 13");
   assert.equal(

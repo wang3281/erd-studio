@@ -13,7 +13,7 @@
     "test": "node scripts/run-tests.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.14"
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.3.1",

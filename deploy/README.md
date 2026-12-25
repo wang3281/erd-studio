@@ -4,7 +4,7 @@ ERD Studio's supported alpha deployment is a static Vite build and one Fastify/S
 
 1. Build `client/` and publish `client/dist/` as the nginx document root.
 2. Build `server/` and run it as an unprivileged service on loopback.
-3. Store the SQLite database outside the source tree with service-account-only permissions.
+3. Store the SQLite database outside the source tree with service-account-only permissions. The systemd unit can write only to `/var/lib/erd`, so set `DB_PATH=/var/lib/erd/erd.db` with it.
 4. Set `NODE_ENV=production`, an HTTPS `APP_BASE_URL`, and `COOKIE_SECURE=true`.
 5. Keep `PROJECT_READ_ACCESS=private` unless every saved schema is intentionally public.
 6. Replace all placeholders in `nginx/erd.conf`, install a trusted certificate, run `nginx -t`, and only then reload nginx.

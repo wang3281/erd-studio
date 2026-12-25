@@ -10,7 +10,7 @@ Project reads are private by default:
 
 | Method | Path | Access |
 |---|---|---|
-| GET | `/healthz` | Anonymous |
+| GET | `/healthz` | Anonymous, on the server's own port only. The nginx template does not pass it on |
 | POST | `/api/auth/login` | Same-origin password login |
 | GET | `/api/auth/me` | Anonymous session summary |
 | POST | `/api/auth/editor/logout` | Same-origin editor-session logout |
@@ -44,11 +44,15 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 | `LITELLM_API_KEY` | unset | Upstream credential |
 | `LITELLM_MODEL` | unset | Optional server-enforced model |
 | `CODEX_MODEL` | Codex default | Optional local subscription model |
+| `AI_RATE_LIMIT_MAX` | `20` | AI requests that one person can send per window |
+| `AI_RATE_LIMIT_WINDOW_MS` | `60000` | Length of that window |
+| `AI_MAX_CONCURRENT_REQUESTS` | `8`, or `2` with Codex | AI requests that run at the same time |
+| `AI_MAX_TOKENS` | `4096` | Most tokens that an answer can have |
 | `GITHUB_OAUTH_CLIENT_ID` | unset | GitHub OAuth application ID |
 | `GITHUB_OAUTH_CLIENT_SECRET` | unset | GitHub OAuth secret |
 | `LOG_LEVEL` | `info` | Fastify log level |
 
-Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`.
+Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`.
 
 ## Run and verify
 
@@ -66,7 +70,7 @@ For production, build first and run `node --enable-source-maps dist/index.js` as
 
 ## SQLite lifecycle
 
-Startup creates the additive `editor_sessions` table and index with short `CREATE TABLE/INDEX IF NOT EXISTS` statements. No project rows are rewritten or backfilled. Rolling back to an older binary can leave the table in place without affecting project data; newly issued editor sessions will no longer be recognized. Remove the table only during an intentional offline cleanup.
+Startup creates the additive `editor_sessions` table and index with short `CREATE TABLE/INDEX IF NOT EXISTS` statements, and adds its `password_fingerprint` column when it is missing. No project rows are rewritten or backfilled. Editor and admin sessions without a fingerprint, or with that of a password that has changed since, are removed, so everyone unlocks once more after the upgrade from `0.1.0-alpha.2`. Rolling back to an older binary can leave the table in place without affecting project data. Remove the table only during an intentional offline cleanup.
 
 Use SQLite's online backup mechanism for live backups, for example:
 

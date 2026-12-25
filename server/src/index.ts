@@ -58,6 +58,20 @@ export function hashPasswordFingerprint(role: EditorRole, password: string): str
   return scryptSync(Buffer.from(password, "utf8"), `erd-editor-password-v1:${role}`, 32).toString("hex");
 }
 
+/** What .env.example has in place of a password. It is public, so it must not work as one. */
+const PASSWORD_PLACEHOLDER = "[SET_LOCALLY]";
+
+export function findPlaceholderPassword(env: Record<string, string | undefined>): string | undefined {
+  return ["EDIT_PASSWORD", "ADMIN_PASSWORD"].find((name) => env[name]?.trim() === PASSWORD_PLACEHOLDER);
+}
+
+/** better-sqlite3 is built for Node-API 10. Without it the process ends in a segmentation fault. */
+export function describeUnsupportedNode(versions: { node: string; napi?: string }): string | undefined {
+  return Number(versions.napi) >= 10
+    ? undefined
+    : `Node.js ${versions.node} is not supported. Use Node.js 22.14 or newer, or 24.`;
+}
+
 export function parseOptionalPositiveIntEnv(name: string, raw: string | undefined): number | undefined {
   if (raw === undefined || raw === "") return undefined;
   const trimmed = raw.trim();
@@ -266,6 +280,12 @@ function isMainEntrypoint(): boolean {
 }
 
 async function startServerFromEnv(): Promise<void> {
+  const unsupportedNode = describeUnsupportedNode(process.versions);
+  if (unsupportedNode) {
+    console.error(unsupportedNode);
+    process.exit(1);
+  }
+
   await import("dotenv/config");
 
   const PORT = Number(process.env.PORT ?? 3001);
@@ -289,6 +309,12 @@ async function startServerFromEnv(): Promise<void> {
 
   if (!EDIT_PASSWORD) {
     console.error("EDIT_PASSWORD env var is required");
+    process.exit(1);
+  }
+
+  const placeholder = findPlaceholderPassword(process.env);
+  if (placeholder) {
+    console.error(`${placeholder} is still the placeholder from .env.example. Set a password of your own, or remove an ADMIN_PASSWORD you do not need.`);
     process.exit(1);
   }
 

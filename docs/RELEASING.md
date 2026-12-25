@@ -4,7 +4,7 @@ The current development repository may contain private history and local-only to
 
 ## Source-only squash import
 
-1. Complete the client/server verification and High/Critical audits documented in the root README.
+1. Complete the client/server verification and the dependency audits (moderate or higher) documented in the root README.
 2. Build a source archive from the verified working tree using only tracked and explicitly reviewed public files. Exclude `.git`, `.env*`, databases, `artifacts/`, `node_modules/`, build output, editor state, private harness files, and credentials.
 3. Inspect the archive file list and run secret scanning against the extracted archive.
 4. Create a new empty private repository for the final pre-public verification.

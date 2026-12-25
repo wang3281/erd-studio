@@ -182,7 +182,8 @@ export function Toolbar({
   };
 
   const handleExportDDL = (dialect: SQLDialect) => {
-    const ddl = generateDDL(state.schema, { dialect });
+    let omitted = 0;
+    const ddl = generateDDL(state.schema, { dialect, onDefaultOmitted: () => { omitted++; } });
     const blob = new Blob([ddl], { type: "text/sql" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -191,6 +192,12 @@ export function Toolbar({
     anchor.click();
     URL.revokeObjectURL(url);
     closeExportMenuAndRestoreFocus();
+    if (omitted > 0) {
+      onNotify?.(
+        `The SQL file leaves out ${omitted} default ${omitted === 1 ? "value" : "values"} that could not be checked for safety. The project keeps ${omitted === 1 ? "it" : "them"}.`,
+        "warning",
+      );
+    }
   };
 
   const handleExportMermaid = () => {

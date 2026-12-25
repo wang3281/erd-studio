@@ -14,6 +14,7 @@ WorkingDirectory=/opt/erd-server
 # 모든 비밀(EDIT_PASSWORD, ADMIN_PASSWORD, LITELLM_API_KEY, GITHUB_OAUTH_CLIENT_SECRET)은 이 파일에만 둔다. 0600 권한.
 EnvironmentFile=/etc/erd/erd-api.env
 Environment=NODE_ENV=production
+# 이 서비스는 /var/lib/erd에만 쓸 수 있다. 위 파일에 DB_PATH=/var/lib/erd/erd.db를 지정한다.
 
 ExecStart=/usr/bin/node --enable-source-maps dist/index.js
 Restart=on-failure

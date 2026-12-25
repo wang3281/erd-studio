@@ -12,7 +12,7 @@
 
 | Method | Path | 접근 권한 |
 |---|---|---|
-| GET | `/healthz` | 익명 |
+| GET | `/healthz` | 익명. 서버 자체 port에서만 열리며 nginx 템플릿은 전달하지 않음 |
 | POST | `/api/auth/login` | 동일 출처 비밀번호 로그인 |
 | GET | `/api/auth/me` | 익명 세션 요약 |
 | POST | `/api/auth/editor/logout` | 동일 출처 편집자 세션 로그아웃 |
@@ -46,11 +46,15 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 | `LITELLM_API_KEY` | 미설정 | upstream 인증정보 |
 | `LITELLM_MODEL` | 미설정 | 서버에서 강제할 선택적 model |
 | `CODEX_MODEL` | Codex 기본값 | 선택적 로컬 subscription model |
+| `AI_RATE_LIMIT_MAX` | `20` | 한 사람이 정해진 시간 안에 보낼 수 있는 AI 요청 수 |
+| `AI_RATE_LIMIT_WINDOW_MS` | `60000` | 위 제한을 적용하는 시간(ms) |
+| `AI_MAX_CONCURRENT_REQUESTS` | `8`, Codex는 `2` | 동시에 실행하는 AI 요청 수 |
+| `AI_MAX_TOKENS` | `4096` | 응답 하나의 최대 토큰 수 |
 | `GITHUB_OAUTH_CLIENT_ID` | 미설정 | GitHub OAuth application ID |
 | `GITHUB_OAUTH_CLIENT_SECRET` | 미설정 | GitHub OAuth secret |
 | `LOG_LEVEL` | `info` | Fastify log level |
 
-운영 모드는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다.
+운영 모드는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다. 비밀번호가 `.env.example`의 `[SET_LOCALLY]` 그대로이면 어떤 모드에서도 시작되지 않습니다.
 
 ## 실행과 검증
 
@@ -68,7 +72,7 @@ npm run build
 
 ## SQLite 수명주기
 
-서버 시작 시 짧은 `CREATE TABLE/INDEX IF NOT EXISTS` 문으로 additive `editor_sessions` 테이블과 인덱스를 생성합니다. 프로젝트 row는 다시 쓰거나 backfill하지 않습니다. 이전 binary로 rollback해도 테이블을 그대로 둘 수 있으며 프로젝트 데이터에는 영향을 주지 않습니다. 새로 발급된 편집자 세션은 이전 binary에서 인식되지 않습니다. 의도적인 offline 정리 작업에서만 테이블을 제거하세요.
+서버 시작 시 짧은 `CREATE TABLE/INDEX IF NOT EXISTS` 문으로 additive `editor_sessions` 테이블과 인덱스를 생성하고, `password_fingerprint` 컬럼이 없으면 추가합니다. 프로젝트 row는 다시 쓰거나 backfill하지 않습니다. fingerprint가 없거나 비밀번호가 바뀐 편집자·관리자 세션은 삭제하므로, `0.1.0-alpha.2`에서 업그레이드하면 모두 한 번씩 다시 잠금을 해제해야 합니다. 이전 binary로 rollback해도 테이블을 그대로 둘 수 있으며 프로젝트 데이터에는 영향을 주지 않습니다. 의도적인 offline 정리 작업에서만 테이블을 제거하세요.
 
 실시간 백업에는 SQLite 온라인 백업 기능을 사용하세요.
 

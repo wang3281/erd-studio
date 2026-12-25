@@ -6,7 +6,7 @@ ERD Studio가 알파 단계에서 지원하는 배포 구성은 HTTPS reverse pr
 
 1. `client/`를 빌드하고 `client/dist/`를 nginx document root로 배포합니다.
 2. `server/`를 빌드하고 loopback에서 비특권 서비스로 실행합니다.
-3. SQLite 데이터베이스는 소스 트리 밖에 저장하고 서비스 계정만 접근할 수 있도록 권한을 설정합니다.
+3. SQLite 데이터베이스는 소스 트리 밖에 저장하고 서비스 계정만 접근할 수 있도록 권한을 설정합니다. systemd unit은 `/var/lib/erd`에만 쓸 수 있으므로 함께 쓸 때는 `DB_PATH=/var/lib/erd/erd.db`를 지정합니다.
 4. `NODE_ENV=production`, HTTPS `APP_BASE_URL`, `COOKIE_SECURE=true`를 설정합니다.
 5. 저장된 모든 스키마를 의도적으로 공개하는 경우가 아니라면 `PROJECT_READ_ACCESS=private`을 유지합니다.
 6. `nginx/erd.conf`의 모든 placeholder를 교체하고 신뢰할 수 있는 인증서를 설치한 뒤 `nginx -t`를 실행하세요. 검사가 성공한 경우에만 nginx를 reload합니다.
