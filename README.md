@@ -12,7 +12,9 @@ ERD Studio is a local-first visual database design tool. Paste MySQL or PostgreS
 
 - Parse `CREATE TABLE`, `ALTER TABLE`, foreign keys, comments, uniqueness, nullability, and auto-increment metadata.
 - Smart Merge preserves existing entity IDs, positions, manual relations, and tables outside the incoming DDL.
-- Navigate large models with `Cmd/Ctrl+K`, table/column search, keyboard selection, and semantic low-zoom rendering.
+- Read a large schema one step at a time: filter by business domain, let the zoom level decide how much of each table is shown, and select a table to light up only its parents and children.
+- Find the shortest join path between two tables with `Shift`+click, and jump anywhere with `Cmd/Ctrl+K` by physical name, logical name, or column.
+- Share exactly what you see. The address bar always describes the current view, and teammates who open the link get the same focus, filter, and camera.
 - Export PostgreSQL, MySQL, DBML, Mermaid, PNG, and lossless ERD Studio JSON.
 - Work entirely in the browser, or add the optional Fastify/SQLite server for shared projects and AI relation suggestions.
 
@@ -44,6 +46,44 @@ npm run dev
 ```
 
 Vite proxies `/api` to `http://localhost:3001` during development.
+
+## Reading and sharing a schema
+
+An empty canvas offers a seven-table e-commerce sample (`이커머스 샘플 보기`) to try all of this without importing anything.
+
+| To | Do |
+|---|---|
+| Show one business domain | Pick chips in the left sidebar. Domains are guessed from table names and comments; set `Domain` in a table's 편집 (edit) tab to override. |
+| Hide single tables | Clear their checkbox in the sidebar. |
+| Change the amount of detail | Zoom: names below 50%, keys and status columns up to 100%, every column with its type above. Or pin a level with 간략 / PK·FK / 전체. |
+| Focus on a table | Click it. Its details open on the right, related tables stay bright, and everything else is dimmed. |
+| Find a join path | `Shift`+click two tables, or start from 관계 흐름 (relations) in the right panel. |
+| Share the view | 공유 (share) copies the current link. Save the project to the server first, or nobody else can open it. |
+
+The link uses readable query parameters, so it can also be written by hand:
+
+```
+https://erd.example.com/?project=shop&domain=order&focus=orders&depth=1&zoom=85
+```
+
+| Parameter | Meaning |
+|---|---|
+| `project` | Saved project to open. Private projects ask for the password first. |
+| `domain` | Domains to show, comma-separated: `member`, `order`, `product`, `delivery`, `system`, `etc`, or a custom label. |
+| `focus`, `depth` | Selected table, and how many relations away stays bright (1–3). |
+| `relation` | Selected line instead of a table: `relation=orders,user_id,users,id`. |
+| `zoom`, `x`, `y` | Zoom in percent, and the point at the middle of the canvas. |
+| `mode`, `line` | `overview`, `keys` or `full`; `line=crow` for crow's foot. |
+| `hide` / `only` | Tables left out, or the only ones shown. |
+| `path` | Two tables to join, as in `path=users,discount_coupons`. |
+| `inferred` | `1` also shows inferred relations. |
+| `sample` | `ecommerce` opens the built-in sample instead of a project. |
+
+When two tables have the same name, the second one is written `users~2`.
+
+Links contain table names. Treat them like the schema itself when posting them outside your team.
+
+With the server running, people who have the same project open see each other's avatars. Presence is kept in memory for under a minute, and names are whatever each person typed under 초대 (invite), or their OAuth display name.
 
 ## Security defaults
 
@@ -79,7 +119,10 @@ CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2
 - Shared editor/admin passwords are instance-wide; per-user project ACLs are not included.
 - DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement.
 - Smart Merge is partial by design and never deletes tables omitted from the incoming DDL. Use Replace for a full replacement.
-- Changes not yet saved to the server are backed up in this browser's IndexedDB (one draft slot) and offered for restore on the next visit; the backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
-- A restored draft opens as a new draft; use Save As to store it on the server. If several tabs edit at once, the last write wins the browser backup.
+- Changes not yet saved to the server are backed up in this browser and offered for restore on the next visit. Every tab keeps its own backup, and work in a tab that is still open is not offered elsewhere (this needs HTTPS or localhost). The ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
+- A restored draft opens as a new draft; use Save As to store it on the server. Unsaved edits that a restored draft or an opened project replaces stay on offer.
+- Domain grouping is a guess for names it does not know, and those tables land in 기타 (other).
+
+The client bundles the [Pretendard](https://github.com/orioncactus/pretendard) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) fonts, both under the SIL Open Font License 1.1, so no font is fetched from a third party.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and the [Apache-2.0 license](LICENSE).

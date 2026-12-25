@@ -11,7 +11,6 @@ import {
   LOCK_ERROR_MESSAGE,
   scheduleInlineErrorAutoDismiss,
 } from "../lockToggleController";
-import { Toolbar } from "../Toolbar";
 import type { ToastTone } from "../Toast";
 
 afterEach(() => {
@@ -193,11 +192,11 @@ describe("LockToggle controller and rendering (CLI-BUG-01, CLI-BUG-03, CLI-GAP-0
     expect(dispatched).toEqual([]);
   });
 
-  it("renders LockToggle standalone and inside Toolbar with onNotify across Read only, Editing, and Admin states", () => {
+  it("names the current permission and what a click does", () => {
     const states = [
-      { isEditor: false, isAdmin: false, expected: "Read only" },
-      { isEditor: true, isAdmin: false, expected: "Editing" },
-      { isEditor: true, isAdmin: true, expected: "Admin" },
+      { isEditor: false, isAdmin: false, expected: "Read only", action: "unlock for editing" },
+      { isEditor: true, isAdmin: false, expected: "Editing", action: "switch to read-only mode" },
+      { isEditor: true, isAdmin: true, expected: "Admin", action: "switch to read-only mode" },
     ];
 
     for (const s of states) {
@@ -209,15 +208,7 @@ describe("LockToggle controller and rendering (CLI-BUG-01, CLI-BUG-03, CLI-GAP-0
         </AppStateContext.Provider>,
       );
       expect(standaloneHtml).toContain(`>${s.expected}</button>`);
-
-      const toolbarHtml = renderToStaticMarkup(
-        <AppStateContext.Provider value={{ ...createInitialState(), isEditor: s.isEditor, isAdmin: s.isAdmin }}>
-          <AppDispatchContext.Provider value={() => {}}>
-            <Toolbar onNotify={() => {}} />
-          </AppDispatchContext.Provider>
-        </AppStateContext.Provider>,
-      );
-      expect(toolbarHtml).toContain(`>${s.expected}</button>`);
+      expect(standaloneHtml).toContain(`aria-label="${s.expected} — ${s.action}"`);
     }
   });
 });

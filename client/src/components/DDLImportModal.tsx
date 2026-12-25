@@ -1,14 +1,14 @@
 import { useState, useMemo } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { parseDDL } from "../core/parser/index";
-import { layoutGrid } from "../core/layout/index";
+import { layoutByDomain } from "../core/layout/domain";
 import { recalcEntityDimensions } from "../canvas/measure";
-import { createViewportToFit } from "../canvas/viewport";
 import { ModalFrame } from "./ModalFrame";
 import { DiffPreviewModal } from "./DiffPreviewModal";
 import { diffSchema, isAllUnchanged, prepareSmartMergeInput } from "../core/merge";
 import type { ERDSchema } from "../core/model/types";
 import type { SchemaDiff } from "../core/merge";
+import { getSizeProblem } from "../core/storage/index";
 import { canApplyDDLImport } from "./ddlImportState";
 
 const SAMPLE_DDL = `CREATE TABLE users (
@@ -29,14 +29,14 @@ CREATE TABLE orders (
 
 type ImportMode = "replace" | "smartMerge";
 
-export function DDLImportModal() {
+export function DDLImportModal({ onImported }: { onImported: () => void }) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const [ddl, setDDL] = useState("");
   const [mode, setMode] = useState<ImportMode>("smartMerge");
   const [showExample, setShowExample] = useState(false);
   const [pending, setPending] = useState<{ incoming: ERDSchema; diff: SchemaDiff } | null>(null);
-  const [smartMergeNotice, setSmartMergeNotice] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
 
   const preview = useMemo(() => {
     if (!ddl.trim()) return null;
@@ -45,31 +45,25 @@ export function DDLImportModal() {
 
   if (!state.ui.showDDLModal) return null;
 
-  const fitViewportToSchema = (entities: ERDSchema["entities"]) => {
-    const canvas = document.querySelector(".canvas-container canvas");
-    const rect = canvas?.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) {
-      dispatch({
-        type: "SET_VIEWPORT",
-        viewport: createViewportToFit(entities, rect.width, rect.height),
-      });
-    }
-  };
-
   const handleImport = () => {
     if (!preview || !canApplyDDLImport(state.isEditor, preview)) return;
-    setSmartMergeNotice(null);
+    setImportNotice(null);
     const normalized = preview.schema.entities.map(recalcEntityDimensions);
 
     if (mode === "replace") {
       if (normalized.length === 0 && preview.alters.length > 0) {
-        setSmartMergeNotice("ALTER-only imports require Smart Merge.");
+        setImportNotice("ALTER-only imports require Smart Merge.");
         return;
       }
-      const laid = layoutGrid(normalized);
+      const problem = getSizeProblem({ entities: normalized, relations: preview.schema.relations });
+      if (problem) {
+        setImportNotice(problem);
+        return;
+      }
+      const laid = layoutByDomain(normalized, preview.schema.relations);
       const schema = { ...preview.schema, entities: laid };
       dispatch({ type: "IMPORT_SCHEMA", schema });
-      fitViewportToSchema(schema.entities);
+      onImported();
       closeAll();
       return;
     }
@@ -87,7 +81,7 @@ export function DDLImportModal() {
     });
     diff.warnings.unshift(...prepared.warnings);
     if (isAllUnchanged(diff)) {
-      setSmartMergeNotice("No changes detected — your diagram already matches this DDL.");
+      setImportNotice("No changes detected — your diagram already matches this DDL.");
       return;
     }
     setPending({ incoming: prepared.incoming, diff });
@@ -95,8 +89,14 @@ export function DDLImportModal() {
 
   const handleApplyMerge = (mergedSchema: ERDSchema) => {
     if (!state.isEditor) return;
+    const problem = getSizeProblem(mergedSchema);
+    if (problem) {
+      setPending(null);
+      setImportNotice(problem);
+      return;
+    }
     dispatch({ type: "APPLY_SCHEMA_DIFF", schema: mergedSchema });
-    fitViewportToSchema(mergedSchema.entities);
+    onImported();
     closeAll();
   };
 
@@ -105,7 +105,7 @@ export function DDLImportModal() {
     setDDL("");
     setShowExample(false);
     setPending(null);
-    setSmartMergeNotice(null);
+    setImportNotice(null);
   };
 
   if (pending) {
@@ -198,8 +198,8 @@ export function DDLImportModal() {
         </div>
       )}
 
-      {smartMergeNotice && (
-        <p className="dialog-message" role="status">{smartMergeNotice}</p>
+      {importNotice && (
+        <p className="dialog-message" role="status">{importNotice}</p>
       )}
 
       <div className="modal-footer">

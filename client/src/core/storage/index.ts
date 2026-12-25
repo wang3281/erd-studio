@@ -1,3 +1,4 @@
+import { MAX_DOMAIN_LENGTH } from "../model/domains";
 import type { Cardinality, Column, ERDSchema, Entity, EntityStatus, Relation } from "../model/types";
 
 export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
@@ -7,7 +8,7 @@ const MAX_ENTITY_DIMENSION = 100_000;
 const MIN_VIEWPORT_ZOOM = 1e-6;
 const MAX_VIEWPORT_ZOOM = 1_000;
 const MAX_ENTITIES = 1_000;
-const MAX_COLUMNS_PER_ENTITY = 500;
+export const MAX_COLUMNS_PER_ENTITY = 500;
 const MAX_TOTAL_COLUMNS = 20_000;
 const MAX_RELATIONS = 5_000;
 
@@ -104,13 +105,13 @@ function validatorFromResponse(
   return parseETag(res.headers.get("ETag")) ?? validatorFromMeta(data?.updatedAt, data?.version);
 }
 
-async function request(path: string, init: RequestInit = {}): Promise<Response> {
+async function request(path: string, init: RequestInit = {}, announceAuthFailure = true): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
-  if (res.status === 401) {
+  if (res.status === 401 && announceAuthFailure) {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("erd-auth-fail", { detail: { scope: "editor" } }));
     }
@@ -144,8 +145,14 @@ export async function listProjects(): Promise<ProjectMeta[]> {
   return projects;
 }
 
-export async function loadProject(name: string): Promise<ERDSchema | null> {
-  const res = await request(`/api/projects/${encodeURIComponent(name)}`);
+export interface LoadProjectOptions {
+  /** Report a missing session only to the caller, for people who never had one. */
+  quietAuthFailure?: boolean;
+}
+
+export async function loadProject(name: string, options: LoadProjectOptions = {}): Promise<ERDSchema | null> {
+  const res = await request(`/api/projects/${encodeURIComponent(name)}`, {}, !options.quietAuthFailure);
+  if (res.status === 401 && options.quietAuthFailure) throw new StorageAuthError();
   if (res.status === 404) {
     loadedProjectVersions.delete(name);
     listedProjectVersions.delete(name);
@@ -323,6 +330,19 @@ export async function importFromJSONFile(
   return importFromJSON(text);
 }
 
+/**
+ * Why a schema is too large to be opened again, or null. What is imported some
+ * other way than from JSON has to be checked too, or it could be saved but never loaded.
+ */
+export function getSizeProblem({ entities, relations }: Pick<ERDSchema, "entities" | "relations">): string | null {
+  if (entities.length > MAX_ENTITIES) return `Too many entities (maximum ${MAX_ENTITIES})`;
+  if (relations.length > MAX_RELATIONS) return `Too many relations (maximum ${MAX_RELATIONS})`;
+  const wide = entities.find((entity) => entity.columns.length > MAX_COLUMNS_PER_ENTITY);
+  if (wide) return `Too many columns in entity ${wide.name} (maximum ${MAX_COLUMNS_PER_ENTITY})`;
+  const totalColumns = entities.reduce((total, entity) => total + entity.columns.length, 0);
+  return totalColumns > MAX_TOTAL_COLUMNS ? `Too many total columns (maximum ${MAX_TOTAL_COLUMNS})` : null;
+}
+
 function validateSchemaStructure(value: unknown): string | null {
   if (!isPlainObject(value)) return "Invalid schema structure";
   if (value.version !== 1) return "Unsupported schema version";
@@ -493,6 +513,9 @@ function sanitizeEntity(entity: Entity): Entity {
   }
   if (isEntityStatus(entity.status)) {
     sanitized.status = entity.status;
+  }
+  if (typeof entity.domain === "string" && entity.domain.trim()) {
+    sanitized.domain = entity.domain.trim().slice(0, MAX_DOMAIN_LENGTH);
   }
   return sanitized;
 }

@@ -1,17 +1,22 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { createColumn } from "../core/model/factory";
+import { DOMAIN_SUGGESTIONS, MAX_DOMAIN_LENGTH, resolveDomains } from "../core/model/domains";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { COLORS } from "../canvas/constants";
+import { MAX_COLUMNS_PER_ENTITY } from "../core/storage/index";
 
 export function EntityEditor({ entityId }: { entityId: string }) {
   const state = useAppState();
   const dispatch = useAppDispatch();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [columnSearch, setColumnSearch] = useState({ entityId, value: "" });
+  const domainListId = useId();
   const entity = state.schema.entities.find((e) => e.id === entityId);
 
   if (!entity) return null;
+  const autoDomain = resolveDomains(state.schema.entities.map((item) =>
+    item.id === entityId ? { ...item, domain: undefined } : item)).get(entityId)?.label;
   const canEdit = state.isEditor;
   const columnQuery = columnSearch.entityId === entityId ? columnSearch.value : "";
   const normalizedQuery = columnQuery.trim().toLocaleLowerCase();
@@ -57,6 +62,19 @@ export function EntityEditor({ entityId }: { entityId: string }) {
             onChange={(e) => dispatch({ type: "UPDATE_ENTITY", entityId, changes: { comment: e.target.value || undefined } })}
           />
         </label>
+        <label>
+          Domain (도메인)
+          <input
+            value={entity.domain ?? ""}
+            placeholder={`자동: ${autoDomain}`}
+            maxLength={MAX_DOMAIN_LENGTH}
+            list={domainListId}
+            onChange={(e) => dispatch({ type: "UPDATE_ENTITY", entityId, changes: { domain: e.target.value || undefined } })}
+          />
+        </label>
+        <datalist id={domainListId}>
+          {DOMAIN_SUGGESTIONS.map((label) => <option key={label} value={label} />)}
+        </datalist>
         <label>
           Header Color
           <input
@@ -153,10 +171,13 @@ export function EntityEditor({ entityId }: { entityId: string }) {
         {filteredColumns.length === 0 && (
           <p className="column-search-empty">No matching columns.</p>
         )}
-        <button onClick={() => {
-          const col = createColumn({ name: "", type: "VARCHAR(255)" });
-          dispatch({ type: "ADD_COLUMN", entityId, column: col });
-        }}>
+        <button
+          disabled={entity.columns.length >= MAX_COLUMNS_PER_ENTITY}
+          onClick={() => {
+            const col = createColumn({ name: "", type: "VARCHAR(255)" });
+            dispatch({ type: "ADD_COLUMN", entityId, column: col });
+          }}
+        >
           + Column
         </button>
 

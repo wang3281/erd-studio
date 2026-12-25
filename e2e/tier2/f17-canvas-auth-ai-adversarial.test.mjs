@@ -367,6 +367,7 @@ test("T2-F17-07 (BUG-09 Headless Chrome UI): EntityEditor, CanvasView, and Relat
     await app.page.getByRole("button", { name: "Find" }).click();
     await app.page.locator('[role="dialog"]').getByText("users", { exact: true }).first().click();
 
+    await app.page.getByRole("tab", { name: "편집" }).click();
     await app.page.getByRole("button", { name: "Delete Entity" }).click();
     const dialog = app.page.locator('[role="dialog"]');
     await dialog.waitFor({ state: "visible", timeout: 3_000 });
@@ -388,21 +389,28 @@ test("T2-F17-07 (BUG-09 Headless Chrome UI): EntityEditor, CanvasView, and Relat
     const box = await canvas.boundingBox();
     assert.ok(box, "Canvas bounding box must exist");
 
-    // users (height 68 = 40px header + 28px col) is centered at (box.width/2, box.height/2) at zoom 1;
-    // y - 16 lands squarely in the header so hitTest returns { type: "entity" } and opens ConfirmDialog directly.
-    await app.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2 - 16, { button: "right" });
+    // The address bar names the point at the middle of the canvas, once the camera has stopped.
+    await app.page.waitForTimeout(600);
+    const view = new URL(app.page.url()).searchParams;
+    const toScreen = (x, y) => [
+      box.x + box.width / 2 + (x - Number(view.get("x"))) * (Number(view.get("zoom")) / 100),
+      box.y + box.height / 2 + (y - Number(view.get("y"))) * (Number(view.get("zoom")) / 100),
+    ];
+
+    // users is at (100, 120) and starts with a 40px header, so hitTest returns { type: "entity" }
+    // and opens ConfirmDialog directly.
+    await app.page.mouse.click(...toScreen(120, 140), { button: "right" });
     await dialog.waitFor({ state: "visible", timeout: 3_000 });
     const canvasDialogText = (await dialog.textContent()) ?? "";
     assert.match(canvasDialogText, /Delete entity/i, `Expected CanvasView Delete entity dialog, got "${canvasDialogText}"`);
     await dialog.getByRole("button", { name: "Keep" }).click();
     await dialog.waitFor({ state: "hidden", timeout: 3_000 });
 
-    const relMidX = box.x + box.width / 2 + 210;
-    const relMidY = box.y + box.height / 2 + 20;
+    const [relMidX, relMidY] = toScreen(490, 120 + 40 + 14);
 
     // 3. CanvasView relation context-menu delete dialog (4th copy branch at CanvasView.tsx:341)
-    // users (x=100) is centered at canvas center; orders is at x=520, so midpoint delta is +210px horizontally
-    // (independent of users.width) and +20px vertically (row 0 center = y + 40 + 14 vs entity center = y + 34).
+    // The relation runs from users (x=100) to orders (x=520) along the middle of their first rows,
+    // 14px below the 40px headers. x=490 is on the line, short of orders.
     await app.page.mouse.click(relMidX, relMidY, { button: "right" });
     await dialog.waitFor({ state: "visible", timeout: 3_000 });
     const canvasRelationDialogText = (await dialog.textContent()) ?? "";

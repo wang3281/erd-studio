@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportToImage, MAX_EXPORT_AXIS, MAX_EXPORT_PIXELS } from "../image";
-import { createColumn, createEntity, createSchema } from "../../model/factory";
+import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
 
 interface RecordedCanvas {
   width: number;
@@ -49,6 +49,7 @@ function stubCanvasEnvironment(options: { nullContext?: boolean } = {}) {
       clip: () => {},
       moveTo: () => {},
       lineTo: () => {},
+      arcTo: () => {},
       arc: () => {},
       setLineDash: () => {},
       fillText: () => {},
@@ -165,6 +166,24 @@ describe("exportToImage", () => {
     }
   });
 
+  it("leaves room for lines that run outside the tables", async () => {
+    const { canvases } = stubCanvasEnvironment();
+    const employees = makeEntity("employees", 80, 80, 220, 96);
+    const manager = createColumn({ name: "manager_id", type: "INT", isForeignKey: true });
+    employees.columns.push(manager);
+    const schema = createSchema({ name: "self" });
+    schema.entities = [employees];
+    schema.relations = [createRelation({
+      sourceEntityId: employees.id, sourceColumnId: manager.id,
+      targetEntityId: employees.id, targetColumnId: employees.columns[0].id, cardinality: "N:1",
+    })];
+
+    await exportToImage(schema);
+    const [canvas] = canvases;
+    expect(canvas.width).toBeGreaterThan(600);
+    for (const [rx, , rw] of canvas.roundRectCalls) expect(rx + rw).toBeLessThanOrEqual(canvas.width);
+  });
+
   it("forwards light and dark theme background colors to the renderer", async () => {
     const { canvases } = stubCanvasEnvironment();
     const schema = createSchema({ name: "themed" });
@@ -174,7 +193,7 @@ describe("exportToImage", () => {
     await exportToImage(schema, "dark");
 
     expect(canvases[0].fillRectCalls[0].fillStyle).toBe("#F8FAFC");
-    expect(canvases[1].fillRectCalls[0].fillStyle).toBe("#0F172A");
+    expect(canvases[1].fillRectCalls[0].fillStyle).toBe("#0D1117");
   });
 
   it("preserves full 2x scale for a single entity far from origin (x=1e9, y=1e9)", async () => {

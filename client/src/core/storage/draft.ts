@@ -4,17 +4,26 @@ import { importFromJSON } from "./index";
 /**
  * Browser-local backup of changes that have not reached the server yet.
  *
- * One slot only: the latest unsaved schema. The slot is written while the
- * editor has unsaved changes and cleared once a server save succeeds, so a
- * saved schema does not linger in the browser.
+ * Every page session writes to a record of its own, so work done while an older
+ * draft is still waiting for an answer is backed up too, and two tabs do not
+ * overwrite each other. A record is written while there are unsaved changes and
+ * removed once a server save succeeds, so a saved schema does not linger in the
+ * browser.
+ *
+ * Records are in IndexedDB, which has room for large schemas. The last write of
+ * a page that is going away is the exception, see `saveDraftOnLeave`.
  */
 
 const DB_NAME = "erd-studio";
 const DB_VERSION = 1;
 const STORE = "drafts";
-const SLOT_KEY = "current";
+const PARTING_PREFIX = "erd-studio:parting-draft:";
+/** Drafts that are kept at most. Beyond that the oldest go. */
+const MAX_DRAFTS = 10;
 
 export interface BrowserDraft {
+  /** Identifies the record in browser storage. */
+  key: string;
   schema: ERDSchema;
   /** ISO timestamp of the last write. */
   savedAt: string;
@@ -90,17 +99,21 @@ function openDB(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
+/** Runs `body` in one transaction. The function it returns reads the results once that is complete. */
 function run<T>(
   mode: IDBTransactionMode,
-  body: (store: IDBObjectStore) => IDBRequest<T>,
+  body: (store: IDBObjectStore) => () => T,
 ): Promise<{ ok: true; value: T } | { ok: false }> {
   return openDB().then((db) => {
     if (!db) return { ok: false as const };
     return new Promise((resolve) => {
       try {
         const tx = db.transaction(STORE, mode);
-        const request = body(tx.objectStore(STORE));
-        tx.oncomplete = () => resolve({ ok: true, value: request.result });
+        const read = body(tx.objectStore(STORE));
+        // Without this the browser waits for the requests to report back, which
+        // never happens in a page that is being left.
+        if (mode === "readwrite") tx.commit?.();
+        tx.oncomplete = () => resolve({ ok: true, value: read() });
         tx.onerror = () => resolve({ ok: false });
         tx.onabort = () => resolve({ ok: false });
       } catch {
@@ -115,47 +128,140 @@ export async function isBrowserDraftStorageAvailable(): Promise<boolean> {
   return (await openDB()) !== null;
 }
 
-/** Write the draft slot. Resolves false when browser storage is unavailable. */
-export async function saveBrowserDraft(
-  schema: ERDSchema,
-  options: { fromServerProject: boolean; now?: Date },
-): Promise<boolean> {
-  const record: StoredDraft = {
-    format: 1,
-    schemaJSON: JSON.stringify(schema),
-    savedAt: (options.now ?? new Date()).toISOString(),
-    fromServerProject: options.fromServerProject,
-  };
-  const result = await run("readwrite", (store) => store.put(record, SLOT_KEY));
+/** A new record key for this page session. `randomUUID` is missing on plain http, so it is not used. */
+export function createDraftKey(): string {
+  return `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+interface SaveOptions {
+  fromServerProject: boolean;
+  now?: Date;
+}
+
+function createRecord(schema: ERDSchema, { fromServerProject, now = new Date() }: SaveOptions): StoredDraft {
+  return { format: 1, schemaJSON: JSON.stringify(schema), savedAt: now.toISOString(), fromServerProject };
+}
+
+async function putRecord(key: string, record: StoredDraft): Promise<boolean> {
+  const result = await run("readwrite", (store) => {
+    store.put(record, key);
+    return () => undefined;
+  });
   return result.ok;
 }
 
-/**
- * Read the draft slot. Invalid or corrupt data is discarded and reported as
- * no draft, using the same validation as JSON import.
- */
-export async function loadBrowserDraft(): Promise<BrowserDraft | null> {
-  const result = await run<unknown>("readonly", (store) => store.get(SLOT_KEY));
-  if (!result.ok || !result.value || typeof result.value !== "object") return null;
-  const stored = result.value as Partial<StoredDraft>;
-  if (stored.format !== 1 || typeof stored.schemaJSON !== "string" || typeof stored.savedAt !== "string") {
-    await clearBrowserDraft();
-    return null;
-  }
-  const { schema, error } = importFromJSON(stored.schemaJSON);
-  if (error) {
-    await clearBrowserDraft();
-    return null;
-  }
-  return {
-    schema,
-    savedAt: stored.savedAt,
-    fromServerProject: stored.fromServerProject === true,
-  };
+/** Write a draft record. Resolves false when browser storage is unavailable. */
+export function saveBrowserDraft(key: string, schema: ERDSchema, options: SaveOptions): Promise<boolean> {
+  return putRecord(key, createRecord(schema, options));
 }
 
-/** Remove the draft slot. Resolves false when browser storage is unavailable. */
-export async function clearBrowserDraft(): Promise<boolean> {
-  const result = await run("readwrite", (store) => store.delete(SLOT_KEY));
+/**
+ * Write a draft while the page is going away. Browsers abort transactions that
+ * are not finished by then, and on a busy machine many are not. localStorage is
+ * synchronous, so it holds the draft until the next visit moves it over.
+ * Returns false when it does not fit there.
+ */
+export function saveDraftOnLeave(key: string, schema: ERDSchema, options: SaveOptions): boolean {
+  try {
+    window.localStorage.setItem(PARTING_PREFIX + key, JSON.stringify(createRecord(schema, options)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** For a page that comes back after all. */
+export function forgetDraftOnLeave(key: string): void {
+  try {
+    window.localStorage.removeItem(PARTING_PREFIX + key);
+  } catch {
+    // Then there was nothing to forget.
+  }
+}
+
+/** Move what pages wrote on their way out to where the other drafts are. */
+async function collectPartingDrafts(inUse?: ReadonlySet<string>): Promise<void> {
+  let keys: string[];
+  try {
+    keys = Object.keys(window.localStorage).filter((name) => name.startsWith(PARTING_PREFIX))
+      .map((name) => name.slice(PARTING_PREFIX.length)).filter((key) => !inUse?.has(key));
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    let record: StoredDraft | null = null;
+    try {
+      record = JSON.parse(window.localStorage.getItem(PARTING_PREFIX + key) ?? "null") as StoredDraft | null;
+    } catch {
+      // Unreadable. Nothing can be done with it.
+    }
+    const stored = await loadBrowserDraft(key);
+    const isNews = record !== null && parseDraft(key, record) !== null && !(stored && stored.savedAt >= record.savedAt);
+    if (!isNews || await putRecord(key, record!)) forgetDraftOnLeave(key);
+  }
+}
+
+/** An empty canvas is not worth keeping, unless it is a saved project that was emptied. */
+export function isBlankDraft({ schema, fromServerProject }: Pick<BrowserDraft, "schema" | "fromServerProject">): boolean {
+  return schema.entities.length === 0 && !fromServerProject;
+}
+
+function parseDraft(key: string, value: unknown): BrowserDraft | null {
+  const stored = (value ?? {}) as Partial<StoredDraft>;
+  if (stored.format !== 1 || typeof stored.schemaJSON !== "string" || typeof stored.savedAt !== "string") return null;
+  const { schema, error } = importFromJSON(stored.schemaJSON);
+  return error ? null : { key, schema, savedAt: stored.savedAt, fromServerProject: stored.fromServerProject === true };
+}
+
+/** Read one draft. Resolves null when it is gone or unusable. */
+export async function loadBrowserDraft(key: string): Promise<BrowserDraft | null> {
+  const result = await run("readonly", (store) => {
+    const request = store.get(key);
+    return () => request.result as unknown;
+  });
+  return result.ok ? parseDraft(key, result.value) : null;
+}
+
+interface LoadOptions {
+  /** Drafts that open tabs are writing to. They are not touched. */
+  inUse?: ReadonlySet<string>;
+  /** The draft to put before the newer ones. */
+  first?: string | null;
+}
+
+/**
+ * Read all drafts, newest first. Empty, invalid or corrupt records are removed
+ * and left out, using the same validation as JSON import.
+ */
+export async function loadBrowserDrafts({ inUse, first }: LoadOptions = {}): Promise<BrowserDraft[]> {
+  await collectPartingDrafts(inUse);
+  const result = await run("readonly", (store) => {
+    const keys = store.getAllKeys();
+    const values = store.getAll();
+    return () => keys.result.map((key, index) => ({ key: String(key), value: values.result[index] as unknown }));
+  });
+  if (!result.ok) return [];
+
+  const drafts: BrowserDraft[] = [];
+  const unusable: string[] = [];
+  for (const { key, value } of result.value) {
+    if (inUse?.has(key)) continue;
+    const draft = parseDraft(key, value);
+    if (draft && !isBlankDraft(draft)) drafts.push(draft);
+    else unusable.push(key);
+  }
+  drafts.sort((a, b) =>
+    Number(b.key === first) - Number(a.key === first) || b.savedAt.localeCompare(a.savedAt));
+  unusable.push(...drafts.splice(MAX_DRAFTS).map((draft) => draft.key));
+  await Promise.all(unusable.map(deleteBrowserDraft));
+  return drafts;
+}
+
+/** Remove a draft record. Resolves false when browser storage is unavailable. */
+export async function deleteBrowserDraft(key: string): Promise<boolean> {
+  const result = await run("readwrite", (store) => {
+    store.delete(key);
+    return () => undefined;
+  });
   return result.ok;
 }

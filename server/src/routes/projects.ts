@@ -14,7 +14,7 @@ interface PutBody {
   expectedUpdatedAt?: unknown;
 }
 
-const NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
+export const NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
 
 function validatorFor(updatedAt: string, version: number): string {
   return `${updatedAt}:${version}`;

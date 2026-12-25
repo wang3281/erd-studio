@@ -12,10 +12,12 @@ export type HitTarget =
 
 export interface HitTestOptions {
   showInferredRelations?: boolean;
+  /** Highlighted relations. They win over dimmed ones that run along the same lane. */
+  activeRelationIds?: ReadonlySet<string>;
 }
 
 export function hitTest(
-  schema: ERDSchema,
+  schema: Pick<ERDSchema, "entities" | "relations">,
   vp: Viewport,
   screenX: number,
   screenY: number,
@@ -34,15 +36,19 @@ export function hitTest(
   // check relations — 렌더러와 동일한(오프셋/넛지 적용된) 라우트와 visibility로 판정
   const resolvedRoutes = routes ?? getAllRelationRoutes(schema);
   const showInferredRelations = options.showInferredRelations ?? true;
+  const { activeRelationIds } = options;
+  let hit: Relation | undefined;
   for (let index = schema.relations.length - 1; index >= 0; index--) {
     const rel = schema.relations[index];
     if (!showInferredRelations && (rel.source === "inferred" || rel.source === "ai")) continue;
-    if (hitTestRelation(rel, resolvedRoutes, wx, wy, vp.zoom)) {
-      return { type: "relation", relationId: rel.id };
-    }
+    const active = activeRelationIds?.has(rel.id) ?? false;
+    if (hit && !active) continue;
+    if (!hitTestRelation(rel, resolvedRoutes, wx, wy, vp.zoom)) continue;
+    hit = rel;
+    if (active || !activeRelationIds?.size) break;
   }
 
-  return { type: "canvas" };
+  return hit ? { type: "relation", relationId: hit.id } : { type: "canvas" };
 }
 
 function hitTestEntity(entity: Entity, wx: number, wy: number): HitTarget | null {

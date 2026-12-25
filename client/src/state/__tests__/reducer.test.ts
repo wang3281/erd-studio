@@ -19,6 +19,91 @@ beforeAll(() => {
   });
 });
 
+describe("view state", () => {
+  const users = createEntity({ name: "users" });
+  const orders = createEntity({ name: "orders" });
+  const loaded = () => reducer(createInitialState(), {
+    type: "LOAD_SCHEMA",
+    schema: { ...createInitialState().schema, name: "shop", entities: [users, orders] },
+  });
+
+  it("changes the view without marking the document as edited or adding an undo step", () => {
+    const history = withHistory(reducer);
+    const before = loaded();
+    const after = history(before, { type: "SET_VIEW", changes: { domains: ["order"], hiddenEntityIds: [users.id], depth: 2 } });
+    expect(after.view).toMatchObject({ domains: ["order"], hiddenEntityIds: [users.id], depth: 2, detail: "auto" });
+    expect(after.persistence).toBe(before.persistence);
+    expect(after.schema).toBe(before.schema);
+    expect(after.history).toBe(before.history);
+  });
+
+  it("drops filters and paths that point at tables which are gone", () => {
+    const history = withHistory(reducer);
+    const parcels = createEntity({ name: "parcels", domain: "delivery" });
+    let state = history(loaded(), {
+      type: "IMPORT_SCHEMA",
+      schema: { ...createInitialState().schema, name: "other", entities: [parcels] },
+    });
+    const filter = { domains: ["delivery"], hiddenEntityIds: [parcels.id], path: { fromId: parcels.id, toId: null } };
+    state = history(state, { type: "SET_VIEW", changes: { ...filter, detail: "full" } });
+
+    const undone = history(state, { type: "UNDO" });
+    expect(undone.view).toMatchObject({ domains: [], hiddenEntityIds: [], path: null, detail: "full" });
+
+    const deleted = history(state, { type: "DELETE_ENTITY", entityId: parcels.id });
+    expect(deleted.view).toMatchObject({ domains: [], hiddenEntityIds: [], path: null });
+
+    const moved = history(state, { type: "MOVE_ENTITY", entityId: parcels.id, position: { x: 1, y: 1 } });
+    expect(moved.view).toBe(state.view);
+  });
+
+  it("treats the sample as nobody's work until it is changed", () => {
+    const history = withHistory(reducer);
+    const sample = { ...createInitialState().schema, name: "sample", entities: [users] };
+    const opened = history(createInitialState(), { type: "LOAD_SAMPLE", schema: sample });
+    expect(opened).toMatchObject({ isSample: true, persistence: { dirty: false, hasPersistedProject: false } });
+    expect(history(opened, { type: "SET_SELECTION", selection: { type: "entity", entityId: users.id } }).isSample).toBe(true);
+
+    const edited = history(opened, { type: "ADD_ENTITY", entity: orders });
+    expect(edited).toMatchObject({ isSample: false, persistence: { dirty: true } });
+    expect(history(edited, { type: "UNDO" }).isSample).toBe(false);
+    expect(history(opened, { type: "MARK_SAVED" }).isSample).toBe(false);
+    expect(history(opened, { type: "LOAD_SCHEMA", schema: sample }).isSample).toBe(false);
+  });
+
+  it("leaves relation mode when editing is locked", () => {
+    let state = reducer({ ...loaded(), isEditor: true }, { type: "SET_MODE", mode: "addRelation" });
+    state = reducer(state, { type: "SET_ADD_RELATION_STATE", state: { cardinality: "1:N" } });
+    expect(reducer(state, { type: "SET_AUTH", isEditor: true, isAdmin: true }).mode).toBe("addRelation");
+    expect(reducer(state, { type: "SET_AUTH", isEditor: false, isAdmin: false })).toMatchObject({ mode: "select", addRelationState: null });
+  });
+
+  it("starts another document unfiltered but keeps how cards and lines are drawn", () => {
+    const state = reducer(loaded(), {
+      type: "SET_VIEW",
+      changes: { domains: ["order"], hiddenEntityIds: [users.id], path: { fromId: users.id, toId: orders.id }, detail: "full", notation: "crow" },
+    });
+    const next = reducer(state, { type: "IMPORT_SCHEMA", schema: { ...state.schema, name: "other" } });
+    expect(next.view).toEqual({ domains: [], hiddenEntityIds: [], path: null, depth: 1, detail: "full", notation: "crow" });
+  });
+
+  it("drops a join path that loses one of its ends", () => {
+    const state = reducer(loaded(), { type: "SET_VIEW", changes: { path: { fromId: users.id, toId: orders.id } } });
+    expect(reducer(state, { type: "DELETE_ENTITY", entityId: orders.id }).view.path).toBeNull();
+  });
+
+  it("does not count a remeasure for late fonts as an edit", () => {
+    const state = loaded();
+    const measured = reducer(state, { type: "REMEASURE" });
+    expect(measured.persistence.dirty).toBe(false);
+    expect(reducer(measured, { type: "REMEASURE" })).toBe(measured);
+  });
+
+  it("starts in dark mode", () => {
+    expect(createInitialState().theme).toBe("dark");
+  });
+});
+
 describe("reducer", () => {
   it("ADD_ENTITY", () => {
     const state = createInitialState();

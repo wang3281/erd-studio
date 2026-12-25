@@ -19,6 +19,7 @@ Project reads are private by default:
 | GET | `/api/projects/:name` | Editor session, or anonymous when `PROJECT_READ_ACCESS=public` |
 | PUT | `/api/projects/:name` | Same-origin editor/admin session |
 | DELETE | `/api/projects/:name` | Same-origin editor/admin session |
+| POST | `/api/presence/:name` | Same-origin heartbeat that returns who is viewing a project; editor session, or anonymous when `PROJECT_READ_ACCESS=public`. Kept in memory only |
 | POST | `/api/ai/chat/completions` | Same-origin admin session or enabled OAuth AI grant; Codex remains local-admin only |
 
 OAuth and editor sessions use separate cookies. The editor cookie is `erd-editor-session` for local HTTP development and `__Host-erd-editor-session` for secure production. The OAuth session cookie remains separate.

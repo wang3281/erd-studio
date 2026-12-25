@@ -5,6 +5,7 @@ import {
   listProjects,
   deleteProject,
   exportToJSON,
+  getSizeProblem,
   importFromJSON,
   importFromJSONFile,
   MAX_IMPORT_FILE_BYTES,
@@ -366,6 +367,22 @@ describe("storage", () => {
     expect(result.schema.entities[0].status).toBe("new");
   });
 
+  it.each([
+    ["  물류센터  ", "물류센터"],
+    ["가".repeat(200), "가".repeat(40)],
+    ["   ", undefined],
+    [{ evil: true }, undefined],
+  ])("keeps a usable domain and drops the rest: %s", (domain, expected) => {
+    const schema = createSchema({ name: "domains" });
+    schema.entities = [{
+      id: "entity-1", name: "orders", columns: [], position: { x: 0, y: 0 }, width: 220, height: 40,
+      domain: domain as never,
+    }];
+    const result = importFromJSON(JSON.stringify(schema));
+    expect(result.error).toBeNull();
+    expect(result.schema.entities[0].domain).toBe(expected);
+  });
+
   it("legacy schema without optional entity fields loads unchanged", () => {
     const legacy = {
       version: 1,
@@ -467,6 +484,18 @@ describe("storage", () => {
 
     expect(result.error).toBeNull();
     expect(result.schema.entities[0].columns[0].isUnique).toBeUndefined();
+  });
+
+  it("names the same size limits before saving as when loading", () => {
+    const wide = createEntity({ name: "wide", columns: Array.from({ length: 501 }, (_, i) => createColumn({ name: `c${i}`, type: "INT" })) });
+    const many = Array.from({ length: 1_001 }, (_, i) => createEntity({ name: `t${i}` }));
+    const deep = Array.from({ length: 41 }, () => createEntity({ name: "deep", columns: wide.columns.slice(0, 500).map((column) => ({ ...column })) }));
+    for (const entities of [[wide], many, deep]) {
+      const schema = { ...createSchema({ name: "big" }), entities };
+      expect(getSizeProblem(schema)).toMatch(/^Too many/);
+      expect(importFromJSON(exportToJSON(schema)).error).toBe(getSizeProblem(schema));
+    }
+    expect(getSizeProblem({ entities: many.slice(1), relations: [] })).toBeNull();
   });
 
   describe("SEC-05 JSON import validation & allowlist sanitization", () => {

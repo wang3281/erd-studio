@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { render } from "../renderer";
+import { getDomainBoxes } from "../display";
+import { createPrintView, render, type RenderView } from "../renderer";
 import type { RouteResult } from "../routing";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 import { COLORS } from "../constants";
@@ -51,6 +52,7 @@ function createMockContext() {
     clip: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
+    arcTo: vi.fn(),
     arc,
     setLineDash: vi.fn(),
     fillText,
@@ -196,14 +198,19 @@ describe("render", () => {
     expect(ctx.moveTo).toHaveBeenCalledWith(1111, 777);
   });
 
-  it("관계가 있으면 cardinality 라벨을 canvas에 그린다", () => {
-    const { schema } = buildTwoEntitySchema();
+  it.each([
+    ["N:1", "1 : N"],
+    ["1:N", "1 : N"],
+    ["1:1", "1 : 1"],
+    ["N:M", "N : M"],
+  ] as const)("%s 관계는 부모에서 자식으로 읽는 '%s' 배지로 그린다", (cardinality, label) => {
+    const { schema } = buildTwoEntitySchema({ cardinality });
 
     const { ctx, fillText } = createMockContext();
 
     render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1200, 800);
 
-    expect(fillText).toHaveBeenCalledWith("N:1", expect.any(Number), expect.any(Number));
+    expect(fillText).toHaveBeenCalledWith(label, expect.any(Number), expect.any(Number));
   });
 
   it("관계선 양 끝에 엔드포인트 도트를 그린다", () => {
@@ -216,13 +223,19 @@ describe("render", () => {
     expect(arc.mock.calls.length).toBeGreaterThanOrEqual(4);
   });
 
-  it("겹치는 cardinality 라벨은 하나만 그린다", () => {
+  it("나란한 관계의 cardinality 배지는 서로 겹치지 않는다", () => {
     const { schema } = buildParallelRelationSchema();
-    const { ctx, fillTextCalls } = createMockContext();
+    const { ctx } = createMockContext();
 
-    render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
+    const badges = render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
 
-    expect(fillTextCalls.filter((call) => call.text === "N:1")).toHaveLength(1);
+    expect(badges.length).toBeGreaterThan(0);
+    for (const [index, a] of badges.entries()) {
+      for (const b of badges.slice(index + 1)) {
+        const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+        expect(apart).toBe(true);
+      }
+    }
   });
 
   it("호버된 관계선에 pin 라벨 'entity.column' 을 양 끝에 그린다", () => {
@@ -368,9 +381,10 @@ describe("render", () => {
     expect(fillTextCalls.some((call) => call.text === "UQ")).toBe(false);
   });
 
-  it("55% 미만에서는 컬럼 텍스트 대신 테이블명과 컬럼 수를 10px 이상으로 표시한다", () => {
+  it("50% 미만에서는 컬럼 텍스트 대신 테이블명과 컬럼 수를 10px 이상으로 표시한다", () => {
     const { schema, entity } = buildSingleEntitySchema();
     entity.columns.push(createColumn({ name: "customer_id", type: "uuid" }));
+    entity.height += 28;
     const { ctx, fillTextCalls } = createMockContext();
 
     render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 0.25 }, { type: "none" }, 1200, 800);
@@ -388,7 +402,7 @@ describe("render", () => {
 
     render(ctx, schema, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 1400, 800);
 
-    expect(fillTextCalls.filter((call) => call.text === "N:1")).toHaveLength(1);
+    expect(fillTextCalls.some((call) => call.text === "1 : N")).toBe(true);
     expect(stackMetrics.saveCount).toBeGreaterThan(0);
     expect(stackMetrics.saveCount).toBe(stackMetrics.restoreCount);
     expect(stackMetrics.depth).toBe(0);
@@ -454,5 +468,68 @@ describe("render", () => {
       expect(stackMetrics.depth).toBe(0);
       expect(stackMetrics.minDepth).toBe(0);
     }
+  });
+});
+
+describe("render - 화면 상태별 라벨", () => {
+  const viewFor = (zoom: number, overrides: Partial<RenderView> = {}): RenderView =>
+    createPrintView(zoom, { print: false, ...overrides });
+
+  it("새 관계를 시작한 컬럼에 테두리를 그린다", () => {
+    const column = createColumn({ name: "user_id", type: "INT" });
+    const entity = createEntity({ name: "orders", columns: [createColumn({ name: "id", type: "INT" }), column], position: { x: 10, y: 20 } });
+    const draw = (columnId?: string) => {
+      const { ctx } = createMockContext();
+      const rect = vi.fn();
+      Object.assign(ctx, { rect });
+      render(ctx, { ...createSchema({ name: "s" }), entities: [entity] }, { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 800, 600,
+        COLORS, true, undefined, undefined, createPrintView(1, { pickedColumn: columnId ? { entityId: entity.id, columnId } : undefined }));
+      return rect;
+    };
+    expect(draw()).not.toHaveBeenCalled();
+    expect(draw(column.id)).toHaveBeenCalledExactlyOnceWith(11, 20 + 40 + 28, entity.width - 2, 28);
+  });
+
+  it("축소하면 배지를 줄여 카드 사이에 선이 보이게 한다", () => {
+    const { schema } = buildTwoEntitySchema({ cardinality: "N:1" });
+    const draw = (zoom: number) => {
+      const { ctx, fillText } = createMockContext();
+      const [badge] = render(
+        ctx, schema, { offsetX: 0, offsetY: 0, zoom }, { type: "none" }, 1200, 800,
+        COLORS, true, undefined, undefined, viewFor(zoom, { level: "keys" }),
+      );
+      return { badge, fillText };
+    };
+    expect(draw(1).fillText).toHaveBeenCalledWith("1 : N", expect.any(Number), expect.any(Number));
+    const small = draw(0.6);
+    expect(small.fillText).toHaveBeenCalledWith("1:N", expect.any(Number), expect.any(Number));
+    expect(small.badge.width).toBeLessThan(draw(1).badge.width);
+  });
+
+  it.each([0.1, 0.25, 0.8])("%f배에서 도메인 이름은 카드에 가리지 않고, 점선이 비켜 갈 영역으로 돌려준다", (zoom) => {
+    const { schema } = buildTwoEntitySchema();
+    const [entity] = schema.entities;
+    const color = { dark: "#38BDF8", light: "#0369A1" };
+    const [box] = getDomainBoxes([entity], new Map([[entity.id, { key: "order", label: "주문/결제", color }]]));
+    const { ctx, fillText } = createMockContext();
+    const [label] = render(
+      ctx, schema, { offsetX: 0, offsetY: 0, zoom }, { type: "none" }, 1200, 800,
+      COLORS, true, undefined, undefined, viewFor(zoom, { domainBoxes: [{ ...box, width: 4_000 }] }),
+    );
+    expect(fillText).toHaveBeenCalledWith("주문/결제", expect.any(Number), expect.closeTo(label.y + label.height / 2));
+    expect(label.y + label.height).toBeLessThanOrEqual(entity.position.y * zoom + 0.001);
+  });
+
+  it("간략 화면에서 이름이 길어도 논리명을 남긴다", () => {
+    const { schema } = buildTwoEntitySchema();
+    schema.entities[0] = { ...schema.entities[0], name: "discount_coupons", comment: "할인쿠폰", columns: [], width: 420, height: 120 };
+    const { ctx, fillText } = createMockContext();
+    render(
+      ctx, { entities: [schema.entities[0]], relations: [] }, { offsetX: 0, offsetY: 0, zoom: 0.25 }, { type: "none" }, 1200, 800,
+      COLORS, true, undefined, undefined, viewFor(0.25),
+    );
+    const texts = fillText.mock.calls.map(([text]) => text);
+    expect(texts).toContain("discount_coupons");
+    expect(texts).toContain("할인쿠폰");
   });
 });

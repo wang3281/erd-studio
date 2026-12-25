@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import {
-  clearBrowserDraft,
-  loadBrowserDraft,
-  saveBrowserDraft,
+  createDraftKey,
+  deleteBrowserDraft,
+  forgetDraftOnLeave,
+  loadBrowserDraft as loadOne,
+  loadBrowserDrafts,
+  saveBrowserDraft as saveRecord,
+  saveDraftOnLeave,
   setDraftStorageFactory,
 } from "../draft";
 import { createColumn, createEntity, createSchema } from "../../model/factory";
@@ -14,6 +18,11 @@ function sampleSchema(): ERDSchema {
   users.columns.push(createColumn({ name: "id", type: "bigint", isPrimaryKey: true }));
   return { ...createSchema({ name: "shop" }), entities: [users], viewport: { x: 10, y: 20, zoom: 0.5 } };
 }
+
+const KEY = "draft-1";
+const saveBrowserDraft = (schema: ERDSchema, options: Parameters<typeof saveRecord>[2]) => saveRecord(KEY, schema, options);
+const loadBrowserDraft = async () => (await loadBrowserDrafts())[0] ?? null;
+const clearBrowserDraft = () => deleteBrowserDraft(KEY);
 
 let factory: IDBFactory;
 
@@ -51,6 +60,106 @@ describe("browser draft storage", () => {
     expect((await loadBrowserDraft())!.schema.name).toBe("second");
   });
 
+  it("keeps sessions apart and offers the newest first", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 13, minute));
+    // `current` is the only record that versions before this one wrote.
+    await saveRecord("current", { ...sampleSchema(), name: "old" }, { fromServerProject: false, now: at(1) });
+    await saveRecord("b", { ...sampleSchema(), name: "newest" }, { fromServerProject: true, now: at(3) });
+    await saveRecord("a", { ...sampleSchema(), name: "middle" }, { fromServerProject: false, now: at(2) });
+    expect((await loadBrowserDrafts()).map(({ key, schema }) => [key, schema.name]))
+      .toEqual([["b", "newest"], ["a", "middle"], ["current", "old"]]);
+
+    await deleteBrowserDraft("b");
+    expect((await loadBrowserDrafts()).map(({ key }) => key)).toEqual(["a", "current"]);
+    expect(createDraftKey()).not.toBe(createDraftKey());
+  });
+
+  it("drops the oldest drafts when there are too many", async () => {
+    for (let minute = 0; minute < 12; minute++) {
+      await saveRecord(`k${minute}`, sampleSchema(), { fromServerProject: false, now: new Date(Date.UTC(2026, 10, 1, 13, minute)) });
+    }
+    expect((await loadBrowserDrafts()).map(({ key }) => key)[0]).toBe("k11");
+    const left = (await loadBrowserDrafts()).map(({ key }) => key);
+    expect(left).toHaveLength(10);
+    expect(left).not.toContain("k1");
+  });
+
+  it("leaves the drafts of open tabs alone and puts the requested one first", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 13, minute));
+    for (let minute = 0; minute < 12; minute++) {
+      await saveRecord(`k${minute}`, sampleSchema(), { fromServerProject: false, now: at(minute) });
+    }
+    const drafts = await loadBrowserDrafts({ inUse: new Set(["k0", "k11"]), first: "k5" });
+    expect(drafts.map(({ key }) => key)).toEqual(["k5", "k10", "k9", "k8", "k7", "k6", "k4", "k3", "k2", "k1"]);
+    expect((await loadOne("k0"))?.key).toBe("k0");
+    expect((await loadOne("k11"))?.key).toBe("k11");
+  });
+
+  it("reads one draft as it is now", async () => {
+    await saveRecord("a", sampleSchema(), { fromServerProject: true });
+    await saveRecord("a", { ...sampleSchema(), name: "newer" }, { fromServerProject: true });
+    expect((await loadOne("a"))?.schema.name).toBe("newer");
+    expect(await loadOne("b")).toBeNull();
+  });
+
+  it("does not offer an empty canvas, unless it is a saved project that was emptied", async () => {
+    const empty = { ...sampleSchema(), entities: [] };
+    await saveRecord("blank", empty, { fromServerProject: false });
+    await saveRecord("emptied", empty, { fromServerProject: true });
+    expect((await loadBrowserDrafts()).map(({ key }) => key)).toEqual(["emptied"]);
+    expect(await loadOne("blank")).toBeNull();
+  });
+
+  describe("on the way out of a page", () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 13, minute));
+    const named = (name: string) => ({ ...sampleSchema(), name });
+    const options = { fromServerProject: false };
+    let items: Record<string, string>;
+
+    beforeEach(() => {
+      items = {};
+      const methods = {
+        getItem: (name: string) => items[name] ?? null,
+        setItem: (name: string, value: string) => {
+          if (value.includes("huge")) throw new DOMException("full", "QuotaExceededError");
+          items[name] = value;
+        },
+        removeItem: (name: string) => { delete items[name]; },
+      };
+      vi.stubGlobal("window", {
+        localStorage: new Proxy(methods, { ownKeys: () => Object.keys(items), getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) }),
+      });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("keeps the last edits until the next visit moves them to the other drafts", async () => {
+      await saveRecord("a", named("before"), { ...options, now: at(1) });
+      expect(saveDraftOnLeave("a", named("last"), { ...options, now: at(2) })).toBe(true);
+      expect(saveDraftOnLeave("b", named("only here"), { ...options, now: at(3) })).toBe(true);
+      expect((await loadBrowserDrafts()).map(({ key, schema }) => [key, schema.name])).toEqual([["b", "only here"], ["a", "last"]]);
+      expect(items).toEqual({});
+      expect((await loadOne("a"))?.schema.name).toBe("last");
+    });
+
+    it("does not bring back an older version, or touch what an open tab wrote", async () => {
+      saveDraftOnLeave("a", named("older"), { ...options, now: at(1) });
+      await saveRecord("a", named("newer"), { ...options, now: at(2) });
+      saveDraftOnLeave("open", named("open"), { ...options, now: at(3) });
+      expect((await loadBrowserDrafts({ inUse: new Set(["open"]) })).map(({ schema }) => schema.name)).toEqual(["newer"]);
+      expect(Object.keys(items)).toHaveLength(1);
+      forgetDraftOnLeave("open");
+      expect(items).toEqual({});
+    });
+
+    it("says when a draft does not fit, and drops what cannot be read", async () => {
+      expect(saveDraftOnLeave("a", named("huge"), options)).toBe(false);
+      saveDraftOnLeave("b", named("fine"), options);
+      items[Object.keys(items)[0]] = "{";
+      expect(await loadBrowserDrafts()).toEqual([]);
+      expect(items).toEqual({});
+    });
+  });
+
   it("clears the slot", async () => {
     await saveBrowserDraft(sampleSchema(), { fromServerProject: false });
     expect(await clearBrowserDraft()).toBe(true);
@@ -74,7 +183,7 @@ describe("browser draft storage", () => {
       const tx = db.transaction("drafts", "readwrite");
       tx.objectStore("drafts").put(
         { format: 1, schemaJSON: JSON.stringify({ version: 1, name: "", entities: "nope" }), savedAt: "x", fromServerProject: false },
-        "current",
+        KEY,
       );
       tx.oncomplete = () => resolve();
     });

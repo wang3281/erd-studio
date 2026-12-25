@@ -19,6 +19,8 @@ export interface Entity {
   comment?: string;
   headerColor?: string;
   status?: EntityStatus;
+  /** Business domain label (e.g. "주문/결제"). When absent the domain is inferred from the table name. */
+  domain?: string;
   columns: Column[];
   position: { x: number; y: number };
   width: number;

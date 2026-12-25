@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { initDb, type DB, type EditorRole } from "./db.js";
 import { registerAuth } from "./auth.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerPresenceRoutes } from "./routes/presence.js";
 import { registerAIRoutes } from "./routes/ai.js";
 import { registerOAuthRoutes } from "./routes/oauth.js";
 import {
@@ -226,6 +227,10 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
       });
       registerProjectRoutes(instance, {
         db,
+        readAccess: opts.projectReadAccess ?? "private",
+        appBaseUrl: opts.appBaseUrl,
+      });
+      registerPresenceRoutes(instance, {
         readAccess: opts.projectReadAccess ?? "private",
         appBaseUrl: opts.appBaseUrl,
       });

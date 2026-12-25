@@ -1,119 +1,211 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch } from "react";
 import type { Action, AppState } from "../state/types";
+import type { ERDSchema } from "../core/model/types";
 import {
-  clearBrowserDraft,
+  createDraftKey,
+  deleteBrowserDraft,
+  forgetDraftOnLeave,
+  isBlankDraft,
   isBrowserDraftStorageAvailable,
   loadBrowserDraft,
+  loadBrowserDrafts,
   saveBrowserDraft,
+  saveDraftOnLeave,
   type BrowserDraft,
 } from "../core/storage/draft";
+import {
+  getHeldDrafts,
+  holdDraft,
+  loadTabDraftKey,
+  saveTabDraftKey,
+  waitForDraftRelease,
+} from "../core/storage/draftTab";
 
 export const BROWSER_DRAFT_DEBOUNCE_MS = 1000;
 
-export type BrowserDraftOffer =
-  | { status: "checking" }
-  | { status: "offer"; draft: BrowserDraft }
-  | { status: "ready" };
+export interface DraftOffer extends BrowserDraft {
+  /** True for what this tab was showing before it was reloaded. */
+  fromThisTab: boolean;
+  /** True when the browser refused to store it, so that it is gone after a reload. */
+  unstored?: boolean;
+}
+
+interface Work {
+  schema: ERDSchema;
+  hasPersistedProject: boolean;
+  dirty: boolean;
+  documentGeneration: number;
+}
 
 /**
  * Keeps changes that have not reached the server in IndexedDB.
  *
- * - While a previous draft is offered for restore, nothing is written or
- *   cleared, so the offered draft cannot be lost by accident.
- * - Dirty schemas are written after a short debounce and flushed on pagehide.
- * - A successful server save (or opening a server project) clears the slot.
+ * - Dirty schemas are written after a short debounce and flushed on pagehide,
+ *   to a record that belongs to this page session.
+ * - A successful server save removes that record.
+ * - Drafts of tabs that are gone are offered for restore: what this tab was
+ *   showing before a reload first, then newest first. They stay untouched until
+ *   the person restores or discards them.
+ * - Unsaved work that another document takes the place of joins the offers.
  */
 export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
-  const [offer, setOffer] = useState<BrowserDraftOffer>({ status: "checking" });
-  const schemaRef = useRef(state.schema);
-  const persistedRef = useRef(state.persistence.hasPersistedProject);
+  const [offers, setOffers] = useState<DraftOffer[]>([]);
+  const [initialKey] = useState(createDraftKey);
+  const keyRef = useRef(initialKey);
+  /** Lets go of this tab's record. Null until something is written to it. */
+  const releaseRef = useRef<(() => void) | null>(null);
+  const { schema, documentGeneration } = state;
+  const { dirty, saveState, hasPersistedProject } = state.persistence;
+  const latest = useRef<Work>({ schema, hasPersistedProject, dirty, documentGeneration });
   const timerRef = useRef<number | null>(null);
-  // Serialize storage operations so a clear never races an earlier write.
+  // Serialize storage operations so a delete never races an earlier write.
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
-
-  useEffect(() => {
-    schemaRef.current = state.schema;
-    persistedRef.current = state.persistence.hasPersistedProject;
-  }, [state.schema, state.persistence.hasPersistedProject]);
 
   const enqueue = useCallback((op: () => Promise<boolean>) => {
     const next = queueRef.current.then(op).then((ok) => {
       dispatch({ type: "SET_BROWSER_DRAFT_AVAILABLE", available: ok });
+      return ok;
     });
     queueRef.current = next.catch(() => undefined);
     return next;
   }, [dispatch]);
 
+  const cancelWrite = useCallback(() => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
+
+  const release = useCallback(() => {
+    releaseRef.current?.();
+    releaseRef.current = null;
+  }, []);
+
+  /** Writes to this tab's record. An empty canvas clears it instead. */
+  const write = useCallback((draft: Pick<BrowserDraft, "schema" | "fromServerProject">) => {
+    cancelWrite();
+    const key = keyRef.current;
+    if (isBlankDraft(draft)) return enqueue(() => deleteBrowserDraft(key));
+    releaseRef.current ??= holdDraft(key);
+    saveTabDraftKey(key);
+    return enqueue(() => saveBrowserDraft(key, draft.schema, { fromServerProject: draft.fromServerProject }));
+  }, [cancelWrite, enqueue]);
+
   const writeNow = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    return enqueue(() => saveBrowserDraft(schemaRef.current, { fromServerProject: persistedRef.current }));
-  }, [enqueue]);
+    const work = latest.current;
+    return write({ schema: work.schema, fromServerProject: work.hasPersistedProject });
+  }, [write]);
+
+  /** Offers unsaved work that is about to leave the canvas. What comes next gets a record of its own. */
+  const setAside = useCallback((work: Work) => {
+    const draft = { schema: work.schema, fromServerProject: work.hasPersistedProject };
+    const key = keyRef.current;
+    const written = write(draft);
+    release();
+    keyRef.current = createDraftKey();
+    if (isBlankDraft(draft)) return;
+    const offer = { ...draft, key, savedAt: new Date().toISOString(), fromThisTab: false };
+    setOffers((current) => [...current, offer]);
+    void written.then((ok) => {
+      if (ok) return;
+      setOffers((current) => current.map((other) => other.key === key ? { ...other, unstored: true } : other));
+    });
+  }, [release, write]);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([isBrowserDraftStorageAvailable(), loadBrowserDraft()]).then(([available, draft]) => {
+    const load = async () => {
+      const previousKey = loadTabDraftKey();
+      if (previousKey) await waitForDraftRelease(previousKey);
+      const [available, drafts] = await Promise.all([
+        isBrowserDraftStorageAvailable(),
+        getHeldDrafts().then((inUse) => loadBrowserDrafts({ inUse, first: previousKey })),
+      ]);
       if (cancelled) return;
       dispatch({ type: "SET_BROWSER_DRAFT_AVAILABLE", available });
-      setOffer(draft ? { status: "offer", draft } : { status: "ready" });
-    });
+      const found = drafts
+        .filter(({ key }) => key !== keyRef.current)
+        .map((draft) => ({ ...draft, fromThisTab: draft.key === previousKey }));
+      setOffers((current) => [...found, ...current.filter(({ key }) => !found.some((draft) => draft.key === key))]);
+    };
+    void load();
     return () => { cancelled = true; };
   }, [dispatch]);
 
-  const { dirty, saveState } = state.persistence;
-  const ready = offer.status === "ready";
-
   useEffect(() => {
-    if (!ready || !dirty) return;
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      void writeNow();
-    }, BROWSER_DRAFT_DEBOUNCE_MS);
-  }, [ready, dirty, state.schema, writeNow]);
-
-  useEffect(() => {
-    if (!ready || dirty || saveState !== "saved") return;
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
+    if (dirty || saveState !== "saved") return;
+    cancelWrite();
+    const previous = latest.current; // updated below
+    if (previous.dirty && previous.documentGeneration !== documentGeneration) {
+      setAside(previous); // a project was opened over it
+      return;
     }
-    void enqueue(clearBrowserDraft);
-  }, [ready, dirty, saveState, enqueue]);
+    const key = keyRef.current;
+    void enqueue(() => deleteBrowserDraft(key));
+  }, [cancelWrite, dirty, documentGeneration, enqueue, saveState, setAside]);
 
   useEffect(() => {
-    if (!ready) return;
-    const flush = () => {
-      if (timerRef.current !== null) void writeNow();
+    latest.current = { schema, hasPersistedProject, dirty, documentGeneration };
+  }, [schema, hasPersistedProject, dirty, documentGeneration]);
+
+  useEffect(() => {
+    cancelWrite();
+    if (dirty) timerRef.current = window.setTimeout(() => void writeNow(), BROWSER_DRAFT_DEBOUNCE_MS);
+  }, [cancelWrite, dirty, schema, writeNow]);
+
+  useEffect(() => {
+    // Written even if nothing changed since the last time: where locks are
+    // missing, another tab may have taken the record for an abandoned one.
+    const onPageHide = () => {
+      const { dirty: unsaved, schema: work, hasPersistedProject: fromServerProject } = latest.current;
+      if (unsaved && !isBlankDraft({ schema: work, fromServerProject })) {
+        const key = keyRef.current;
+        saveTabDraftKey(key);
+        if (!saveDraftOnLeave(key, work, { fromServerProject })) void saveBrowserDraft(key, work, { fromServerProject });
+      }
+      // A page in the back/forward cache would keep its lock for minutes, and
+      // hide the draft from the next visit.
+      release();
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || !latest.current.dirty) return;
+      const key = keyRef.current;
+      void writeNow().then((ok) => ok && forgetDraftOnLeave(key)); // takes the lock again
     };
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") flush();
+      if (document.visibilityState === "hidden" && timerRef.current !== null) void writeNow();
     };
-    window.addEventListener("pagehide", flush);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [ready, writeNow]);
+  }, [release, writeNow]);
 
-  useEffect(() => () => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  useEffect(() => cancelWrite, [cancelWrite]);
+
+  /** The offer as it is stored now. Another tab may have written to it since it was read. */
+  const refresh = useCallback(async (offer: DraftOffer): Promise<DraftOffer> => {
+    await queueRef.current;
+    return { ...offer, ...await loadBrowserDraft(offer.key) };
   }, []);
 
-  const restore = useCallback(() => {
-    if (offer.status !== "offer") return;
-    dispatch({ type: "RESTORE_DRAFT", schema: offer.draft.schema });
-    setOffer({ status: "ready" });
-  }, [dispatch, offer]);
+  const restore = useCallback((offer: DraftOffer) => {
+    // What is open now is unsaved work as well. It is kept and offered in turn.
+    if (latest.current.dirty) setAside(latest.current);
+    setOffers((current) => current.filter(({ key }) => key !== offer.key));
+    dispatch({ type: "RESTORE_DRAFT", schema: offer.schema });
+    // Moved to a record of its own: the tab that wrote the draft may still be open.
+    void write({ schema: offer.schema, fromServerProject: false })
+      .then((ok) => ok && enqueue(() => deleteBrowserDraft(offer.key)));
+  }, [dispatch, enqueue, setAside, write]);
 
-  const discard = useCallback(() => {
-    if (offer.status !== "offer") return;
-    void enqueue(clearBrowserDraft);
-    setOffer({ status: "ready" });
-  }, [enqueue, offer]);
+  const discard = useCallback((offer: DraftOffer) => {
+    void enqueue(() => deleteBrowserDraft(offer.key));
+    setOffers((current) => current.filter(({ key }) => key !== offer.key));
+  }, [enqueue]);
 
-  return { offer, restore, discard };
+  return { offers, refresh, restore, discard };
 }

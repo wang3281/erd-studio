@@ -2,6 +2,41 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
+## Unreleased
+
+### Added
+
+- A domain explorer: filter the diagram by business domain, show or hide single tables, and set a table's domain by hand.
+- Focus on a table: its parents, children and relations stay bright with flowing lines while everything else is dimmed. Depth 1–3.
+- Shortest join path between two tables with `Shift`+click or from the detail panel.
+- A detail panel with column information, relations to jump along, and a SELECT template to copy.
+- Shareable views. The address bar follows the current focus, filter and camera, and a link with `?project=` opens the saved project. Private projects ask for the password first.
+- Presence: avatars of the people who have the same project open, over a new in-memory `POST /api/presence/:name` endpoint. An invite link and a display name.
+- Minimap, zoom buttons, pinch to zoom on touch screens, three detail levels that follow the zoom, and crow's foot as an option.
+- Search also matches logical names and comments.
+- A seven-table e-commerce sample on the empty canvas, which can be linked to with `?sample=ecommerce`.
+
+### Changed
+
+- The app opens in a dark theme built on new color tokens, no longer follows the system setting, and remembers the theme you choose. Exports follow the same colors.
+- Table editing moved to the 편집 tab of the detail panel. The toolbar became a second row that viewers do not see by default.
+- Relations are drawn from parent to child with `1 : N`, `1 : 1` and `N : M` badges.
+- Auto layout and Replace imports arrange tables in one group per domain.
+- The canvas can zoom out to 10%.
+- Every browser tab keeps its own backup of unsaved work, so two tabs no longer overwrite each other's. The ten newest are kept and offered one after another. Restoring one, or opening a project, keeps the unsaved work that was on the canvas.
+- Pretendard and JetBrains Mono (SIL OFL 1.1) are bundled with the client.
+
+### Fixed
+
+- PNG export no longer cuts off relation lines that run outside the tables.
+- Edits made less than a second before a reload are no longer lost.
+- Closing a dialog returns the keyboard focus to where it was.
+- Pressing Enter to finish a Korean, Japanese or Chinese word in a dialog no longer submits it as well.
+- Adding a table moves the canvas to it, and importing a JSON file fits the diagram into view.
+- While a relation is being added, the first column you pick is marked.
+- A DDL import that is too large to be opened again is refused with the reason, instead of failing after it was saved.
+- Moving through search results with the arrow keys keeps the current one in view.
+
 ## 0.1.0-alpha.2 — 2026-11-01
 
 ### Added

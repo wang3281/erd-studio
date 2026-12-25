@@ -2,7 +2,9 @@ import type { AppState, Action } from "./types";
 import type { ERDSchema } from "../core/model/types";
 import { createSchema } from "../core/model/factory";
 import { recalcEntityDimensions } from "../canvas/measure";
-import { autoLayout } from "../core/layout/index";
+import { layoutByDomain } from "../core/layout/domain";
+import { loadThemePreference } from "./preferences";
+import { DEFAULT_VIEW, pruneView, resetView } from "./view";
 
 /** Recalc width+height for all entities in a schema. */
 function recalcAllEntities(schema: ERDSchema): ERDSchema {
@@ -10,13 +12,6 @@ function recalcAllEntities(schema: ERDSchema): ERDSchema {
     ...schema,
     entities: schema.entities.map(recalcEntityDimensions),
   };
-}
-
-function detectSystemTheme(): "light" | "dark" {
-  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-    return "dark";
-  }
-  return "light";
 }
 
 export interface OAuthAIAccessSessionLike {
@@ -51,9 +46,10 @@ export function createInitialState(): AppState {
   return {
     schema: createSchema({ name: "Untitled" }),
     viewport: { offsetX: 0, offsetY: 0, zoom: 1 },
+    view: DEFAULT_VIEW,
     selection: { type: "none" },
     mode: "select",
-    theme: detectSystemTheme(),
+    theme: loadThemePreference() ?? "dark",
     isEditor: false,
     isAdmin: false,
     hasOAuthAIAccess: false,
@@ -61,6 +57,7 @@ export function createInitialState(): AppState {
     authUserEmail: null,
     aiAccessStatus: null,
     documentGeneration: 0,
+    isSample: false,
     persistence: {
       serverReachable: null,
       dirty: false,
@@ -242,6 +239,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       return {
         ...state,
         schema: recalcAllEntities(action.schema),
+        view: resetView(state.view),
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
@@ -276,6 +274,17 @@ function reduceCore(state: AppState, action: Action): AppState {
           viewport: { x: action.viewport.offsetX, y: action.viewport.offsetY, zoom: action.viewport.zoom },
         },
       };
+
+    case "REMEASURE": {
+      // Card sizes follow the fonts that are loaded, so this is not an edit.
+      const entities = state.schema.entities.map(recalcEntityDimensions);
+      return entities.some((entity, index) => entity !== state.schema.entities[index])
+        ? { ...state, schema: { ...state.schema, entities } }
+        : state;
+    }
+
+    case "SET_VIEW":
+      return { ...state, view: { ...state.view, ...action.changes } };
 
     case "SET_SELECTION":
       return { ...state, selection: action.selection };
@@ -323,15 +332,35 @@ function reduceCore(state: AppState, action: Action): AppState {
         viewport: action.schema.viewport
           ? { offsetX: action.schema.viewport.x, offsetY: action.schema.viewport.y, zoom: action.schema.viewport.zoom }
           : state.viewport,
+        view: resetView(state.view),
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
         documentGeneration: state.documentGeneration + 1,
+        isSample: false,
         persistence: {
           ...state.persistence,
           dirty: false,
           hasPersistedProject: true,
           saveState: "saved",
+        },
+      };
+
+    case "LOAD_SAMPLE":
+      return {
+        ...state,
+        schema: recalcAllEntities(action.schema),
+        view: resetView(state.view),
+        selection: { type: "none" },
+        mode: "select",
+        addRelationState: null,
+        documentGeneration: state.documentGeneration + 1,
+        isSample: true,
+        persistence: {
+          ...state.persistence,
+          dirty: false,
+          hasPersistedProject: false,
+          saveState: "idle",
         },
       };
 
@@ -342,10 +371,12 @@ function reduceCore(state: AppState, action: Action): AppState {
         ...state,
         schema: recalcAllEntities(action.schema),
         viewport: { offsetX: action.schema.viewport.x, offsetY: action.schema.viewport.y, zoom: action.schema.viewport.zoom },
+        view: resetView(state.view),
         selection: { type: "none" },
         mode: "select",
         addRelationState: null,
         documentGeneration: state.documentGeneration + 1,
+        isSample: false,
         persistence: {
           ...state.persistence,
           dirty: true,
@@ -366,7 +397,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         ...state,
         schema: {
           ...state.schema,
-          entities: autoLayout(state.schema.entities, state.schema.relations),
+          entities: layoutByDomain(state.schema.entities, state.schema.relations),
         },
         selection: { type: "none" },
       };
@@ -380,6 +411,9 @@ function reduceCore(state: AppState, action: Action): AppState {
         isEditor: action.isEditor,
         isAdmin: action.isAdmin,
         canUseAI: action.isAdmin || state.hasOAuthAIAccess,
+        // A viewer cannot finish a relation, nor reach the button that cancels one.
+        mode: action.isEditor ? state.mode : "select",
+        addRelationState: action.isEditor ? state.addRelationState : null,
       };
 
     case "SET_AI_ACCESS": {
@@ -437,6 +471,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       return {
         ...state,
         schema,
+        isSample: false,
         persistence: {
           ...state.persistence,
           dirty: isCurrent ? false : true,
@@ -472,8 +507,12 @@ const SCHEMA_MUTATION_ACTIONS = new Set<Action["type"]>([
 export function reducer(state: AppState, action: Action): AppState {
   const next = reduceCore(state, action);
   if (next === state || !SCHEMA_MUTATION_ACTIONS.has(action.type)) return next;
+  // Dragging changes the tables on every frame, but never which ones there are.
+  const tablesMayBeGone = next.schema.entities !== state.schema.entities && action.type !== "MOVE_ENTITY";
   return {
     ...next,
+    view: tablesMayBeGone ? pruneView(next.view, next.schema) : next.view,
+    isSample: false,
     persistence: {
       ...next.persistence,
       dirty: true,

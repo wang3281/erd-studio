@@ -22,6 +22,7 @@ export function createMockCanvasContext() {
     lineTo() {},
     arc() {},
     roundRect() {},
+    arcTo() {},
     fill() {
       metrics.fillCalls++;
     },
@@ -206,6 +207,16 @@ export function createMemoryIDBFactory() {
                   get(key) {
                     const raw = storeMap.has(key) ? structuredClone(storeMap.get(key)) : undefined;
                     const req = { result: raw };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return req;
+                  },
+                  getAllKeys() {
+                    const req = { result: [...storeMap.keys()] };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return req;
+                  },
+                  getAll() {
+                    const req = { result: structuredClone([...storeMap.values()]) };
                     queueMicrotask(() => tx.oncomplete?.());
                     return req;
                   },

@@ -1,0 +1,185 @@
+import type { ERDSchema, Relation } from "./types";
+
+/**
+ * Direction and reachability over relations.
+ *
+ * The parent is the referenced table where a row is created (Upstream); the
+ * child holds the foreign key and refers to it (Downstream). Data therefore
+ * flows parent → child.
+ */
+export interface RelationFlow {
+  parentEntityId: string;
+  parentColumnId: string;
+  childEntityId: string;
+  childColumnId: string;
+  /** Read from parent to child. */
+  label: "1 : N" | "1 : 1" | "N : M";
+}
+
+type GraphSchema = Pick<ERDSchema, "entities" | "relations">;
+
+export interface RelationVisibility {
+  showInferredRelations?: boolean;
+}
+
+export function isRelationVisible(relation: Relation, showInferredRelations: boolean): boolean {
+  return showInferredRelations || (relation.source !== "inferred" && relation.source !== "ai");
+}
+
+export function getRelationFlow(relation: Relation, schema?: GraphSchema): RelationFlow {
+  const asSourceParent: Omit<RelationFlow, "label"> = {
+    parentEntityId: relation.sourceEntityId,
+    parentColumnId: relation.sourceColumnId,
+    childEntityId: relation.targetEntityId,
+    childColumnId: relation.targetColumnId,
+  };
+  const asTargetParent: Omit<RelationFlow, "label"> = {
+    parentEntityId: relation.targetEntityId,
+    parentColumnId: relation.targetColumnId,
+    childEntityId: relation.sourceEntityId,
+    childColumnId: relation.sourceColumnId,
+  };
+
+  switch (relation.cardinality) {
+    case "1:N":
+      return { ...asSourceParent, label: "1 : N" };
+    case "N:1":
+      return { ...asTargetParent, label: "1 : N" };
+    case "N:M":
+      return { ...asTargetParent, label: "N : M" };
+    case "1:1": {
+      // DDL and inferred relations store the FK side as the source. A relation
+      // drawn by hand can go either way, so look at which column is the FK.
+      const column = (entityId: string, columnId: string) => schema?.entities
+        .find((entity) => entity.id === entityId)?.columns
+        .find((candidate) => candidate.id === columnId);
+      const targetIsForeignKey = column(relation.targetEntityId, relation.targetColumnId)?.isForeignKey === true;
+      const sourceIsForeignKey = column(relation.sourceEntityId, relation.sourceColumnId)?.isForeignKey === true;
+      return targetIsForeignKey && !sourceIsForeignKey
+        ? { ...asSourceParent, label: "1 : 1" }
+        : { ...asTargetParent, label: "1 : 1" };
+    }
+  }
+}
+
+export interface TableLink {
+  relation: Relation;
+  flow: RelationFlow;
+  /** The table on the other end. Equal to the inspected table for a self reference. */
+  entityId: string;
+}
+
+/** Tables this one refers to (upstream) and tables that refer to it (downstream). */
+export function getTableLinks(
+  schema: GraphSchema,
+  entityId: string,
+  { showInferredRelations = true }: RelationVisibility = {},
+): { upstream: TableLink[]; downstream: TableLink[] } {
+  const upstream: TableLink[] = [];
+  const downstream: TableLink[] = [];
+  for (const relation of schema.relations) {
+    if (!isRelationVisible(relation, showInferredRelations)) continue;
+    const flow = getRelationFlow(relation, schema);
+    if (flow.childEntityId === entityId) {
+      upstream.push({ relation, flow, entityId: flow.parentEntityId });
+    } else if (flow.parentEntityId === entityId) {
+      downstream.push({ relation, flow, entityId: flow.childEntityId });
+    }
+  }
+  return { upstream, downstream };
+}
+
+export interface Subgraph {
+  entityIds: Set<string>;
+  relationIds: Set<string>;
+}
+
+function buildAdjacency(schema: GraphSchema, showInferredRelations: boolean) {
+  const adjacency = new Map<string, Array<{ relationId: string; otherId: string }>>();
+  const entityIds = new Set(schema.entities.map((entity) => entity.id));
+  const push = (from: string, relationId: string, otherId: string) => {
+    const list = adjacency.get(from);
+    if (list) list.push({ relationId, otherId });
+    else adjacency.set(from, [{ relationId, otherId }]);
+  };
+  for (const relation of schema.relations) {
+    if (!isRelationVisible(relation, showInferredRelations)) continue;
+    if (!entityIds.has(relation.sourceEntityId) || !entityIds.has(relation.targetEntityId)) continue;
+    push(relation.sourceEntityId, relation.id, relation.targetEntityId);
+    if (relation.sourceEntityId !== relation.targetEntityId) {
+      push(relation.targetEntityId, relation.id, relation.sourceEntityId);
+    }
+  }
+  return adjacency;
+}
+
+/** Tables within `depth` hops of a table, and the relations walked to reach them. */
+export function getNeighborhood(
+  schema: GraphSchema,
+  entityId: string,
+  depth: number,
+  { showInferredRelations = true }: RelationVisibility = {},
+): Subgraph {
+  const adjacency = buildAdjacency(schema, showInferredRelations);
+  const entityIds = new Set([entityId]);
+  const relationIds = new Set<string>();
+  let frontier = [entityId];
+  for (let hop = 0; hop < depth && frontier.length > 0; hop++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const { relationId, otherId } of adjacency.get(id) ?? []) {
+        relationIds.add(relationId);
+        if (!entityIds.has(otherId)) {
+          entityIds.add(otherId);
+          next.push(otherId);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return { entityIds, relationIds };
+}
+
+export interface JoinPath extends Subgraph {
+  /** Table ids in join order, both ends included. */
+  order: string[];
+}
+
+/** Fewest-join path between two tables, ignoring relation direction. Null when unconnected. */
+export function findJoinPath(
+  schema: GraphSchema,
+  fromId: string,
+  toId: string,
+  { showInferredRelations = true }: RelationVisibility = {},
+): JoinPath | null {
+  const known = new Set(schema.entities.map((entity) => entity.id));
+  if (!known.has(fromId) || !known.has(toId)) return null;
+  if (fromId === toId) {
+    return { order: [fromId], entityIds: new Set([fromId]), relationIds: new Set() };
+  }
+  const adjacency = buildAdjacency(schema, showInferredRelations);
+  const cameFrom = new Map<string, { previousId: string; relationId: string }>();
+  const visited = new Set([fromId]);
+  const queue = [fromId];
+  for (let head = 0; head < queue.length; head++) {
+    const id = queue[head];
+    if (id === toId) break;
+    for (const { relationId, otherId } of adjacency.get(id) ?? []) {
+      if (visited.has(otherId)) continue;
+      visited.add(otherId);
+      cameFrom.set(otherId, { previousId: id, relationId });
+      queue.push(otherId);
+    }
+  }
+  if (!cameFrom.has(toId)) return null;
+
+  const order = [toId];
+  const relationIds = new Set<string>();
+  for (let id = toId; id !== fromId;) {
+    const step = cameFrom.get(id)!;
+    relationIds.add(step.relationId);
+    order.unshift(step.previousId);
+    id = step.previousId;
+  }
+  return { order, entityIds: new Set(order), relationIds };
+}

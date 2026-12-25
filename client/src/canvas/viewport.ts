@@ -11,8 +11,17 @@ interface Bounds {
   maxY: number;
 }
 
-const MIN_ZOOM = 0.25;
+const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
+
+const ZOOM_STEPS = [0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+
+/** The next stop for the + and − buttons. */
+export function getNextZoomStep(zoom: number, direction: 1 | -1): number {
+  const percent = Math.round(zoom * 100);
+  const steps = direction === 1 ? ZOOM_STEPS : [...ZOOM_STEPS].reverse();
+  return steps.find((step) => (Math.round(step * 100) - percent) * direction > 0) ?? zoom;
+}
 
 export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));

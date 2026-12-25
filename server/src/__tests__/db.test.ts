@@ -631,9 +631,9 @@ test("SRV-GAP-03 & SRV-BUG-02: multi-process SQLite transactional interleaving, 
     const userIds = new Set(oauthUserResults.map((r) => (r.payload as { id: string }).id));
     assert.equal(userIds.size, 1, `all 6 processes must converge on the same user.id, got ${JSON.stringify([...userIds])}`);
 
-    // 8. After all handles close cleanly, -wal and -shm are checkpointed & removed, and reopening persists committed rows
-    assert.equal(existsSync(`${sharedDbPath}-wal`), false, "expected -wal to be removed after all handles close");
-    assert.equal(existsSync(`${sharedDbPath}-shm`), false, "expected -shm to be removed after all handles close");
+    // 8. Reopening persists committed rows, and the last handle to close checkpoints and removes -wal and -shm.
+    // Checked after a handle that closes alone: SQLite removes the files only when it can lock out every other
+    // connection, so workers that close at the same moment can each see the other and both leave them behind.
     const verifyDb = initDb(sharedDbPath);
     try {
       const kept = verifyDb.upsertOAuthUser({
@@ -647,6 +647,8 @@ test("SRV-GAP-03 & SRV-BUG-02: multi-process SQLite transactional interleaving, 
     } finally {
       verifyDb.close();
     }
+    assert.equal(existsSync(`${sharedDbPath}-wal`), false, "expected -wal to be removed after the last handle closes");
+    assert.equal(existsSync(`${sharedDbPath}-shm`), false, "expected -shm to be removed after the last handle closes");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

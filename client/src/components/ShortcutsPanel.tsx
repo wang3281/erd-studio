@@ -12,8 +12,9 @@ const SHORTCUTS = [
   ["Find entity", "Cmd/Ctrl + K"],
   ["Undo", "Cmd/Ctrl + Z"],
   ["Redo", "Cmd/Ctrl + Shift + Z"],
+  ["Join path between two tables", "Shift + click each table"],
   ["Help", "?"],
-  ["Close dialog", "Esc"],
+  ["Close dialog, clear focus", "Esc"],
 ];
 
 export function ShortcutsPanel({ open, onClose }: ShortcutsPanelProps) {

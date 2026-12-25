@@ -9,8 +9,9 @@ import {
   createSchema,
 } from "../../client/src/core/model/factory.ts";
 import {
-  clearBrowserDraft,
-  loadBrowserDraft,
+  createDraftKey,
+  deleteBrowserDraft,
+  loadBrowserDrafts,
   saveBrowserDraft,
   setDraftStorageFactory,
 } from "../../client/src/core/storage/draft.ts";
@@ -234,7 +235,8 @@ test("T3-09 (F16+F15 draft.ts): stale MARK_SAVED preserves IndexedDB browser dra
 
     // Concurrent edit occurs while save is in flight and gets persisted to browser draft
     state = r(state, { type: "ADD_ENTITY", entity: createEntity({ name: "e2_unsaved" }) });
-    assert.equal(await saveBrowserDraft(state.schema, { fromServerProject: true }), true);
+    const key = createDraftKey();
+    assert.equal(await saveBrowserDraft(key, state.schema, { fromServerProject: true }), true);
 
     // In-flight save completes for older inFlightSchema
     state = r(state, { type: "MARK_SAVED", savedSchema: inFlightSchema });
@@ -243,10 +245,10 @@ test("T3-09 (F16+F15 draft.ts): stale MARK_SAVED preserves IndexedDB browser dra
 
     // Simulate useBrowserDraft clear guard (`!dirty && saveState === "saved"`): must NOT clear!
     if (!state.persistence.dirty && state.persistence.saveState === "saved") {
-      await clearBrowserDraft();
+      await deleteBrowserDraft(key);
     }
 
-    const recovered = await loadBrowserDraft();
+    const [recovered] = await loadBrowserDrafts();
     assert.ok(recovered, "Browser draft must remain intact when concurrent edit kept state dirty");
     assert.equal(recovered.schema.entities.length, 2);
     assert.equal(recovered.schema.entities[1].name, "e2_unsaved");

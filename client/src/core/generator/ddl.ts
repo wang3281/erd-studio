@@ -6,7 +6,7 @@ export interface GenerateDDLOptions {
   dialect?: SQLDialect;
 }
 
-function normalizeSingleLineText(text: string): string {
+export function normalizeSingleLineText(text: string): string {
   return text
     .replace(/[\r\n\t\u2028\u2029]+/g, " ")
     .replace(/\p{Cc}/gu, "");
@@ -51,7 +51,7 @@ const RESERVED_IDENTIFIERS = new Set([
   "WINDOW", "WITH", "ZEROFILL",
 ]);
 
-function quoteIdentifier(name: string, dialect: SQLDialect): string {
+export function quoteIdentifier(name: string, dialect: SQLDialect): string {
   const cleaned = normalizeSingleLineText(name);
   const safeName = cleaned.trim().length > 0 ? cleaned : "unnamed";
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(safeName) && !RESERVED_IDENTIFIERS.has(safeName.toUpperCase())) {

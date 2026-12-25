@@ -25,7 +25,8 @@ async function importMarketplace(page: Page) {
   const status = page.getByRole("status");
   await expect(status).toContainText("Entities: 26");
   await expect(status).toContainText("Relations: 47");
-  await expect(status).toContainText("Zoom: 25%");
+  // All 26 tables fit on screen.
+  await expect(status).toContainText(/Zoom: (?:[12]\d|3\d)%/);
 }
 
 test("realistic large ERD remains navigable, accessible, and local-only offline", async ({ page }) => {
@@ -69,6 +70,10 @@ test("realistic large ERD remains navigable, accessible, and local-only offline"
   await search.press("Enter");
 
   await expect(page.getByRole("status")).toContainText("Zoom: 75%");
+  await expect(page.getByRole("heading", { name: "shipments", exact: true })).toBeVisible();
+  // The search matched a column, so that column is the one pointed out.
+  await expect(page.locator(".column-list [data-selected] .column-name")).toHaveText("tracking_number");
+  await page.getByRole("tab", { name: "편집", exact: true }).click();
   await expect(page.locator(".editor > fieldset > label:first-of-type input")).toHaveValue("shipments");
 
   const columnSearch = page.getByLabel("Search columns", { exact: true });

@@ -1,6 +1,9 @@
 import type { ERDSchema, Entity, Relation } from "../core/model/types";
 import { ROW_HEIGHT, getHeaderHeight } from "./constants";
 
+/** The parts of a schema that geometry needs; also satisfied by a display projection. */
+type DiagramSchema = Pick<ERDSchema, "entities" | "relations">;
+
 export const STUB_LENGTH = 24;
 export const ENDPOINT_OFFSET_STEP = 8;
 export const EDGE_LANE_GAP = 8;
@@ -70,7 +73,7 @@ export function getConnectionPoint(entity: Entity, colIdx: number, side: Side): 
   }
 }
 
-export function getAllRelationRoutes(schema: ERDSchema): Map<string, RouteResult> {
+export function getAllRelationRoutes(schema: DiagramSchema): Map<string, RouteResult> {
   const routes = new Map<string, RouteResult>();
   const occupiedLanes: OccupiedLanes = new Map();
   for (const rel of schema.relations) {
@@ -93,7 +96,7 @@ interface EndpointRef {
 
 export function applyEndpointOffsets(
   routes: Map<string, RouteResult>,
-  schema: ERDSchema,
+  schema: DiagramSchema,
 ): void {
   const groups = new Map<string, EndpointRef[]>();
 
@@ -139,7 +142,7 @@ export function applyEndpointOffsets(
 
 export function nudgeOverlappingMidSegments(
   routes: Map<string, RouteResult>,
-  schema: ERDSchema,
+  schema: DiagramSchema,
 ): void {
   const groups = new Map<string, Array<{ rel: Relation; route: RouteResult; segment: MiddleSegment }>>();
 
@@ -212,7 +215,7 @@ function shiftEndpoint(route: RouteResult, which: "src" | "tgt", side: Side, off
 
 export function getRelationRoute(
   rel: Relation,
-  schema: ERDSchema,
+  schema: DiagramSchema,
   occupiedLanes: OccupiedLanes = new Map(),
 ): RouteResult | null {
   const srcEntity = schema.entities.find((e) => e.id === rel.sourceEntityId);

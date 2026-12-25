@@ -8,9 +8,10 @@ import {
   createSchema,
 } from "../../client/src/core/model/factory.ts";
 import {
-  clearBrowserDraft,
+  createDraftKey,
+  deleteBrowserDraft,
   isBrowserDraftStorageAvailable,
-  loadBrowserDraft,
+  loadBrowserDrafts,
   saveBrowserDraft,
   setDraftStorageFactory,
 } from "../../client/src/core/storage/draft.ts";
@@ -273,28 +274,31 @@ test("T1-F15-05: loadProject(requestedName) caches validator under requestedName
   }
 });
 
-test("T1-F15-06: browser draft save -> load -> clear round-trip persists and clears cleanly", async () => {
+test("T1-F15-06: browser draft save -> load -> delete round-trip persists and clears cleanly", async () => {
   setDraftStorageFactory(createMemoryIDBFactory());
   try {
     assert.equal(await isBrowserDraftStorageAvailable(), true);
     const schema = createSchema({ name: "draft-proj" });
     schema.entities.push(createEntity({ name: "draft_table" }));
 
-    const saved = await saveBrowserDraft(schema, {
+    const key = createDraftKey();
+    const saved = await saveBrowserDraft(key, schema, {
       fromServerProject: true,
       now: new Date("2026-06-01T12:00:00.000Z"),
     });
     assert.equal(saved, true);
 
-    const loaded = await loadBrowserDraft();
+    const [loaded, ...others] = await loadBrowserDrafts();
     assert.ok(loaded);
+    assert.equal(others.length, 0);
+    assert.equal(loaded.key, key);
     assert.equal(loaded.schema.name, "draft-proj");
     assert.equal(loaded.schema.entities[0].name, "draft_table");
     assert.equal(loaded.fromServerProject, true);
     assert.equal(loaded.savedAt, "2026-06-01T12:00:00.000Z");
 
-    assert.equal(await clearBrowserDraft(), true);
-    assert.equal(await loadBrowserDraft(), null);
+    assert.equal(await deleteBrowserDraft(key), true);
+    assert.deepEqual(await loadBrowserDrafts(), []);
   } finally {
     setDraftStorageFactory(undefined);
   }

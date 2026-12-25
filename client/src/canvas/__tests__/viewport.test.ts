@@ -36,7 +36,7 @@ describe("viewport", () => {
   });
 
   it("clampZoom 범위 제한", () => {
-    expect(clampZoom(0.1)).toBe(0.25);
+    expect(clampZoom(0.05)).toBe(0.1);
     expect(clampZoom(5)).toBe(3);
     expect(clampZoom(1.5)).toBe(1.5);
   });
