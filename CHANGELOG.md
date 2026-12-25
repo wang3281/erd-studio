@@ -28,6 +28,7 @@ All notable changes will be documented in this file. The project follows Semanti
 
 ### Fixed
 
+- Smart Merge keeps every table when several on the canvas have the same name, for example `auth.users` and `shop.users`. It used to drop all but the first, without saying so, on any import.
 - PNG export no longer cuts off relation lines that run outside the tables.
 - Edits made less than a second before a reload are no longer lost.
 - Closing a dialog returns the keyboard focus to where it was.

@@ -47,19 +47,19 @@ export function applyDiff(
 
   // Resulting entities, in stable order: keep current order first, then append
   // newly added entities (in the order they appear in incoming).
-  const orderedKeys: string[] = [];
+  // The diff matches tables by name, so any further canvas table with a name that
+  // was already seen is not part of it and is carried over untouched.
+  const ordered: Array<{ key: string; untouched?: Entity }> = [];
   const seen = new Set<string>();
   for (const e of current.entities) {
     const k = normName(e.name);
-    if (!seen.has(k)) {
-      orderedKeys.push(k);
-      seen.add(k);
-    }
+    ordered.push(seen.has(k) ? { key: k, untouched: e } : { key: k });
+    seen.add(k);
   }
   for (const e of incoming.entities) {
     const k = normName(e.name);
     if (!seen.has(k)) {
-      orderedKeys.push(k);
+      ordered.push({ key: k });
       seen.add(k);
     }
   }
@@ -69,7 +69,11 @@ export function applyDiff(
   // Build merged entities.
   const merged: Entity[] = [];
   // Track positional context for findEmptyPosition: pass the running merged list.
-  for (const k of orderedKeys) {
+  for (const { key: k, untouched } of ordered) {
+    if (untouched) {
+      merged.push(untouched);
+      continue;
+    }
     const d = diffByKey.get(k);
     if (!d) {
       // Defensive: entity present in current but missing from diff means unchanged.
@@ -189,6 +193,13 @@ export function applyDiff(
     if (rd.kind === "unchanged" && rd.currentRelation) {
       // Re-validate endpoint after potential column name/casing changes.
       const r = rd.currentRelation;
+      if (
+        endpointStillValid(r.sourceEntityId, r.sourceColumnId) &&
+        endpointStillValid(r.targetEntityId, r.targetColumnId)
+      ) {
+        mergedRelations.push({ ...r, name: rd.incomingRelation?.name ?? r.name });
+        continue;
+      }
       const cur = currentById.get(r.sourceEntityId);
       const tgt = currentById.get(r.targetEntityId);
       if (!cur || !tgt) {

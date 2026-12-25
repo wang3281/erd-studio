@@ -248,9 +248,15 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     incomingByKey.set(k, e);
   }
   const currentByKey = new Map<string, Entity>();
+  // Tables are matched by name, so only the first of several canvas tables with
+  // the same name takes part in the diff. The others are left exactly as they are.
+  const shadowedEntityIds = new Set<string>();
+  const countByKey = new Map<string, number>();
   for (const e of current.entities) {
     const k = normName(e.name);
+    countByKey.set(k, (countByKey.get(k) ?? 0) + 1);
     if (!currentByKey.has(k)) currentByKey.set(k, e);
+    else shadowedEntityIds.add(e.id);
   }
 
   let entityDiffs: EntityDiff[] = [];
@@ -271,6 +277,12 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     const touched = options.touchedEntityKeys;
     entityDiffs = entityDiffs.filter((d) => touched.has(d.key));
   }
+  for (const d of entityDiffs) {
+    const count = countByKey.get(d.key) ?? 0;
+    if (d.kind === "modified" && count > 1) {
+      warnings.push(`The canvas has ${count} tables named "${d.currentEntity.name}" — only the first one is updated.`);
+    }
+  }
 
   // Relations: only ddl-source ones participate in diff. non-ddl are carried through at apply.
   const currentLookup = makeLookup(current);
@@ -279,10 +291,15 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   const currentDdl = current.relations.filter((r) => r.source === "ddl");
   const incomingDdl = incoming.relations.filter((r) => r.source === "ddl");
 
+  const touchesShadowedEntity = (r: Relation) =>
+    shadowedEntityIds.has(r.sourceEntityId) || shadowedEntityIds.has(r.targetEntityId);
   const currentByRelKey = new Map<string, Relation>();
+  const shadowedRelations: Array<{ key: string; rel: Relation }> = [];
   for (const r of currentDdl) {
     const k = relationKey(r, currentLookup);
-    if (k && !currentByRelKey.has(k)) currentByRelKey.set(k, r);
+    if (!k) continue;
+    if (touchesShadowedEntity(r)) shadowedRelations.push({ key: k, rel: r });
+    else if (!currentByRelKey.has(k)) currentByRelKey.set(k, r);
   }
 
   const merged = mergedNameSets(current, incoming);
@@ -304,6 +321,25 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   }
 
   const relationDiffs: RelationDiff[] = [];
+  const incomingColKeysByEntity = new Map<Entity, Set<string>>();
+  for (const [index, { key, rel }] of shadowedRelations.entries()) {
+    // An import that repeats this relation means this line, unless one between
+    // the first tables of those names already stands for it.
+    if (incomingByRelKey.has(key) && !currentByRelKey.has(key)) {
+      currentByRelKey.set(key, rel);
+      continue;
+    }
+    const endpointStays = (entityId: string, columnId: string) => {
+      if (shadowedEntityIds.has(entityId)) return true;
+      const entityKey = currentLookup.resolveEntityKey(entityId);
+      const columnKey = currentLookup.resolveColumnKey(entityId, columnId);
+      return entityKey !== undefined && columnKey !== undefined &&
+        partialEndpointStillValid(entityKey, columnKey, incomingByKey, incomingColKeysByEntity);
+    };
+    const stays = endpointStays(rel.sourceEntityId, rel.sourceColumnId) &&
+      endpointStays(rel.targetEntityId, rel.targetColumnId);
+    relationDiffs.push({ kind: stays ? "unchanged" : "removed", key: `${key}|#${index + 2}`, currentRelation: rel });
+  }
   for (const [k, payload] of incomingByRelKey) {
     const existing = currentByRelKey.get(k);
     if (existing) {
@@ -322,7 +358,6 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       });
     }
   }
-  const incomingColKeysByEntity = new Map<Entity, Set<string>>();
   for (const [k, rel] of currentByRelKey) {
     if (!incomingByRelKey.has(k)) {
       if (

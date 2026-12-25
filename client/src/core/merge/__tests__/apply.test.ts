@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeAll } from "vitest";
 import { applyDiff } from "../apply";
 import { diffSchema } from "../diff";
-import { materializeAltersToIncoming } from "../index";
+import { materializeAltersToIncoming, prepareSmartMergeInput } from "../index";
+import { parseDDL } from "../../parser/index";
 import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
 import type { AlterDirective, ERDSchema } from "../../model/types";
 
@@ -282,5 +283,126 @@ describe("applyDiff", () => {
     expect(mergedUsers.columns.find((c) => c.name === "email")?.id).toBe(oldEmailId);
     expect(result.schema.entities.find((e) => e.name === "orders")?.columns.some((c) => c.name === "user_id")).toBe(false);
     expect(diff.stats.entitiesRemoved).toBe(0);
+  });
+});
+
+describe("tables that share a name on the canvas", () => {
+  function buildTwoUsers() {
+    const firstId = createColumn({ name: "id", type: "BIGINT", isPrimaryKey: true, nullable: false });
+    const first = createEntity({ name: "users", columns: [firstId], position: { x: 0, y: 0 } });
+    const secondId = createColumn({ name: "id", type: "BIGINT", isPrimaryKey: true, nullable: false });
+    const secondEmail = createColumn({ name: "shop_email", type: "TEXT" });
+    const second = createEntity({
+      name: "Users",
+      columns: [secondId, secondEmail],
+      position: { x: 900, y: 40 },
+      headerColor: "#bada55",
+    });
+    const orderId = createColumn({ name: "id", type: "BIGINT", isPrimaryKey: true, nullable: false });
+    const orderUserId = createColumn({ name: "user_id", type: "BIGINT", isForeignKey: true, nullable: false });
+    const orders = createEntity({ name: "orders", columns: [orderId, orderUserId], position: { x: 400, y: 0 } });
+    const link = (targetEntityId: string, targetColumnId: string, source: "ddl" | "manual") =>
+      createRelation({
+        sourceEntityId: orders.id,
+        sourceColumnId: orderUserId.id,
+        targetEntityId,
+        targetColumnId,
+        cardinality: "N:1",
+        source,
+      });
+    const toFirst = link(first.id, firstId.id, "ddl");
+    const toSecond = link(second.id, secondId.id, "ddl");
+    const manualToSecond = link(second.id, secondEmail.id, "manual");
+    const current = createSchema({ name: "S" });
+    current.entities = [first, second, orders];
+    current.relations = [toFirst, toSecond, manualToSecond];
+    return { current, first, second, orders, toFirst, toSecond, manualToSecond };
+  }
+
+  function smartMerge(current: ERDSchema, ddl: string) {
+    const prepared = prepareSmartMergeInput(current, parseDDL(ddl));
+    const diff = diffSchema(current, prepared.incoming, {
+      mode: "partial",
+      touchedEntityKeys: prepared.touchedEntityKeys,
+    });
+    return { diff, result: applyDiff(current, prepared.incoming, diff) };
+  }
+
+  function endpoints(schema: ERDSchema) {
+    return schema.relations.map((r) => [r.id, r.sourceEntityId, r.targetEntityId]).sort();
+  }
+
+  it("keeps every one of them when an unrelated table is imported", () => {
+    const { current, first, second, orders } = buildTwoUsers();
+    const { diff, result } = smartMerge(current, "CREATE TABLE coupons (id BIGINT PRIMARY KEY);");
+
+    expect(result.schema.entities.slice(0, 3)).toEqual([first, second, orders]);
+    expect(result.schema.entities.map((e) => e.name)).toEqual(["users", "Users", "orders", "coupons"]);
+    expect(endpoints(result.schema)).toEqual(endpoints(current));
+    expect(result.removedEntityIds).toEqual([]);
+    expect(result.removedRelationIds).toEqual([]);
+    expect(diff.stats.relationsRemoved).toBe(0);
+    expect(diff.warnings).toEqual([]);
+  });
+
+  it("changes only the first one when the import names it, and says so", () => {
+    const { current, first, second, toSecond, manualToSecond } = buildTwoUsers();
+    const { diff, result } = smartMerge(current, "CREATE TABLE users (id BIGINT PRIMARY KEY, nickname TEXT);");
+
+    const mergedFirst = result.schema.entities.find((e) => e.id === first.id);
+    expect(mergedFirst?.columns.map((c) => c.name)).toEqual(["id", "nickname"]);
+    expect(result.schema.entities.find((e) => e.id === second.id)).toEqual(second);
+    expect(result.schema.relations.find((r) => r.id === toSecond.id)).toEqual(toSecond);
+    expect(result.schema.relations.find((r) => r.id === manualToSecond.id)).toEqual(manualToSecond);
+    expect(diff.warnings).toEqual([
+      'The canvas has 2 tables named "users" — only the first one is updated.',
+    ]);
+  });
+
+  it("keeps a relation to the second one when the first one loses the column of that name", () => {
+    const { current, second, toFirst, toSecond } = buildTwoUsers();
+    const { diff, result } = smartMerge(current, "CREATE TABLE users (uuid UUID PRIMARY KEY);");
+
+    expect(diff.stats.relationsRemoved).toBe(1);
+    expect(result.removedRelationIds).toEqual([toFirst.id]);
+    expect(result.schema.relations.find((r) => r.id === toSecond.id)?.targetEntityId).toBe(second.id);
+  });
+
+  it("removes a relation to the second one when its other end loses the column, and shows it", () => {
+    const { current, toFirst, toSecond, manualToSecond } = buildTwoUsers();
+    const { diff, result } = smartMerge(current, "ALTER TABLE orders DROP COLUMN user_id;");
+
+    expect(diff.stats.relationsRemoved).toBe(2);
+    expect(new Set(result.removedRelationIds)).toEqual(
+      new Set([toFirst.id, toSecond.id, manualToSecond.id]),
+    );
+    expect(result.schema.relations).toEqual([]);
+  });
+
+  it("does not add a second line when the import repeats a relation to the second one", () => {
+    const { current, second, toFirst, toSecond } = buildTwoUsers();
+    current.relations = current.relations.filter((r) => r.id !== toFirst.id);
+    const { diff, result } = smartMerge(
+      current,
+      "ALTER TABLE orders ADD CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id);",
+    );
+
+    expect(diff.stats.relationsAdded).toBe(0);
+    const ddl = result.schema.relations.filter((r) => r.source === "ddl");
+    expect(ddl).toHaveLength(1);
+    expect(ddl[0]).toMatchObject({ id: toSecond.id, targetEntityId: second.id, name: "fk_orders_user" });
+  });
+
+  it("keeps all of them in a full diff", () => {
+    const { current, first, second, orders } = buildTwoUsers();
+    const incoming = createSchema({ name: "S" });
+    incoming.entities = [createEntity({ name: "users", columns: first.columns.map((c) => ({ ...c, id: `in-${c.id}` })) })];
+    const result = applyDiff(current, incoming, diffSchema(current, incoming));
+
+    expect(result.schema.entities.map((e) => [e.id, e.status])).toEqual([
+      [first.id, first.status],
+      [second.id, second.status],
+      [orders.id, "deprecated"],
+    ]);
   });
 });
