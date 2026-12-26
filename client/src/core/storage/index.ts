@@ -1,7 +1,8 @@
 import { MAX_DOMAIN_LENGTH } from "../model/domains";
 import type { Cardinality, Column, ERDSchema, Entity, EntityStatus, Relation } from "../model/types";
 
-export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+/** Room for the indented JSON export of a project with every limit below reached. */
+export const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024;
 
 const MAX_COORDINATE = 1_000_000;
 const MAX_ENTITY_DIMENSION = 100_000;
@@ -11,10 +12,10 @@ const MAX_VIEWPORT_ZOOM = 1_000;
 // What can be added to a diagram: by import, or in the editor. Work that the app
 // stored itself is opened whatever its size, because versions before
 // 0.1.0-alpha.3 had no such limits.
-const MAX_ENTITIES = 1_000;
+const MAX_ENTITIES = 2_000;
 export const MAX_COLUMNS_PER_ENTITY = 500;
-const MAX_TOTAL_COLUMNS = 20_000;
-const MAX_RELATIONS = 5_000;
+const MAX_TOTAL_COLUMNS = 40_000;
+const MAX_RELATIONS = 10_000;
 
 const HEADER_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ENTITY_STATUS_VALUES = new Set<EntityStatus>(["new", "existing", "modified", "deprecated"]);
@@ -289,7 +290,7 @@ export function importFromJSON(
 
 function fileSizeLimitError(limitBytes: number): string {
   return limitBytes === MAX_IMPORT_FILE_BYTES
-    ? "File exceeds the 5 MB size limit"
+    ? "File exceeds the 20 MB size limit"
     : `File exceeds the ${limitBytes} byte size limit`;
 }
 

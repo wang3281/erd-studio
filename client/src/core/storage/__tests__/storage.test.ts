@@ -488,8 +488,8 @@ describe("storage", () => {
 
   it("names the same size limits before saving as when loading", () => {
     const wide = createEntity({ name: "wide", columns: Array.from({ length: 501 }, (_, i) => createColumn({ name: `c${i}`, type: "INT" })) });
-    const many = Array.from({ length: 1_001 }, (_, i) => createEntity({ name: `t${i}` }));
-    const deep = Array.from({ length: 41 }, () => createEntity({ name: "deep", columns: wide.columns.slice(0, 500).map((column) => ({ ...column })) }));
+    const many = Array.from({ length: 2_001 }, (_, i) => createEntity({ name: `t${i}` }));
+    const deep = Array.from({ length: 81 }, () => createEntity({ name: "deep", columns: wide.columns.slice(0, 500).map((column) => ({ ...column })) }));
     for (const entities of [[wide], many, deep]) {
       const schema = { ...createSchema({ name: "big" }), entities };
       expect(getSizeProblem(schema)).toMatch(/^Too many/);
@@ -502,12 +502,12 @@ describe("storage", () => {
     const wide = createEntity({ name: "wide", columns: Array.from({ length: 501 }, (_, i) => createColumn({ name: `c${i}`, type: "INT" })) });
     const schema = {
       ...createSchema({ name: "big" }),
-      entities: [wide, ...Array.from({ length: 1_000 }, (_, i) => createEntity({ name: `t${i}` }))],
+      entities: [wide, ...Array.from({ length: 2_000 }, (_, i) => createEntity({ name: `t${i}` }))],
     };
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ schema, updatedAt: "2026-11-01 00:00:00", version: 1 }))));
 
     const loaded = await loadProject("big");
-    expect(loaded?.entities).toHaveLength(1_001);
+    expect(loaded?.entities).toHaveLength(2_001);
     expect(loaded?.entities[0].columns).toHaveLength(501);
   });
 
@@ -565,10 +565,10 @@ describe("storage", () => {
         expect(importFromJSON(JSON.stringify(s)).error).toMatch(/geometry/i);
       }
 
-      // > 1,000 entities
+      // > 2,000 entities
       const tooManyEntities = {
         ...base,
-        entities: Array.from({ length: 1_001 }, (_, i) => ({
+        entities: Array.from({ length: 2_001 }, (_, i) => ({
           id: `e-${i}`,
           name: `t_${i}`,
           columns: [],
@@ -600,10 +600,10 @@ describe("storage", () => {
       };
       expect(importFromJSON(JSON.stringify(tooManyCols)).error).toMatch(/too many columns/i);
 
-      // > 20,000 total columns across valid per-entity counts (41 * 500 = 20,500)
+      // > 40,000 total columns across valid per-entity counts (81 * 500 = 40,500)
       const tooManyTotalCols = {
         ...base,
-        entities: Array.from({ length: 41 }, (_, ei) => ({
+        entities: Array.from({ length: 81 }, (_, ei) => ({
           id: `e-${ei}`,
           name: `t_${ei}`,
           columns: Array.from({ length: 500 }, (_, ci) => ({
@@ -621,11 +621,11 @@ describe("storage", () => {
       };
       expect(importFromJSON(JSON.stringify(tooManyTotalCols)).error).toMatch(/too many total columns/i);
 
-      // > 5,000 relations
+      // > 10,000 relations
       const tooManyRels = {
         ...base,
         entities: [entity],
-        relations: Array.from({ length: 5_001 }, (_, i) => ({
+        relations: Array.from({ length: 10_001 }, (_, i) => ({
           id: `r-${i}`,
           sourceEntityId: entity.id,
           sourceColumnId: "c1",
@@ -774,13 +774,13 @@ describe("storage", () => {
       expect(() => generateMermaid(s)).not.toThrow();
     });
 
-    it("importFromJSONFile enforces the 5 MB size cap before calling file.text() and catches read errors", async () => {
+    it("importFromJSONFile enforces the 20 MB size cap before calling file.text() and catches read errors", async () => {
       const textSpy = vi.fn(async () => JSON.stringify(createSchema({ name: "oversize" })));
       const oversized = await importFromJSONFile({
         size: MAX_IMPORT_FILE_BYTES + 1,
         text: textSpy,
       });
-      expect(oversized.error).toMatch(/5 MB|size limit/i);
+      expect(oversized.error).toMatch(/20 MB size limit/);
       expect(oversized.schema).toBeNull();
       expect(textSpy).not.toHaveBeenCalled();
 
@@ -811,7 +811,7 @@ describe("storage", () => {
         expect(textSpy).not.toHaveBeenCalled();
       }
 
-      // Spoofed small file.size whose actual text exceeds 5 MiB UTF-8
+      // Spoofed small file.size whose actual text exceeds 20 MiB UTF-8
       const hugePayload = JSON.stringify({
         ...createSchema({ name: "a".repeat(MAX_IMPORT_FILE_BYTES + 128) }),
       });
@@ -819,7 +819,7 @@ describe("storage", () => {
         size: 10,
         text: async () => hugePayload,
       });
-      expect(spoofed.error).toBe("File exceeds the 5 MB size limit");
+      expect(spoofed.error).toBe("File exceeds the 20 MB size limit");
       expect(spoofed.schema).toBeNull();
 
       // Invalid maxBytes falls back to MAX_IMPORT_FILE_BYTES
@@ -828,7 +828,7 @@ describe("storage", () => {
         { size: MAX_IMPORT_FILE_BYTES + 1, text: textSpyNaN },
         Number.NaN,
       );
-      expect(nanMaxRes.error).toBe("File exceeds the 5 MB size limit");
+      expect(nanMaxRes.error).toBe("File exceeds the 20 MB size limit");
       expect(nanMaxRes.schema).toBeNull();
       expect(textSpyNaN).not.toHaveBeenCalled();
 
