@@ -13,6 +13,13 @@ export interface ProjectRow extends ProjectMetaRow {
   schemaJson: string;
 }
 
+export interface ProjectContentRow extends ProjectMetaRow {
+  /** The stored JSON in UTF-8, as it is. */
+  schemaJson: Buffer;
+  /** SQLite's opinion. It also refuses JSON that is nested more than 1,000 levels deep. */
+  isValidJson: boolean;
+}
+
 export interface UpsertProjectOptions {
   expectedValidator?: string;
   expectedValidators?: readonly string[];
@@ -110,6 +117,11 @@ export interface AuthStore {
 export interface ProjectStore {
   listProjects(): ProjectMetaRow[];
   getProject(name: string): ProjectRow | null;
+  getProjectMeta(name: string): ProjectMetaRow | null;
+  /** For passing a project on. Much faster for large projects than reading, parsing and writing it in JavaScript. */
+  getProjectContent(name: string): ProjectContentRow | null;
+  /** Changes when another program has written to the database, such as the sqlite3 command. */
+  getOutsideChanges(): number;
   hasProject(name: string): boolean;
   upsertProject(
     name: string,
@@ -146,6 +158,9 @@ function isSqliteBusyOrLocked(err: unknown): boolean {
 }
 
 export function initDb(dbPath: string, options?: InitDbOptions): DB {
+  if (!dbPath.trim()) {
+    throw new Error("The database path must not be blank. SQLite would use a temporary database.");
+  }
   if (dbPath !== ":memory:") {
     const dir = dirname(dbPath);
     if (dir && dir !== "." && !existsSync(dir)) {
@@ -303,6 +318,9 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
           if (!(err instanceof Error) || !err.message.includes("duplicate column")) throw err;
         }
       }
+      // updated_at and version come after the schema in a row, so listing the
+      // projects without this reads through all schemas.
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_projects_meta ON projects(name, updated_at, version)`);
 
       const editorSessionCols = db
         .prepare(`PRAGMA table_info(editor_sessions)`)
@@ -340,6 +358,12 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
     `SELECT name, schema_json AS schemaJson, updated_at AS updatedAt, version
        FROM projects WHERE name = ?`,
   );
+  const getContentStmt = db.prepare(
+    `SELECT name, CAST(schema_json AS BLOB) AS schemaJson, json_valid(schema_json) AS isValidJson,
+            updated_at AS updatedAt, version
+       FROM projects WHERE name = ?`,
+  );
+  const dataVersionStmt = db.prepare(`PRAGMA data_version`).pluck();
   const existsStmt = db.prepare(`SELECT 1 FROM projects WHERE name = ?`);
   const upsertStmt = db.prepare(`
     INSERT INTO projects (name, schema_json, updated_at, version)
@@ -633,6 +657,19 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
     getProject(name) {
       const row = getStmt.get(name) as ProjectRow | undefined;
       return row ?? null;
+    },
+    getProjectMeta(name) {
+      const row = updatedAtStmt.get(name) as Omit<ProjectMetaRow, "name"> | undefined;
+      return row ? { name, ...row } : null;
+    },
+    getProjectContent(name) {
+      const row = getContentStmt.get(name) as
+        | (Omit<ProjectContentRow, "isValidJson"> & { isValidJson: number })
+        | undefined;
+      return row ? { ...row, isValidJson: row.isValidJson === 1 } : null;
+    },
+    getOutsideChanges() {
+      return dataVersionStmt.get() as number;
     },
     hasProject(name) {
       return existsStmt.get(name) !== undefined;

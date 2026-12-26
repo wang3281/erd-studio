@@ -209,7 +209,7 @@ test("T2-F15-04: importFromJSON rejects or clamps extreme coordinates and dimens
       const e = res.schema.entities[0];
       assert.ok(Math.abs(e.position.x) <= 1_000_000, `Extreme x coordinate was not clamped: ${e.position.x}`);
       assert.ok(Math.abs(e.position.y) <= 1_000_000, `Extreme y coordinate was not clamped: ${e.position.y}`);
-      assert.ok(e.width <= 10_000, `Extreme width was not clamped: ${e.width}`);
+      assert.ok(e.width <= 100_000, `Extreme width was not clamped: ${e.width}`);
       assert.ok(e.height <= 100_000, `Extreme height was not clamped: ${e.height}`);
       assert.ok((await exportToImage(res.schema, "light")) instanceof Blob);
     } else {

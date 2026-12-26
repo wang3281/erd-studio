@@ -599,9 +599,7 @@ describe("storage", () => {
         "bad",
         { x: 0, y: 0, zoom: 0 },
         { x: 0, y: 0, zoom: -1 },
-        { x: 1e7, y: 0, zoom: 1 },
-        { x: 0, y: -1e7, zoom: 1 },
-        { x: 0, y: 0, zoom: 1e9 },
+        { x: "0", y: 0, zoom: 1 },
       ]) {
         const res = importFromJSON(JSON.stringify({ ...base, viewport: badViewport }));
         expect(res.error).toMatch(/viewport/i);
@@ -619,7 +617,35 @@ describe("storage", () => {
       await expect(loadProject("version-server-bad")).rejects.toThrow(/Invalid project schema:.*version/i);
     });
 
-    it("rejects root arrays, non-array relations, extreme coordinates/dimensions, and DoS counts", () => {
+    it("opens a project whose view, positions or sizes are out of range", async () => {
+      const base = createSchema({ name: "far" });
+      const near = { x: 0, y: 0, zoom: 1 };
+      for (const viewport of [
+        // What a link to x=1000000 at 300% leaves behind.
+        { x: -2_999_600, y: -2_999_636, zoom: 3 },
+        { x: 0, y: 1e7, zoom: 1 },
+        { x: 0, y: 0, zoom: 1e9 },
+        { x: 0, y: 0, zoom: 1e-320 },
+      ]) {
+        const { schema, error } = importFromJSON(JSON.stringify({ ...base, viewport }));
+        expect(error).toBeNull();
+        expect(schema.viewport).toEqual(near);
+      }
+
+      const entity = createEntity({ name: "users" });
+      const { schema } = importFromJSON(JSON.stringify({
+        ...base,
+        entities: [{ ...entity, position: { x: 1_000_020, y: -5e300 }, width: 336_023, height: 100_001 }],
+      }));
+      expect(schema.entities[0]).toMatchObject({ position: { x: 1_000_000, y: -1_000_000 }, width: 100_000, height: 100_000 });
+
+      vi.stubGlobal("fetch", vi.fn(async () =>
+        jsonResponse({ schema: { ...base, viewport: { x: -3e6, y: 0, zoom: 3 } }, updatedAt: "t1", version: 1 }),
+      ));
+      expect((await loadProject("far"))?.viewport).toEqual(near);
+    });
+
+    it("rejects root arrays, non-array relations, malformed coordinates/dimensions, and DoS counts", () => {
       expect(importFromJSON("[]").error).toBe("Invalid schema structure");
       expect(importFromJSON("null").error).toBe("Invalid schema structure");
 
@@ -631,10 +657,9 @@ describe("storage", () => {
       for (const badEntity of [
         { ...entity, position: null },
         { ...entity, position: [] },
-        { ...entity, position: { x: 1_000_001, y: 0 } },
-        { ...entity, position: { x: 0, y: -1_000_001 } },
-        { ...entity, width: 100_001 },
-        { ...entity, height: 100_001 },
+        { ...entity, position: { x: "1", y: 0 } },
+        { ...entity, width: 0 },
+        { ...entity, height: null },
       ]) {
         const s = { ...base, entities: [badEntity] };
         expect(importFromJSON(JSON.stringify(s)).error).toMatch(/geometry/i);
@@ -874,7 +899,7 @@ describe("storage", () => {
       expect(readFailed.schema).toBeNull();
     });
 
-    it("rejects non-finite, negative, or undefined file.size without reading, spoofed small file.size, maxBytes=NaN, and subnormal viewport zoom", async () => {
+    it("rejects non-finite, negative, or undefined file.size without reading, spoofed small file.size, and maxBytes=NaN", async () => {
       for (const badSize of [Number.NaN, -1, Number.NEGATIVE_INFINITY, undefined]) {
         const textSpy = vi.fn(async () => JSON.stringify(createSchema({ name: "bad-size" })));
         const res = await importFromJSONFile({
@@ -907,12 +932,7 @@ describe("storage", () => {
       expect(nanMaxRes.schema).toBeNull();
       expect(textSpyNaN).not.toHaveBeenCalled();
 
-      // Subnormal viewport.zoom rejected, realistic tiny zoom (1e-5) accepted
       const base = createSchema({ name: "zoom-floor" });
-      const subnormal = importFromJSON(JSON.stringify({ ...base, viewport: { x: 0, y: 0, zoom: 1e-320 } }));
-      expect(subnormal.error).toBe("Invalid viewport geometry");
-      expect(subnormal.schema).toBeNull();
-
       const tinyValid = importFromJSON(JSON.stringify({ ...base, viewport: { x: 0, y: 0, zoom: 1e-5 } }));
       expect(tinyValid.error).toBeNull();
       expect(tinyValid.schema.viewport.zoom).toBe(1e-5);
