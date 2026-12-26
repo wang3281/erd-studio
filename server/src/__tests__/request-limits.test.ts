@@ -1,9 +1,9 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { clientAddressKey, createTaskGate } from "../auth.js";
-import { createServerApp, parseTrustProxy, validateLitellmSettings, type ServerAppOptions } from "../index.js";
+import { createServerApp, parseTrustProxy, readOptionalSetting, validateLitellmSettings, type ServerAppOptions } from "../index.js";
 
 const ORIGIN = "http://localhost:3001";
 const HEADERS = { host: "localhost:3001", origin: ORIGIN, "content-type": "application/json" };
@@ -97,6 +97,29 @@ test("the rest of a refused body can still be sent, as a proxy does", { timeout:
   });
 });
 
+test("an answer to a request without a body still ends the connection when asked to", { timeout: 10_000 }, async () => {
+  await withServer({}, async ({ app }) => {
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    for (const head of [
+      "GET /nope HTTP/1.1\r\nHost: localhost\r\nConnection: close",
+      "POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0",
+      "GET / HTTP/1.0",
+    ]) {
+      const answer = await new Promise<string>((resolve, reject) => {
+        const socket = connect(port, "127.0.0.1");
+        let received = "";
+        socket.on("error", reject);
+        socket.on("data", (chunk) => { received += chunk.toString(); });
+        socket.on("close", () => resolve(received));
+        socket.write(`${head}\r\n\r\n`);
+      });
+      assert.match(answer, /^HTTP\/1\.1 404 /);
+      assert.match(answer, /^connection: close\r$/im, head);
+    }
+  });
+});
+
 test("only saving a project takes a large body", async () => {
   await withServer({}, async ({ app }) => {
     const cookie = String((await login(app, "203.0.113.1", "edit-password")).headers["set-cookie"]).split(";")[0];
@@ -148,11 +171,32 @@ test("changing the IPv6 address inside a block gives no extra login attempts", a
   });
 });
 
+test("a login that a full /48 refuses is not counted as an attempt of its own /64", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  try {
+    await withServer({}, async ({ app }) => {
+      for (let i = 0; i < 50; i++) await login(app, `2001:db8:1:${(i % 5) + 1}::1`);
+      mock.timers.tick(40_000);
+      for (let i = 0; i < 12; i++) assert.equal((await login(app, "2001:db8:1:9::1", "edit-password")).statusCode, 429);
+      mock.timers.tick(21_000);
+      assert.equal((await login(app, "2001:db8:1:9::1", "edit-password")).statusCode, 200);
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("logins sent at the same moment get no extra attempts", async () => {
   await withServer({}, async ({ app }) => {
     const responses = await Promise.all(Array.from({ length: 30 }, () => login(app, "203.0.113.20")));
-    assert.deepEqual(countStatuses(responses), { 401: 10, 429: 20 });
+    assert.deepEqual(countStatuses(responses), { 401: 10, 503: 20 });
     assert.equal((await login(app, "203.0.113.20", "admin-password")).statusCode, 429);
+
+    // With the right password it is not the number of attempts that stands in the way.
+    const crowd = await Promise.all(Array.from({ length: 30 }, () => login(app, "203.0.113.21", "edit-password")));
+    assert.deepEqual(countStatuses(crowd), { 200: 10, 503: 20 });
+    assert.equal(crowd.find((res) => res.statusCode === 503)?.headers["retry-after"], "2");
+    assert.equal((await login(app, "203.0.113.21", "edit-password")).statusCode, 200);
   });
 });
 
@@ -225,6 +269,7 @@ test("LiteLLM settings that fetch would refuse are named at startup without repe
   assert.doesNotThrow(() => validateLitellmSettings(undefined, undefined));
   assert.doesNotThrow(() => validateLitellmSettings("", ""));
   assert.doesNotThrow(() => validateLitellmSettings("http://localhost:4000/v1", "sk-local_key.1"));
+  assert.doesNotThrow(() => validateLitellmSettings("http://localhost:4000/v1", "sk with space é"));
   const cases: Array<[string, string | undefined, RegExp]> = [
     ["https://user:hunter2@llm.example/v1", undefined, /must not contain credentials/],
     ["user:hunter2@llm.example/v1", undefined, /must use http/],
@@ -239,4 +284,11 @@ test("LiteLLM settings that fetch would refuse are named at startup without repe
       return true;
     });
   }
+});
+
+test("a LiteLLM setting that was never filled in counts as not set", () => {
+  assert.equal(readOptionalSetting(undefined), undefined);
+  assert.equal(readOptionalSetting(" \n"), undefined);
+  assert.equal(readOptionalSetting("[SET_LOCALLY]"), undefined);
+  assert.equal(readOptionalSetting("sk-from-a-file\n"), "sk-from-a-file");
 });

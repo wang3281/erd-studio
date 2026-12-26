@@ -348,6 +348,8 @@ export function registerAuth(
     maxAttempts: LOGIN_MAX_ATTEMPTS_PER_NETWORK,
   });
   const hashGate = createTaskGate(LOGIN_MAX_CONCURRENT_HASHES, LOGIN_MAX_WAITING_HASHES);
+  /** Comparisons that are not finished, by address. */
+  const pendingLogins = new Map<string, number>();
   const editPasswordDigest = derivePasswordDigest(editPassword);
   const adminPasswordDigest = adminPassword ? derivePasswordDigest(adminPassword) : null;
   app.decorateRequest("isEditor", false);
@@ -394,18 +396,36 @@ export function registerAuth(
     // get no more guesses than ones sent in a row.
     const address = clientAddressKey(req.ip);
     const network = clientNetworkKey(req.ip);
-    if (!loginRateLimiter.check(address) || (network !== null && !networkRateLimiter.check(network))) {
+    const refuseAsBusy = () => {
+      reply.header("Retry-After", "2");
+      return reply.code(503).send({ ok: false, error: "too many logins at the moment; please retry" });
+    };
+    const pending = pendingLogins.get(address) ?? 0;
+    if (!loginRateLimiter.check(address)) {
+      // Correct passwords stop counting once they are compared, so there may be room again in a moment.
+      return pending > 0 ? refuseAsBusy() : reply.code(429).send({ ok: false, error: "too many login attempts" });
+    }
+    if (network !== null && !networkRateLimiter.check(network)) {
+      // No password is compared here, so this is not an attempt of the address.
+      loginRateLimiter.release(address);
       return reply.code(429).send({ ok: false, error: "too many login attempts" });
     }
     const releaseAttempt = () => {
       loginRateLimiter.release(address);
       if (network !== null) networkRateLimiter.release(network);
     };
-    const candidateDigest = await hashGate(() => derivePasswordDigestAsync(password));
+    pendingLogins.set(address, pending + 1);
+    let candidateDigest: Buffer | null;
+    try {
+      candidateDigest = await hashGate(() => derivePasswordDigestAsync(password));
+    } finally {
+      const left = pendingLogins.get(address)! - 1;
+      if (left > 0) pendingLogins.set(address, left);
+      else pendingLogins.delete(address);
+    }
     if (!candidateDigest) {
       releaseAttempt();
-      reply.header("Retry-After", "2");
-      return reply.code(503).send({ ok: false, error: "too many logins at the moment; please retry" });
+      return refuseAsBusy();
     }
     let role: EditorRole | null = null;
     if (adminPasswordDigest && timingSafeEqual(candidateDigest, adminPasswordDigest)) {
