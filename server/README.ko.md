@@ -55,6 +55,8 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 | `GITHUB_OAUTH_CLIENT_SECRET` | 미설정 | GitHub OAuth secret |
 | `LOG_LEVEL` | `info` | Fastify log level |
 
+`HOST=`나 `DB_PATH=`처럼 값을 비워 두면 설정하지 않은 것으로 보고 기본값을 씁니다. `DB_PATH=:memory:`이면 프로젝트가 서버가 멈출 때까지만 남으며, 시작할 때 이를 알립니다.
+
 운영 모드는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다. 비밀번호가 `.env.example`의 `[SET_LOCALLY]` 그대로이면 어떤 모드에서도 시작되지 않습니다. `AI_PROVIDER=litellm`이면 `LITELLM_BASE_URL`이 `http(s)` 주소가 아니거나 사용자 이름·비밀번호를 포함할 때, `LITELLM_API_KEY` 안에 줄바꿈처럼 헤더에 넣을 수 없는 문자가 있을 때도 시작되지 않습니다. `LITELLM_*` 값이 `[SET_LOCALLY]` 그대로이면 설정하지 않은 것으로 봅니다.
 
 ### 리버스 프록시 뒤에서 실행하기

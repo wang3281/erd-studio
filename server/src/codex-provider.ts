@@ -1,3 +1,5 @@
+import type { ChildProcess } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -140,6 +142,7 @@ interface CreateCodexCompletionOptions {
   createWorkingDirectory?: () => string;
   model?: string;
   removeWorkingDirectory?: (directory: string) => void;
+  runtimePaths?: { realCodexPath: string; wrapperPath: string };
 }
 
 export class CodexRequestError extends Error {}
@@ -173,12 +176,29 @@ export function createCodexWorkingDirectory(
   return makeTemp(join(tempRoot, "erd-studio-codex-"));
 }
 
+/**
+ * The SDK writes the prompt to the program without listening for errors. If the
+ * program has ended by then, because Codex could not start or the request was
+ * cancelled, the unhandled error would end the whole server. It can be ignored,
+ * because the SDK still learns from the exit code that the run has failed.
+ */
+function ignorePromptWriteErrors(executablePath: string): void {
+  subscribe("child_process", (message) => {
+    const { process: child } = message as { process: ChildProcess };
+    // Published before the program is started. Until then there is no stdin.
+    process.nextTick(() => {
+      if (child.spawnfile === executablePath) child.stdin?.on("error", () => {});
+    });
+  });
+}
+
 export function createCodexCompletion(
   options: CreateCodexCompletionOptions = {},
 ): CodexCompletion {
   let client = options.client;
   if (!client) {
-    const paths = resolveCodexRuntimePaths();
+    const paths = options.runtimePaths ?? resolveCodexRuntimePaths();
+    ignorePromptWriteErrors(paths.wrapperPath);
     client = new Codex({
       codexPathOverride: paths.wrapperPath,
       config: CODEX_RESTRICTED_CONFIG,

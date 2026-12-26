@@ -146,6 +146,9 @@ function isSqliteBusyOrLocked(err: unknown): boolean {
 }
 
 export function initDb(dbPath: string, options?: InitDbOptions): DB {
+  if (!dbPath.trim()) {
+    throw new Error("The database path must not be blank. SQLite would use a temporary database.");
+  }
   if (dbPath !== ":memory:") {
     const dir = dirname(dbPath);
     if (dir && dir !== "." && !existsSync(dir)) {

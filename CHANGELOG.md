@@ -11,6 +11,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - If the reverse proxy is not on the same machine as the server, set `TRUST_PROXY` to its address. Until now such a server counted everybody as one client.
 - Receiving a request is limited to 120 seconds. Only saving a project (17 MB) and AI requests (1 MiB) take a body over 64 KB.
 - With `AI_PROVIDER=litellm` the server no longer starts if `LITELLM_BASE_URL` is not an `http(s)` address or contains a user name or password, or if `LITELLM_API_KEY` contains a line break. A `[SET_LOCALLY]` from an older `.env.example` counts as not set.
+- A blank `HOST=` now means `127.0.0.1`. It used to open the server to every network. If other machines must reach it directly, write `HOST=0.0.0.0`.
 - If you copied the nginx example, add its new `location /api/projects` block and the `large_client_header_buffers` line. Without them nginx still refuses to save projects over 8 MB, and to open links that name hundreds of hidden tables.
 
 ### Added
@@ -51,6 +52,9 @@ All notable changes will be documented in this file. The project follows Semanti
 - MySQL exports no longer contain `::` casts, which MySQL refuses. Default values of `TEXT`, `BLOB` and `JSON` columns are in parentheses, as MySQL wants them.
 - PostgreSQL exports of `bigint unsigned AUTO_INCREMENT`, `current_timestamp()`, `year(4)`, `float(8,2)`, `nvarchar(50)`, zero dates and numbers as defaults of `tinyint(1)` or `bit` columns are no longer refused.
 - The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails.
+- A blank `DB_PATH=` in the settings uses `./erd.db`. It used to keep all projects in a temporary database that was gone after a restart. Blank `PORT=`, `LOG_LEVEL=` and `EDITOR_SESSION_TTL_HOURS=` give the defaults too.
+- An `EDIT_PASSWORD` or `ADMIN_PASSWORD` of only spaces counts as not set.
+- With `AI_PROVIDER=codex`, the server no longer stops when Codex ends before it has read the whole request, for example because it cannot start.
 - Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.
 - A new table, from the toolbar or Smart Merge, no longer lands far below a large diagram that is arranged by domain. It is placed right below it.

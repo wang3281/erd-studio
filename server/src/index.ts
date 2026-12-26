@@ -56,9 +56,11 @@ export function validateAppBaseUrl(
 }
 
 /**
- * An optional setting. Older copies of .env.example had LITELLM_* placeholders
- * that were not commented out, so one that is still there counts as not set. A
- * value from a secret file often ends in a line break.
+ * An optional setting. A blank one, as in "HOST=", counts as not set: Node would
+ * listen on every interface, and SQLite would use a temporary database. Older
+ * copies of .env.example had LITELLM_* placeholders that were not commented out,
+ * so one that is still there counts as not set too. A value from a secret file
+ * often ends in a line break.
  */
 export function readOptionalSetting(raw: string | undefined): string | undefined {
   const value = raw?.trim();
@@ -377,11 +379,12 @@ async function startServerFromEnv(): Promise<void> {
 
   await import("dotenv/config");
 
-  const PORT = Number(process.env.PORT ?? 3001);
-  const HOST = process.env.HOST ?? "127.0.0.1";
-  const DB_PATH = process.env.DB_PATH ?? "./erd.db";
-  const EDIT_PASSWORD = process.env.EDIT_PASSWORD ?? "";
-  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || undefined;
+  const PORT = Number(readOptionalSetting(process.env.PORT) ?? 3001);
+  const HOST = readOptionalSetting(process.env.HOST) ?? "127.0.0.1";
+  const DB_PATH = readOptionalSetting(process.env.DB_PATH) ?? "./erd.db";
+  // Spaces around a password belong to it, but one of only spaces was left blank.
+  const EDIT_PASSWORD = process.env.EDIT_PASSWORD?.trim() ? process.env.EDIT_PASSWORD : "";
+  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD?.trim() ? process.env.ADMIN_PASSWORD : undefined;
   const AI_PROVIDER = parseAIProvider(process.env.AI_PROVIDER);
   const CODEX_MODEL = process.env.CODEX_MODEL || undefined;
   const LITELLM_BASE_URL = readOptionalSetting(process.env.LITELLM_BASE_URL);
@@ -391,7 +394,7 @@ async function startServerFromEnv(): Promise<void> {
   const GITHUB_OAUTH_CLIENT_SECRET = process.env.GITHUB_OAUTH_CLIENT_SECRET;
   const COOKIE_SECURE = process.env.COOKIE_SECURE === "1" || process.env.COOKIE_SECURE === "true";
   const PROJECT_READ_ACCESS = process.env.PROJECT_READ_ACCESS === "public" ? "public" : "private";
-  const EDITOR_SESSION_TTL_HOURS = Number(process.env.EDITOR_SESSION_TTL_HOURS ?? 8);
+  const EDITOR_SESSION_TTL_HOURS = Number(readOptionalSetting(process.env.EDITOR_SESSION_TTL_HOURS) ?? 8);
   const EDITOR_SESSION_TTL_MS = EDITOR_SESSION_TTL_HOURS * 60 * 60 * 1000;
 
   assertCodexLocalHost(AI_PROVIDER, HOST);
@@ -424,6 +427,10 @@ async function startServerFromEnv(): Promise<void> {
 
   if (!ADMIN_PASSWORD) {
     console.warn("ADMIN_PASSWORD not set — AI inference requires an enabled OAuth AI access grant.");
+  }
+
+  if (DB_PATH === ":memory:") {
+    console.warn("DB_PATH=:memory: keeps projects in memory only. All of them are gone when the server stops.");
   }
 
   let appBaseUrl: string | undefined;
@@ -481,7 +488,7 @@ async function startServerFromEnv(): Promise<void> {
     aiRateLimitWindowMs,
     aiMaxConcurrentRequests,
     aiMaxTokens,
-    logLevel: process.env.LOG_LEVEL ?? "info",
+    logLevel: readOptionalSetting(process.env.LOG_LEVEL) ?? "info",
     trustProxy,
   });
 

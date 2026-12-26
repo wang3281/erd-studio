@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   AI_INFERENCE_OUTPUT_SCHEMA,
@@ -244,4 +246,48 @@ test("Codex completion preserves the inference error when cleanup also fails", a
     ),
     (error) => error === inferenceError,
   );
+});
+
+// Node reports an error that nobody handles as a failure of the test that caused it.
+test("a Codex that ends before it has read the prompt fails only that request", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "erd-codex-crash-test-"));
+  t.after(() => rmSync(directory, { force: true, recursive: true }));
+  const { wrapperPath } = resolveCodexRuntimePaths();
+  const endsAtOnce = join(directory, "ends-at-once.sh");
+  writeFileSync(endsAtOnce, "#!/bin/sh\nexit 3\n", { mode: 0o700 });
+  const missing = join(directory, "not-there");
+
+  for (const [name, runtimePaths, expected] of [
+    ["wrapper ends at once", { realCodexPath: missing, wrapperPath: endsAtOnce }, /code 3/],
+    ["wrapper is missing", { realCodexPath: missing, wrapperPath: missing }, /ENOENT/],
+    ["Codex is missing", { realCodexPath: missing, wrapperPath }, /Failed to start bundled Codex/],
+  ] as const) {
+    const complete = createCodexCompletion({ runtimePaths });
+    for (const length of [10, 200_000]) {
+      await assert.rejects(
+        complete({ messages: [{ role: "user", content: "x".repeat(length) }] }, new AbortController().signal),
+        expected,
+        `${name}, ${length} characters`,
+      );
+    }
+  }
+});
+
+test("cancelling while the prompt is still being written fails only that request", { timeout: 20_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "erd-codex-cancel-test-"));
+  t.after(() => rmSync(directory, { force: true, recursive: true }));
+  const neverReads = join(directory, "never-reads.sh");
+  writeFileSync(neverReads, "#!/bin/sh\nexec sleep 10\n", { mode: 0o700 });
+  const complete = createCodexCompletion({
+    runtimePaths: { realCodexPath: neverReads, wrapperPath: neverReads },
+  });
+
+  for (const delay of [5, 20, 60]) {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), delay);
+    await assert.rejects(
+      complete({ messages: [{ role: "user", content: "x".repeat(400_000) }] }, controller.signal),
+      /abort/i,
+    );
+  }
 });
