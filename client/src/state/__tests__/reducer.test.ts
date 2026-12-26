@@ -37,6 +37,22 @@ describe("view state", () => {
     expect(after.history).toBe(before.history);
   });
 
+  it("keeps the list of hidden tables when its content stays the same, so lines are not drawn up again", () => {
+    const before = loaded();
+    const reset = reducer(before, { type: "SET_VIEW", changes: { hiddenEntityIds: [], depth: 2 } });
+    expect(reset.view.hiddenEntityIds).toBe(before.view.hiddenEntityIds);
+    expect(reset.view.depth).toBe(2);
+
+    const hidden = reducer(before, { type: "SET_VIEW", changes: { hiddenEntityIds: [users.id] } });
+    expect(hidden.view.hiddenEntityIds).toEqual([users.id]);
+    const same = reducer(hidden, { type: "SET_VIEW", changes: { hiddenEntityIds: [users.id] } });
+    expect(same.view.hiddenEntityIds).toBe(hidden.view.hiddenEntityIds);
+    const other = reducer(hidden, { type: "SET_VIEW", changes: { hiddenEntityIds: [orders.id] } });
+    expect(other.view.hiddenEntityIds).toEqual([orders.id]);
+    const shown = reducer(hidden, { type: "SET_VIEW", changes: { hiddenEntityIds: [] } });
+    expect(shown.view.hiddenEntityIds).toEqual([]);
+  });
+
   it("drops filters and paths that point at tables which are gone", () => {
     const history = withHistory(reducer);
     const parcels = createEntity({ name: "parcels", domain: "delivery" });

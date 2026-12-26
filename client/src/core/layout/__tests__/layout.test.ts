@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { layoutGrid, findEmptyPosition, autoLayout } from "../index";
+import { layoutByDomain } from "../domain";
+import type { Entity } from "../../model/types";
 import { createEntity, createRelation } from "../../model/factory";
 
 describe("layoutGrid", () => {
@@ -43,6 +45,45 @@ describe("layoutGrid", () => {
 });
 
 describe("findEmptyPosition", () => {
+  /** Many rows of small domains side by side, as an import of a large schema is laid out. */
+  function createDomainLayout() {
+    return layoutByDomain(Array.from({ length: 200 }, (_, i) =>
+      createEntity({ name: `t${i}`, domain: `domain${Math.floor(i / 5)}` })), []);
+  }
+
+  function getBottom(entities: Entity[]): number {
+    return Math.max(...entities.map((entity) => entity.position.y + entity.height));
+  }
+
+  it("도메인별로 배치된 다이어그램에서는 바로 아래에 새 테이블을 놓음", () => {
+    const entities = createDomainLayout();
+    const pos = findEmptyPosition(entities);
+    expect(pos.y).toBe(getBottom(entities) + 80);
+    expect(pos.x).toBe(Math.min(...entities.map((entity) => entity.position.x)));
+  });
+
+  it("새 테이블 여러 개를 이어서 놓으면 옆으로 채운 뒤 다음 줄로 내려감", () => {
+    const existing = createDomainLayout();
+    const right = Math.max(...existing.map((entity) => entity.position.x + entity.width));
+    const added: Entity[] = [];
+    for (let i = 0; i < 40; i++) {
+      const entity = createEntity({ name: `new${i}` });
+      added.push({ ...entity, position: findEmptyPosition([...existing, ...added], entity) });
+    }
+
+    const rows = new Set(added.map((entity) => entity.position.y));
+    expect(rows.size).toBeGreaterThan(1);
+    expect(rows.size).toBeLessThan(20);
+    expect(Math.min(...rows)).toBe(getBottom(existing) + 80);
+    for (const [i, entity] of added.entries()) {
+      expect(entity.position.x + entity.width).toBeLessThanOrEqual(right);
+      for (const other of added.slice(i + 1)) {
+        const isApart = entity.position.y !== other.position.y || Math.abs(entity.position.x - other.position.x) >= entity.width;
+        expect(isApart).toBe(true);
+      }
+    }
+  });
+
   it("빈 배열 - 시작 위치 반환", () => {
     const pos = findEmptyPosition([]);
     expect(pos.x).toBe(80);
