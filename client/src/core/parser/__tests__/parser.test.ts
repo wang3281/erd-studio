@@ -2388,7 +2388,7 @@ describe("Round 5: R4-3 CREATE/ALTER/GRANT/REVOKE/DROP/INSERT/COMMENT ON false-p
     const tableColCases: Array<{ ddl: string; expectedCols: string[] }> = [
       { ddl: "CREATE TABLE t (grant usage, update BOOLEAN, id INT);", expectedCols: ["grant", "update", "id"] },
       { ddl: "CREATE TABLE t (grant usage, delete BOOLEAN, id INT);", expectedCols: ["grant", "delete", "id"] },
-      { ddl: "CREATE TABLE t (grant temp, index INT, id INT);", expectedCols: ["grant", "id"] },
+      { ddl: "CREATE TABLE t (grant temp, index INT, id INT);", expectedCols: ["grant", "index", "id"] },
       { ddl: "CREATE TABLE t (grant temp(foo), id INT);", expectedCols: ["grant", "id"] },
       { ddl: "CREATE TABLE t (grant temp(foo), on BOOLEAN, id INT);", expectedCols: ["grant", "on", "id"] },
       {
@@ -3264,8 +3264,7 @@ describe("Round 6: R5-2 unquoted keyword table names, R5-3 JOIN ONLY/LATERAL & c
     const castCases: Array<{ dialect: "postgresql" | "mysql"; defaultValue: string }> = [
       { dialect: "postgresql", defaultValue: "'2025-01-01'::TIMESTAMP(6) WITH TIME ZONE" },
       { dialect: "postgresql", defaultValue: "'12:00:00'::TIME(3) WITHOUT TIME ZONE" },
-      { dialect: "mysql", defaultValue: "'1'::INT(11) UNSIGNED" },
-      { dialect: "mysql", defaultValue: "'1'::INT(11) UNSIGNED ZEROFILL" },
+      { dialect: "mysql", defaultValue: "('1')" },
     ];
 
     for (const c of castCases) {

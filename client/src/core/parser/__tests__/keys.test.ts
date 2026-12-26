@@ -563,3 +563,92 @@ describe("types and names", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
+
+describe("columns called key or index", () => {
+  const columnsOf = (ddl: string) => parseDDL(ddl).schema.entities[0].columns.map(({ name, type }) => `${name} ${type}`);
+
+  it("reads them as pg_dump writes them, without quotes", () => {
+    const { schema, warnings } = parseDDL(`
+      CREATE TABLE public.settings (key character varying(20) NOT NULL, index integer DEFAULT 0 NOT NULL, value jsonb);
+      CREATE TABLE public.items (id bigint, key text, index numeric(10,2) UNIQUE);
+      ALTER TABLE ONLY public.settings ADD CONSTRAINT settings_pkey PRIMARY KEY (key, index);
+      ALTER TABLE ONLY public.items ADD CONSTRAINT items_key UNIQUE (key);`);
+    expect(warnings).toEqual([]);
+    const [settings, items] = schema.entities;
+    expect(settings.columns.map(({ name, type, isPrimaryKey, defaultValue }) => [name, type, isPrimaryKey, defaultValue])).toEqual([
+      ["key", "character varying(20)", true, undefined],
+      ["index", "integer", true, "0"],
+      ["value", "jsonb", false, undefined],
+    ]);
+    expect(items.columns.map(({ name, isUnique }) => [name, isUnique])).toEqual([["id", false], ["key", true], ["index", true]]);
+  });
+
+  it.each([
+    ["key text primary key", "key text"],
+    ["key enum('a','b')", "key enum('a','b')"],
+    ["index timestamp(3) with time zone", "index timestamp(3) with time zone"],
+    ["key public.mood", "key public.mood"],
+    ["fulltext tsvector", "fulltext tsvector"],
+    ["index geometry(Point, 4326)", "index geometry(Point,4326)"],
+    ["spatial varchar(10)", "spatial varchar(10)"],
+    ["spatial geometry(Point)", "spatial geometry(Point)"],
+    ["key varchar(5) UNIQUE USING INDEX TABLESPACE pg_default", "key varchar(5)"],
+    ["fulltext nvarchar(max) NULL", "fulltext nvarchar(max)"],
+    ["fulltext text UNIQUE USING INDEX TABLESPACE pg_default", "fulltext text"],
+    ["[FullText] [nvarchar](max) NULL", "FullText nvarchar(max)"],
+    ["fulltext [nvarchar](max) NOT NULL", "fulltext nvarchar(max)"],
+    ["key NUMBER(*)", "key NUMBER(*)"],
+    ["[Spatial] int UNIQUE NONCLUSTERED", "Spatial int"],
+    ["`fulltext` enum('a','b')", "fulltext enum('a','b')"],
+    ["`index` varchar(5)", "index varchar(5)"],
+  ])("reads %s as a column", (definition, column) => {
+    expect(columnsOf(`CREATE TABLE t (id int, ${definition}, last int);`)).toEqual(["id int", column, "last int"]);
+    expect(columnsOf(`CREATE TABLE t (id int, last int); ALTER TABLE t ADD ${definition};`)).toEqual(["id int", "last int", column]);
+  });
+
+  it.each([
+    "KEY (id)", "KEY k (id)", "INDEX k (id, last)", "INDEX k USING BTREE (id)", "KEY USING HASH (id)", "KEY k (name(10))",
+    "KEY k (id) USING BTREE COMMENT 'x'", "KEY k ((lower(name)))", "KEY varchar (id DESC)",
+    "FULLTEXT KEY k (name)", "SPATIAL INDEX k (area)", "FULLTEXT k (name)", "FULLTEXT (name)",
+    "INDEX k NONCLUSTERED (id)", "INDEX k UNIQUE CLUSTERED (id)", "INDEX k UNIQUE (id)",
+    "INDEX k NONCLUSTERED HASH (id) WITH (BUCKET_COUNT = 64)", "INDEX k HASH (id)", "INDEX k UNIQUE HASH (id)", "INDEX k COLUMNSTORE (id)",
+    "KEY k TYPE BTREE (id)", "KEY k (2fa)", "KEY k (id, 2fa)", "KEY 2fa_idx (id)", "KEY `text` (id)", "KEY geometry (`point`)", "KEY k (max)", "VECTOR INDEX k (id)",
+  ])("still skips %s", (definition) => {
+    const { schema, warnings } = parseDDL(`CREATE TABLE t (id int, ${definition}, last int);`);
+    expect(schema.entities[0].columns.map(({ name }) => name)).toEqual(["id", "last"]);
+    expect(warnings).toHaveLength(1);
+    expect(columnsOf(`CREATE TABLE t (id int, last int); ALTER TABLE t ADD ${definition};`)).toEqual(["id int", "last int"]);
+  });
+});
+
+it("reads many unfinished indexes in linear time", () => {
+  const started = performance.now();
+  parseDDL("CREATE TABLE t (KEY a ( ".repeat(20_000));
+  parseDDL("ALTER TABLE t ADD KEY a ( ;".repeat(20_000));
+  expect(performance.now() - started).toBeLessThan(3_000);
+});
+
+it("does not take ADD INDEX IF NOT EXISTS for a column", () => {
+  const { schema, warnings } = parseDDL(`CREATE TABLE logs (id int, index int NOT NULL, a int);
+    ALTER TABLE logs ADD INDEX IF NOT EXISTS ix_a (a), ADD KEY IF NOT EXISTS ix_b (a);`);
+  expect(schema.entities[0].columns.map(({ name, type, nullable }) => [name, type, nullable])).toEqual([
+    ["id", "int", true], ["index", "int", false], ["a", "int", true],
+  ]);
+  expect(warnings.map(({ message }) => message)).toEqual([
+    "ALTER TABLE logs: unsupported ADD INDEX skipped", "ALTER TABLE logs: unsupported ADD KEY skipped",
+  ]);
+});
+
+it("reads the next value of a sequence as auto-increment in CREATE TABLE too", () => {
+  const { schema } = parseDDL(`CREATE TABLE t (id integer DEFAULT nextval('public.t_id_seq'::regclass) NOT NULL,
+    old integer DEFAULT nextval(('s'::text)::regclass) NOT NULL, code text DEFAULT nextval('s') NOT NULL,
+    pos integer DEFAULT nextval('s'), sum integer DEFAULT nextval('a') * nextval('b') NOT NULL);`);
+  expect(schema.entities[0].columns.map(({ isAutoIncrement, nullable, defaultValue }) => [isAutoIncrement, nullable, defaultValue])).toEqual([
+    [true, false, undefined],
+    [true, false, undefined],
+    [false, false, "nextval('s')"],
+    // One that can be NULL stays that way.
+    [false, true, "nextval('s')"],
+    [false, false, "nextval('a')*nextval('b')"],
+  ]);
+});

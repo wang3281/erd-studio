@@ -4,6 +4,8 @@ import { createRelation } from "../model/factory";
 const EXCLUDED_COLUMNS = new Set([
   "id",
   "uuid",
+  "key",
+  "index",
   "created_at",
   "updated_at",
   "deleted_at",

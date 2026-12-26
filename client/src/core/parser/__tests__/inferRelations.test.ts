@@ -150,4 +150,11 @@ describe("inferRelations", () => {
     expect(inferred[0].sourceEntityId).toBe(entities[N - 1].id);
     expect(inferred[0].targetEntityId).toBe(master.id);
   });
+
+  it("does not take columns called key or index for the same thing", () => {
+    const settings = makeEntity("settings", [{ name: "key", isPrimaryKey: true }]);
+    const pages = makeEntity("pages", [{ name: "index", isPrimaryKey: true }]);
+    const items = makeEntity("items", [{ name: "id", isPrimaryKey: true }, { name: "key" }, { name: "index" }]);
+    expect(inferRelations([settings, pages, items], [])).toEqual([]);
+  });
 });
