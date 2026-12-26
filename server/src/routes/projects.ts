@@ -171,6 +171,15 @@ function validateProjectSchema(schemaValue: unknown, expectedName: string): stri
   return null;
 }
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function registerProjectRoutes(
   app: FastifyInstance,
   {
@@ -184,7 +193,7 @@ export function registerProjectRoutes(
   const anonymousReads = createLoginRateLimiter({ windowMs: 60_000, maxAttempts: maxAnonymousReads });
   // The answer for the last project that was opened. Many requests for one large
   // project share it, instead of each keeping the server busy and a copy in memory.
-  let lastRead: { name: string; etag: string; body: Buffer } | undefined;
+  let lastRead: { name: string; etag: string; outsideChanges: number; body: Buffer } | undefined;
 
   app.get("/projects", async (req, reply) => {
     if (readAccess === "private" && !ensureEditor(req, reply)) return;
@@ -202,18 +211,24 @@ export function registerProjectRoutes(
     if (!current) {
       return reply.code(404).send({ ok: false, error: "not found" });
     }
-    if (lastRead?.name !== name || lastRead.etag !== etagFor(current.updatedAt, current.version)) {
+    const outsideChanges = db.getOutsideChanges();
+    if (
+      lastRead?.name !== name ||
+      lastRead.etag !== etagFor(current.updatedAt, current.version) ||
+      lastRead.outsideChanges !== outsideChanges
+    ) {
       const row = db.getProjectContent(name);
       if (!row) {
         return reply.code(404).send({ ok: false, error: "not found" });
       }
-      if (!row.isValidJson) {
+      if (!row.isValidJson && !isJson(row.schemaJson.toString())) {
         return reply.code(500).send({ ok: false, error: "corrupt schema" });
       }
       const { updatedAt, version } = row;
       lastRead = {
         name,
         etag: etagFor(updatedAt, version),
+        outsideChanges,
         body: Buffer.concat([
           Buffer.from('{"schema":'),
           row.schemaJson,
@@ -288,6 +303,7 @@ export function registerProjectRoutes(
           currentVersion: result.currentVersion,
         });
       }
+      lastRead = undefined;
       reply.header("ETag", etagFor(result.updatedAt, result.version));
       return { ok: true, updatedAt: result.updatedAt, version: result.version };
     },
@@ -320,6 +336,7 @@ export function registerProjectRoutes(
           currentVersion: result.currentVersion,
         });
       }
+      lastRead = undefined;
       return { ok: true };
     },
   );

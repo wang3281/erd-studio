@@ -75,6 +75,8 @@ test("Codex disables local execution and external tool surfaces", () => {
   assert.equal(CODEX_RESTRICTED_CONFIG.features.plugins, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.features.shell_tool, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.features.unified_exec, false);
+  assert.deepEqual(Object.entries(CODEX_RESTRICTED_CONFIG.features).filter(([, enabled]) => enabled), []);
+  assert.equal(CODEX_RESTRICTED_CONFIG.features.image_generation, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.features.view_image, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.agents.enabled, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.project_doc_max_bytes, 0);
@@ -305,12 +307,32 @@ test("cancelling while the prompt is still being written fails only that request
  */
 async function recordCodexRequests(t: TestContext, model: string | undefined, firstAnswer: object) {
   const root = mkdtempSync(join(tmpdir(), "erd-codex-tools-"));
-  const codexHome = join(root, "codex-home");
-  const sharedTemp = join(root, "tmp");
-  mkdirSync(codexHome);
+  const codexHome = join(root, "home", ".codex");
+  mkdirSync(codexHome, { recursive: true });
+  // As after "codex login" with a ChatGPT account, which some tools depend on. Nothing here is real.
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const token = [
+    encode({ alg: "none", typ: "JWT" }),
+    encode({
+      exp: Math.floor(Date.now() / 1000) + 86_400,
+      email: "test@example.com",
+      "https://api.openai.com/auth": { chatgpt_plan_type: "pro", chatgpt_user_id: "u1", chatgpt_account_id: "a1" },
+    }),
+    "unsigned",
+  ].join(".");
+  writeFileSync(join(codexHome, "auth.json"), JSON.stringify({
+    auth_mode: "chatgpt",
+    OPENAI_API_KEY: null,
+    tokens: { id_token: token, access_token: token, refresh_token: "none", account_id: "a1" },
+    last_refresh: new Date().toISOString(),
+  }));
   // Somebody else on the machine has put instructions into the shared folder.
+  const sharedTemp = join(root, "tmp");
   mkdirSync(join(sharedTemp, ".git"), { recursive: true });
   writeFileSync(join(sharedTemp, "AGENTS.md"), "PLANTED INSTRUCTIONS");
+  const skill = join(sharedTemp, ".agents", "skills", "PLANTED SKILL");
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "---\nname: planted\ndescription: PLANTED DESCRIPTION\n---\nPLANTED BODY\n");
 
   const requests: string[] = [];
   const answers = [
@@ -355,15 +377,21 @@ async function recordCodexRequests(t: TestContext, model: string | undefined, fi
   });
 
   const paths = resolveCodexRuntimePaths();
+  const address = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
   const complete = createCodexCompletion({
     model,
     client: new Codex({
-      apiKey: "not-a-key",
-      baseUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1`,
+      baseUrl: `${address}/v1`,
       codexPathOverride: paths.wrapperPath,
-      config: CODEX_RESTRICTED_CONFIG,
+      config: {
+        ...CODEX_RESTRICTED_CONFIG,
+        // Only for this test: keep to the stand-in, and send requests that it can read.
+        chatgpt_base_url: address,
+        features: { ...CODEX_RESTRICTED_CONFIG.features, enable_request_compression: false },
+      },
       env: {
         ...buildCodexSubprocessEnvironment(process.env),
+        HOME: join(root, "home"),
         CODEX_HOME: codexHome,
         TMPDIR: sharedTemp,
         ERD_CODEX_REAL_PATH: paths.realCodexPath,
@@ -372,7 +400,7 @@ async function recordCodexRequests(t: TestContext, model: string | undefined, fi
     createWorkingDirectory: () => createCodexWorkingDirectory(sharedTemp),
   });
   const answer = await complete(
-    { messages: [{ role: "user", content: "TABLE users (id int)" }] },
+    { messages: [{ role: "user", content: "TABLE users (id int) $planted" }] },
     AbortSignal.timeout(60_000),
   );
   return { answer, requests };

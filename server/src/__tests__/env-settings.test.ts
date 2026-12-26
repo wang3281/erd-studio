@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -117,15 +117,30 @@ test("a database that others can read is announced at startup", { timeout: 20_00
   const { cwd, output } = await startWithEnvFile(t, [], (dir) => {
     initDb(join(dir, "erd.db")).close();
     chmodSync(join(dir, "erd.db"), 0o644);
+    chmodSync(dir, 0o755);
   });
   assert.match(output(), /may be able to read the database \.\/erd\.db\. To stop that, run chmod 600/);
   assert.equal(statSync(join(cwd, "erd.db")).mode & 0o777, 0o644);
+
+  const inPrivateFolder = await startWithEnvFile(t, [], (dir) => {
+    initDb(join(dir, "erd.db")).close();
+    chmodSync(join(dir, "erd.db"), 0o644);
+  });
+  assert.doesNotMatch(inPrivateFolder.output(), /chmod/);
+
+  // chmod 600 on a folder would lock its owner out.
+  const isFolder = startWithEnvFile(t, ["DB_PATH=./data"], (dir) => {
+    mkdirSync(join(dir, "data"));
+    chmodSync(join(dir, "data"), 0o755);
+    chmodSync(dir, 0o755);
+  });
+  await assert.rejects(isFolder, (err: Error) => /unable to open database/.test(err.message) && !/chmod/.test(err.message));
 });
 
 test("a TRUST_PROXY that trusts whole networks is announced at startup", { timeout: 20_000 }, async (t) => {
   assert.deepEqual(findTrustedNetworks(undefined), []);
   assert.deepEqual(findTrustedNetworks(false), []);
-  assert.deepEqual(findTrustedNetworks("loopback,10.0.0.5,10.0.0.6/32,fd00::5,fd00::6/128"), []);
+  assert.deepEqual(findTrustedNetworks("loopback,127.0.0.0/8,10.0.0.5,10.0.0.6/32,fd00::5,fd00::6/128"), []);
   assert.deepEqual(findTrustedNetworks("loopback,10.0.0.0/8,uniquelocal,linklocal,fd00::/64"), [
     "10.0.0.0/8",
     "uniquelocal",

@@ -1,7 +1,7 @@
 import { scryptSync } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { initDb, type DB, type EditorRole } from "./db.js";
@@ -123,8 +123,17 @@ export function findTrustedNetworks(trustProxy: string | false | undefined): str
   return trustProxy.split(",").filter((proxy) => {
     const [address = "", prefix] = proxy.split("/");
     if (isIP(address) === 0) return proxy !== "loopback";
-    return prefix !== undefined && Number(prefix) < (isIP(address) === 4 ? 32 : 128);
+    if (prefix === undefined || (address.startsWith("127.") && Number(prefix) >= 8)) return false;
+    return Number(prefix) < (isIP(address) === 4 ? 32 : 128);
   });
+}
+
+/** Whether other users can read a file, as far as its own permissions and those of its folder tell. */
+function isReadableByOthers(path: string): boolean {
+  if (process.platform === "win32") return false;
+  const file = statSync(path, { throwIfNoEntry: false });
+  if (!file?.isFile() || (file.mode & 0o004) === 0) return false;
+  return (statSync(dirname(realpathSync(path))).mode & 0o001) !== 0;
 }
 
 export function hashPasswordFingerprint(role: EditorRole, password: string): string {
@@ -446,7 +455,7 @@ async function startServerFromEnv(): Promise<void> {
 
   if (DB_PATH === ":memory:") {
     console.warn("DB_PATH=:memory: keeps projects in memory only. All of them are gone when the server stops.");
-  } else if (process.platform !== "win32" && ((statSync(DB_PATH, { throwIfNoEntry: false })?.mode ?? 0) & 0o004) !== 0) {
+  } else if (isReadableByOthers(DB_PATH)) {
     console.warn(`Every user of this machine may be able to read the database ${DB_PATH}. To stop that, run chmod 600 on it and on the -wal and -shm files next to it.`);
   }
 

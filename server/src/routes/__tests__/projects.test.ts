@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
 import Fastify, { type FastifyInstance } from "fastify";
 import { registerAuth } from "../../auth.js";
 import { registerProjectRoutes } from "../projects.js";
@@ -55,6 +59,7 @@ function createMemoryDb(): ProjectStore {
       const row = rows.get(name);
       return row ? { ...row, schemaJson: Buffer.from(row.schemaJson), isValidJson: true } : null;
     },
+    getOutsideChanges: () => 0,
     hasProject(name: string): boolean {
       return rows.has(name);
     },
@@ -847,5 +852,66 @@ test("GET /projects/:name is limited per address for readers, not for editors", 
     }
   } finally {
     await app.close();
+  }
+});
+
+test("GET /projects/:name shows changes that leave updated_at and version as they were", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "erd-projects-test-"));
+  const path = join(dir, "erd.db");
+  const db = initDb(path);
+  // Every save happens at the same moment.
+  const app = await makeApp(5_000_000, "public", {
+    ...db,
+    getProjectMeta: (name) => db.hasProject(name) ? { name, updatedAt: "2026-01-01T00:00:00.000Z", version: 1 } : null,
+    getProjectContent(name) {
+      const row = db.getProjectContent(name);
+      return row && { ...row, updatedAt: "2026-01-01T00:00:00.000Z", version: 1 };
+    },
+  });
+  t.after(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const readNote = async () => (await app.inject({ method: "GET", url: "/projects/shop" })).json().schema.note;
+  const put = (note: string) => app.inject({
+    method: "PUT",
+    url: "/projects/shop",
+    headers: EDITOR_HEADERS,
+    payload: { schema: validSchema("shop", { note }) },
+  });
+
+  assert.equal((await put("first")).statusCode, 200);
+  assert.equal(await readNote(), "first");
+  const saved = db.getProjectMeta("shop");
+  const deleted = await app.inject({
+    method: "DELETE",
+    url: "/projects/shop",
+    headers: { ...EDITOR_HEADERS, "if-match": `"${saved?.updatedAt}:${saved?.version}"` },
+  });
+  assert.equal(deleted.statusCode, 200);
+  assert.equal((await put("second")).statusCode, 200);
+  assert.equal(await readNote(), "second");
+
+  const sqlite3 = new Database(path);
+  sqlite3.prepare("UPDATE projects SET schema_json = ?").run(JSON.stringify(validSchema("shop", { note: "repaired" })));
+  sqlite3.close();
+  assert.equal(await readNote(), "repaired");
+});
+
+test("GET /projects/:name opens a project that is nested deeper than SQLite's JSON functions take", async () => {
+  const db = initDb(":memory:");
+  const app = await makeApp(5_000_000, "public", db);
+  try {
+    let nested: unknown = 1;
+    for (let i = 0; i < 1_500; i++) nested = [nested];
+    db.upsertProject("deep", JSON.stringify(validSchema("deep", { nested })));
+    assert.equal(db.getProjectContent("deep")?.isValidJson, false);
+    const res = await app.inject({ method: "GET", url: "/projects/deep" });
+    assert.equal(res.statusCode, 200);
+    assert.equal(JSON.stringify(res.json().schema.nested), JSON.stringify(nested));
+  } finally {
+    await app.close();
+    db.close();
   }
 });

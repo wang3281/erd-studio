@@ -16,6 +16,7 @@ export interface ProjectRow extends ProjectMetaRow {
 export interface ProjectContentRow extends ProjectMetaRow {
   /** The stored JSON in UTF-8, as it is. */
   schemaJson: Buffer;
+  /** SQLite's opinion. It also refuses JSON that is nested more than 1,000 levels deep. */
   isValidJson: boolean;
 }
 
@@ -117,8 +118,10 @@ export interface ProjectStore {
   listProjects(): ProjectMetaRow[];
   getProject(name: string): ProjectRow | null;
   getProjectMeta(name: string): ProjectMetaRow | null;
-  /** For passing a project on. Seven times as fast as reading, parsing and writing it in JavaScript. */
+  /** For passing a project on. Much faster for large projects than reading, parsing and writing it in JavaScript. */
   getProjectContent(name: string): ProjectContentRow | null;
+  /** Changes when another program has written to the database, such as the sqlite3 command. */
+  getOutsideChanges(): number;
   hasProject(name: string): boolean;
   upsertProject(
     name: string,
@@ -360,6 +363,7 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
             updated_at AS updatedAt, version
        FROM projects WHERE name = ?`,
   );
+  const dataVersionStmt = db.prepare(`PRAGMA data_version`).pluck();
   const existsStmt = db.prepare(`SELECT 1 FROM projects WHERE name = ?`);
   const upsertStmt = db.prepare(`
     INSERT INTO projects (name, schema_json, updated_at, version)
@@ -663,6 +667,9 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
         | (Omit<ProjectContentRow, "isValidJson"> & { isValidJson: number })
         | undefined;
       return row ? { ...row, isValidJson: row.isValidJson === 1 } : null;
+    },
+    getOutsideChanges() {
+      return dataVersionStmt.get() as number;
     },
     hasProject(name) {
       return existsStmt.get(name) !== undefined;

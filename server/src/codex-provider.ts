@@ -45,7 +45,9 @@ export const CODEX_RESTRICTED_CONFIG = {
   // Turns off the tools that start and message other agents. Without it some
   // models get them although multi_agent is off.
   agents: { enabled: false },
-  // AGENTS.md is looked for in the folders above too, and anybody can write in /tmp.
+  // Codex takes the closest folder with .git as the project and reads AGENTS.md and
+  // skills there. Anybody can make /tmp one, so only the empty working directory counts.
+  project_root_markers: [] as string[],
   project_doc_max_bytes: 0,
   features: {
     apps: false,

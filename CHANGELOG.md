@@ -12,8 +12,8 @@ All notable changes will be documented in this file. The project follows Semanti
 - Receiving a request is limited to 120 seconds. Only saving a project (17 MB) and AI requests (1 MiB) take a body over 64 KB.
 - With `AI_PROVIDER=litellm` the server no longer starts if `LITELLM_BASE_URL` is not an `http(s)` address or contains a user name or password, or if `LITELLM_API_KEY` contains a line break. A `[SET_LOCALLY]` from an older `.env.example` counts as not set.
 - A blank `HOST=` now means `127.0.0.1`. It used to open the server to every network. If other machines must reach it directly, write `HOST=0.0.0.0`.
-- With an `https://` address in `APP_BASE_URL`, sign-in cookies work over HTTPS only, even with `COOKIE_SECURE=false`. If you had it that way, everybody has to sign in again once.
-- If you use the systemd unit with a copy of `.env.example`, remove `NODE_ENV=development` from it. That line switched off the checks of production mode, and is no longer in `.env.example`.
+- With an `https://` address in `APP_BASE_URL`, sign-in cookies work over HTTPS only, even with `COOKIE_SECURE=false`. If you had it that way, everybody has to sign in again once, and scripts that sign in must use the `https://` address too.
+- If you use the systemd unit with a copy of `.env.example`, remove `NODE_ENV=development` from it. That line switched off the checks of production mode, and is no longer in `.env.example`. Before you remove it, set `COOKIE_SECURE=true` and an `https://` address in `APP_BASE_URL`, because the server does not start in production mode without them. Other spellings such as `NODE_ENV=Production` now count as production mode too.
 - Databases of older versions may be readable for every user of the machine. The server says so at startup. `chmod 600` on the database, and on the `-wal` and `-shm` files next to it, stops that.
 - If you copied the nginx example, add its new `location /api/projects` block and the `large_client_header_buffers` line. Without them nginx still refuses to save projects over 8 MB, and to open links that name hundreds of hidden tables.
 
@@ -32,7 +32,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests.
 - Presence is only kept for projects that exist, with a limit per client address.
 - Opening a large project and listing projects keep the server busy for much less time. With `PROJECT_READ_ACCESS=public`, people who are not signed in as editors can open 120 projects a minute per client address.
-- With `AI_PROVIDER=codex`, Codex can no longer open image files or start other agents, and no longer reads an `AGENTS.md` from the temporary folder.
+- With `AI_PROVIDER=codex`, Codex can no longer open image files or start other agents, and no longer reads instructions (`AGENTS.md`, skills) from the temporary folder.
 - New databases can be read only by the account that runs the server.
 - A notice about a shared link shows the project or table name from the link only if it can be a name.
 - Smart Merge no longer says that the diagram matches when it had to skip parts of the SQL.
@@ -62,7 +62,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - An `EDIT_PASSWORD` or `ADMIN_PASSWORD` of only spaces counts as not set.
 - A project whose view, table positions or sizes are out of range opens with values within the range. The app used to refuse it, although a shared link or a high zoom could save such values.
 - An automatic draft that the app cannot open stays in the browser, up to ten of them. It used to be deleted.
-- Tables and columns with very long names of many words joined by `_` no longer freeze the app.
+- Tables with very long names of many words joined by `_` no longer freeze the app when the diagram is zoomed out.
 - With `AI_PROVIDER=codex`, the server no longer stops when Codex ends before it has read the whole request, for example because it cannot start.
 - Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.
