@@ -23,6 +23,20 @@ export function setPrimaryKey(columns: readonly Column[], key: readonly Column[]
   }
 }
 
+/**
+ * After `renamed` took the place of `existing`: a renamed column goes to the
+ * end of the table, but it stays where it was in the primary key `key`.
+ */
+export function replaceKeyColumn(
+  columns: readonly Column[],
+  key: readonly Column[],
+  existing: Column,
+  renamed: Column | undefined,
+): void {
+  if (!renamed || !key.includes(existing)) return;
+  setPrimaryKey(columns, key.filter((column) => column !== renamed).map((column) => (column === existing ? renamed : column)));
+}
+
 const INTEGER_TYPE_RE = /^(?:big|small|medium|tiny)?int(?:eger|[248])?\b/i;
 
 /** pg_dump writes a serial column as an integer whose default is the next value of a sequence. */

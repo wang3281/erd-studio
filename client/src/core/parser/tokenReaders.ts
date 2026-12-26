@@ -1926,6 +1926,25 @@ export function readColumnType(tokens: Token[], position: number): TokenRead<str
   return { value: result, nextPosition };
 }
 
+const ESCAPE_CHARACTERS: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/** The text of a PostgreSQL string with escapes, `E'it\'s'`, which is two tokens. Null for anything else. */
+export function readEscapeString(tokens: Token[], position: number): string | null {
+  const prefix = tokens[position];
+  const literal = tokens[position + 1];
+  if (prefix?.type !== "IDENTIFIER" || !/^e$/i.test(prefix.value)) return null;
+  if (literal?.type !== "LITERAL" || !literal.value.startsWith("'") || literal.position !== prefix.position + 1) return null;
+  const inner = literal.value.slice(1, literal.unterminated ? undefined : -1);
+  return inner.replace(
+    /''|\\(?:x([0-9a-f]{1,2})|u([0-9a-f]{4})|([0-7]{1,3})|([^]))/gi,
+    (_match, hex: string | undefined, unicode: string | undefined, octal: string | undefined, character: string | undefined) => {
+      if (hex ?? unicode) return String.fromCharCode(parseInt((hex ?? unicode)!, 16));
+      if (octal) return String.fromCharCode(parseInt(octal, 8));
+      return character === undefined ? "'" : ESCAPE_CHARACTERS[character] ?? character;
+    },
+  );
+}
+
 export function readDefaultExpressionTokens(tokens: Token[], position: number): TokenRead<string | undefined> {
   const parts: Token[] = [];
   let depth = 0;
@@ -1942,6 +1961,12 @@ export function readDefaultExpressionTokens(tokens: Token[], position: number): 
     if (depth === 0) {
       if (token.type === "SYMBOL" && (token.value === "," || token.value === ")")) break;
       if (token.type === "KEYWORD" && parts.length > 0 && DEFAULT_TERMINATOR_KEYWORDS.has(token.value.toUpperCase())) break;
+    }
+    const escapeString = readEscapeString(tokens, nextPosition);
+    if (escapeString !== null) {
+      parts.push({ ...tokens[nextPosition + 1], value: `'${escapeString.replace(/'/g, "''")}'` });
+      nextPosition += 2;
+      continue;
     }
     nextPosition++;
     parts.push(token);

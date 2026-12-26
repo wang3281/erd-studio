@@ -11,19 +11,36 @@ import type {
   ReferentialAction,
   ReferentialActions,
   UnreadKey,
+  WrittenName,
 } from "../model/types";
 import { createColumn, createEntity, createRelation } from "../model/factory";
-import { applyColumnChanges, getPrimaryKeyColumns, redefineColumn, setPrimaryKey } from "../model/keys";
+import { applyColumnChanges, getPrimaryKeyColumns, redefineColumn, replaceKeyColumn, setPrimaryKey } from "../model/keys";
+import { MAX_COLUMNS_PER_ENTITY } from "../storage/index";
 import {
   isRecoveryStatementStartAt,
   readColumnType,
   readDefaultExpressionTokens,
+  readEscapeString,
 } from "./tokenReaders";
+
+/** A table name as a statement writes it. */
+interface TableName {
+  name: string;
+  /** What stands in front of the name: a schema, a database, or both. */
+  schema?: string;
+}
+
+/** The table that a statement is about, and its entity if the same text creates it. */
+interface StatementTable extends TableName {
+  entity?: Entity;
+}
 
 /** A relation whose target is looked up once every table has been read. */
 interface PendingRelation {
   relation: Relation;
   foreignKey: ParsedForeignKey;
+  target: TableName;
+  sourceSchema?: string;
 }
 
 interface ParserState {
@@ -31,7 +48,8 @@ interface ParserState {
   input: string;
   pos: number;
   entities: Entity[];
-  entityByNormName: Map<string, Entity>;
+  /** The first table of each name and schema. The schema is "" where none is written. */
+  tablesByName: Map<string, Map<string, Entity>>;
   entityById: Map<string, Entity>;
   columnByNormName: Map<string, Map<string, Column>>;
   columnIndex: Map<Column, number>;
@@ -100,17 +118,21 @@ function readIdentifier(state: ParserState): string | null {
   return null;
 }
 
-function readQualifiedIdentifier(state: ParserState): string | null {
+function readTableName(state: ParserState): TableName | null {
   const first = readIdentifier(state);
   if (!first) return null;
-  let name = first;
+  const parts = [first];
   while (matchSymbol(state, ".")) {
     advance(state);
     const part = readIdentifier(state);
     if (!part) break;
-    name = part;
+    parts.push(part);
   }
-  return name;
+  return toTableName(parts);
+}
+
+function toTableName(parts: string[]): TableName {
+  return { name: parts[parts.length - 1], ...(parts.length > 1 ? { schema: parts.slice(0, -1).join(".") } : {}) };
 }
 
 /** The token's text if it is a name with capitals that is not in quotes. See WrittenName. */
@@ -120,6 +142,11 @@ function unquotedNameOf(state: ParserState, token: Token | undefined): string | 
 }
 
 function readSqlStringLiteral(state: ParserState, allowBackslashEscapes: boolean): string | null {
+  const escapeString = readEscapeString(state.tokens, state.pos);
+  if (escapeString !== null) {
+    state.pos += 2;
+    return escapeString;
+  }
   const t = peek(state);
   if (!t || t.type !== "LITERAL" || !t.value.startsWith("'")) return null;
   advance(state);
@@ -160,8 +187,30 @@ function normName(value: string): string {
   return value.normalize("NFC").toLowerCase();
 }
 
-function findEntityByName(state: ParserState, tableName: string): Entity | undefined {
-  return state.entityByNormName.get(normName(tableName));
+/**
+ * The table that a statement refers to: the one of the same schema, or else one
+ * written without a schema, or else the only one of that name. "ambiguous" when
+ * tables in several schemas are left.
+ */
+function findEntity(state: ParserState, { name, schema = "" }: TableName): Entity | "ambiguous" | undefined {
+  const bySchema = state.tablesByName.get(normName(name));
+  if (!bySchema) return undefined;
+  const entity = bySchema.get(normName(schema)) ?? bySchema.get("");
+  if (entity) return entity;
+  return bySchema.size === 1 ? firstOf(bySchema) : "ambiguous";
+}
+
+/** The table that a foreign key refers to. Without a schema in front it can be the one of the table with the key. */
+function findTargetEntity(state: ParserState, { target, sourceSchema }: PendingRelation): Entity | undefined {
+  const found = findEntity(state, target);
+  if (found !== "ambiguous") return found;
+  if (target.schema !== undefined) return undefined;
+  const bySchema = state.tablesByName.get(normName(target.name))!;
+  return bySchema.get(normName(sourceSchema ?? "")) ?? firstOf(bySchema);
+}
+
+function firstOf(bySchema: Map<string, Entity>): Entity | undefined {
+  return bySchema.values().next().value;
 }
 
 function findColumnByName(state: ParserState, entity: Entity, columnName: string): Column | undefined {
@@ -171,15 +220,17 @@ function findColumnByName(state: ParserState, entity: Entity, columnName: string
 function registerEntity(
   state: ParserState,
   entity: Entity,
+  { name, schema = "" }: TableName,
   colMap: Map<string, Column>,
   duplicateColMap?: Map<string, Column[]>,
 ): void {
   state.entities.push(entity);
   state.entityById.set(entity.id, entity);
-  const key = normName(entity.name);
-  if (!state.entityByNormName.has(key)) {
-    state.entityByNormName.set(key, entity);
-  }
+  const nameKey = normName(name);
+  const schemaKey = normName(schema);
+  const bySchema = state.tablesByName.get(nameKey) ?? new Map<string, Entity>();
+  state.tablesByName.set(nameKey, bySchema);
+  if (!bySchema.has(schemaKey)) bySchema.set(schemaKey, entity);
   state.columnByNormName.set(entity.id, colMap);
   if (duplicateColMap) {
     state.duplicateColumnsByNormName.set(entity.id, duplicateColMap);
@@ -507,7 +558,9 @@ const SERIAL_TYPE_BASE: Record<string, string> = {
 };
 
 /** The end of a foreign key that the declaring table does not name. */
-type ForeignKeyTarget = Pick<ParsedForeignKey, "targetTable" | "targetColumn" | "name" | "line" | "onDelete" | "onUpdate">;
+interface ForeignKeyTarget extends Pick<ParsedForeignKey, "targetColumn" | "name" | "unquotedName" | "line" | "onDelete" | "onUpdate"> {
+  table: TableName;
+}
 
 interface ParsedColumn {
   column: Column;
@@ -585,14 +638,14 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
       const referenceToken = advance(state)!;
       const refTable = isRecoveryStatementStart(state)
         ? null
-        : readQualifiedIdentifier(state);
+        : readTableName(state);
       if (!refTable) {
         addWarning(state, referenceToken.position, "Malformed REFERENCES constraint ignored", "REFERENCES");
         state.unreadKeys.push({ tableName, key: "foreign" });
         continue;
       }
       const target: ForeignKeyTarget = {
-        targetTable: refTable,
+        table: refTable,
         line: getLineNumber(state.newlineOffsets, referenceToken.position),
       };
       if (matchSymbol(state, "(")) {
@@ -764,24 +817,21 @@ function removeColumn(state: ParserState, entity: Entity, columnName: string): v
   state.entitiesWithRemovedColumns.add(entity);
 }
 
-/** Applies an ALTER to a table of the same text. False when the table is not in it. */
-function applyAlterToCreatedEntity(state: ParserState, alter: AlterDirective, position: number): boolean {
-  const entity = findEntityByName(state, alter.tableName);
-  if (!entity) return false;
-
+/** Applies an ALTER to a table of the same text. */
+function applyAlterToCreatedEntity(state: ParserState, entity: Entity, alter: AlterDirective, position: number): void {
   switch (alter.kind) {
     case "addColumn":
     case "modifyColumn":
       upsertColumn(state, entity, alter.column);
-      return true;
+      return;
     case "dropColumn":
       removeColumn(state, entity, alter.columnName);
-      return true;
+      return;
     case "alterColumn": {
       const column = findColumnByName(state, entity, alter.columnName);
       if (column) Object.assign(column, applyColumnChanges(column, alter.changes));
       else warnMissingColumns(state, position, alter.tableName, [alter.columnName]);
-      return true;
+      return;
     }
     case "addPrimaryKey": {
       const columns = alter.columnNames.map((name) => findColumnByName(state, entity, name));
@@ -789,20 +839,29 @@ function applyAlterToCreatedEntity(state: ParserState, alter: AlterDirective, po
       if (found.length < columns.length) {
         warnMissingColumns(state, position, alter.tableName, alter.columnNames.filter((_, index) => !columns[index]));
       }
-      if (found.length > 0) setPrimaryKey(entity.columns, found);
-      return true;
+      // Such a table is refused later anyway, and many keys on it would take quadratic time.
+      if (entity.columns.length > MAX_COLUMNS_PER_ENTITY) {
+        addWarning(state, position, `ALTER TABLE ${alter.tableName}: too many columns - PRIMARY KEY skipped`, alter.tableName);
+      } else if (found.length > 0) {
+        setPrimaryKey(entity.columns, found);
+      }
+      return;
     }
     case "renameColumn": {
       const existing = findColumnByName(state, entity, alter.from);
       if (existing) {
+        const key = existing.isPrimaryKey && entity.columns.length <= MAX_COLUMNS_PER_ENTITY
+          ? getPrimaryKeyColumns(entity.columns).filter((column) => !state.removedColumns.has(column))
+          : [];
         upsertColumn(state, entity, redefineColumn(existing, alter.column));
         if (normName(alter.from) !== normName(alter.column.name)) {
           removeColumn(state, entity, alter.from);
+          replaceKeyColumn(entity.columns, key, existing, findColumnByName(state, entity, alter.column.name));
         }
       } else {
         upsertColumn(state, entity, alter.column);
       }
-      return true;
+      return;
     }
   }
 }
@@ -811,27 +870,28 @@ function warnMissingColumns(state: ParserState, position: number, tableName: str
   addWarning(state, position, `ALTER TABLE ${tableName}: no column ${names.join(", ")} - skipped`, tableName);
 }
 
-function queueOrApplyAlter(state: ParserState, alter: AlterDirective, position: number): void {
-  if (!applyAlterToCreatedEntity(state, alter, position)) {
-    state.alters.push(alter);
-  }
+function queueOrApplyAlter(state: ParserState, table: StatementTable, alter: AlterDirective, position: number): void {
+  if (table.entity) applyAlterToCreatedEntity(state, table.entity, alter, position);
+  else state.alters.push(alter);
 }
 
 /** Keeps a foreign key, and draws it if the table that holds it is in the same text. */
-function addForeignKey(state: ParserState, tableName: string, columnName: string, target: ForeignKeyTarget): void {
+function addForeignKey(state: ParserState, { name: tableName, schema, entity }: StatementTable, columnName: string, end: ForeignKeyTarget): void {
+  const { table: target, ...rest } = end;
   const foreignKey: ParsedForeignKey = {
     sourceTable: tableName,
+    ...(entity ? { sourceEntityId: entity.id } : {}),
     sourceColumn: columnName,
+    targetTable: target.name,
     cardinality: "N:1",
-    ...target,
+    ...rest,
   };
   state.foreignKeys.push(foreignKey);
-  const entity = findEntityByName(state, tableName);
   if (!entity) return;
   const column = findColumnByName(state, entity, columnName);
   if (!column) {
     state.warnings.push({
-      line: target.line,
+      line: end.line,
       message: `FOREIGN KEY ignored: missing source column ${tableName}.${columnName}`,
       snippet: columnName,
     });
@@ -840,6 +900,8 @@ function addForeignKey(state: ParserState, tableName: string, columnName: string
   column.isForeignKey = true;
   state.pendingRelations.push({
     foreignKey,
+    target,
+    sourceSchema: schema,
     relation: createRelation({
       sourceEntityId: entity.id,
       sourceColumnId: column.id,
@@ -847,11 +909,20 @@ function addForeignKey(state: ParserState, tableName: string, columnName: string
       targetColumnId: "",
       cardinality: "N:1",
       source: "ddl",
-      name: target.name,
-      onDelete: target.onDelete,
-      onUpdate: target.onUpdate,
+      name: end.name,
+      unquotedName: end.unquotedName,
+      onDelete: end.onDelete,
+      onUpdate: end.onUpdate,
     }),
   });
+}
+
+/** Reads the name after CONSTRAINT, which can be missing. */
+function readConstraintName(state: ParserState): WrittenName | undefined {
+  if (isBareConstraintTypeKeyword(state) || isRecoveryStatementStart(state)) return undefined;
+  const unquotedName = unquotedNameOf(state, state.tokens[state.pos]);
+  const name = readIdentifier(state);
+  return name ? { name, ...(unquotedName ? { unquotedName } : {}) } : undefined;
 }
 
 const CONSTRAINT_TYPE_KEYWORDS = new Set(["FOREIGN", "PRIMARY", "UNIQUE", "CHECK"]);
@@ -882,12 +953,12 @@ function parseTableForeignKey(
   state: ParserState,
   tableName: string,
   startToken: Token,
-  constraintName: string | undefined,
+  constraint: WrittenName | undefined,
   malformedMessage: string,
 ): { column: string; target: ForeignKeyTarget } | null {
   advance(state); // consume FOREIGN
   const reject = (message: string): null => {
-    addWarning(state, startToken.position, message, constraintName ?? "FOREIGN KEY");
+    addWarning(state, startToken.position, message, constraint?.name ?? "FOREIGN KEY");
     state.unreadKeys.push({ tableName, key: "foreign" });
     skipToListDelimiter(state);
     return null;
@@ -898,7 +969,7 @@ function parseTableForeignKey(
   const fkCols = readIdentifierList(state);
   if (!fkCols || !expectKeyword(state, "REFERENCES")) return reject(malformedMessage);
 
-  const refTable = isRecoveryStatementStart(state) ? null : readQualifiedIdentifier(state);
+  const refTable = isRecoveryStatementStart(state) ? null : readTableName(state);
   // Without a column list the key refers to the primary key of the other table.
   const hasRefCols = matchSymbol(state, "(");
   const refCols = refTable && hasRefCols ? readIdentifierList(state) : null;
@@ -911,9 +982,9 @@ function parseTableForeignKey(
   return {
     column: fkCols[0],
     target: {
-      targetTable: refTable,
+      table: refTable,
       targetColumn: refCols?.[0],
-      name: constraintName,
+      ...constraint,
       line: getLineNumber(state.newlineOffsets, startToken.position),
       ...actions,
     },
@@ -1050,15 +1121,14 @@ function parseUniqueConstraint(state: ParserState, tableName: string): string | 
 
 function parseCreateTable(state: ParserState): void {
   // skip optional IF NOT EXISTS
-  if (matchKeyword(state, "IF")) {
-    advance(state);
+  if (expectKeyword(state, "IF")) {
     expectKeyword(state, "NOT");
     expectKeyword(state, "EXISTS");
   }
 
-  const tableName = isRecoveryStatementStart(state) ? null : readQualifiedIdentifier(state);
+  const table = isRecoveryStatementStart(state) ? null : readTableName(state);
   const unquotedName = unquotedNameOf(state, state.tokens[state.pos - 1]);
-  if (!tableName) {
+  if (!table) {
     state.errors.push({
       line: getLineNumber(state.newlineOffsets, peek(state)?.position ?? 0),
       message: "Expected table name",
@@ -1067,6 +1137,7 @@ function parseCreateTable(state: ParserState): void {
     skipToNextStatement(state);
     return;
   }
+  const tableName = table.name;
 
   if (!expectSymbol(state, "(")) {
     skipToNextStatement(state);
@@ -1101,14 +1172,11 @@ function parseCreateTable(state: ParserState): void {
     // CONSTRAINT [name] { FOREIGN KEY | PRIMARY KEY | UNIQUE | CHECK | ... }
     if (matchKeyword(state, "CONSTRAINT")) {
       const constraintToken = advance(state)!;
-      const constraintName =
-        isBareConstraintTypeKeyword(state) || isRecoveryStatementStart(state)
-          ? null
-          : readIdentifier(state);
+      const constraint = readConstraintName(state);
 
       if (matchKeyword(state, "FOREIGN")) {
         const fk = parseTableForeignKey(
-          state, tableName, constraintToken, constraintName ?? undefined, "Malformed FOREIGN KEY constraint ignored",
+          state, tableName, constraintToken, constraint, "Malformed FOREIGN KEY constraint ignored",
         );
         if (fk) tableLevelFKs.push(fk);
         expectSymbol(state, ",");
@@ -1127,7 +1195,7 @@ function parseCreateTable(state: ParserState): void {
         state,
         constraintToken.position,
         "Unsupported CONSTRAINT ignored",
-        constraintName ?? "CONSTRAINT",
+        constraint?.name ?? "CONSTRAINT",
       );
       skipToListDelimiter(state);
       expectSymbol(state, ",");
@@ -1244,10 +1312,10 @@ function parseCreateTable(state: ParserState): void {
   }
 
   const entity = createEntity({ name: tableName, unquotedName, comment: tableComment, columns });
-  registerEntity(state, entity, localColByNormName, duplicateColMap);
+  registerEntity(state, entity, table, localColByNormName, duplicateColMap);
 
   for (const { column, target } of tableLevelFKs) {
-    addForeignKey(state, tableName, column, target);
+    addForeignKey(state, { ...table, entity }, column, target);
   }
 }
 
@@ -1283,16 +1351,17 @@ function parseCreateIndex(state: ParserState): void {
   }
 
   consumeOptionalOnly(state);
-  const tableName = readQualifiedIdentifier(state);
+  const table = readTableName(state);
+  const tableName = table?.name;
   consumeOptionalIndexMethod(state);
-  const columnNames = tableName ? readIndexColumnList(state) : null;
+  const columnNames = table ? readIndexColumnList(state) : null;
   consumeIndexOptions(state);
   const hasUnsupportedSuffix =
     peek(state) !== null && !matchSymbol(state, ";") && !isStatementStart(state);
   skipToNextStatement(state);
 
   if (!isUnique) return;
-  if (!tableName || !columnNames || hasUnsupportedSuffix) {
+  if (!table || !tableName || !columnNames || hasUnsupportedSuffix) {
     addWarning(state, indexPosition, "Unsupported UNIQUE INDEX ignored", tableName ?? "UNIQUE INDEX");
     if (tableName) state.unreadKeys.push({ tableName, key: "unique" });
     return;
@@ -1302,11 +1371,23 @@ function parseCreateIndex(state: ParserState): void {
     return;
   }
 
+  const statementTable = findStatementTable(state, table, indexPosition, "CREATE UNIQUE INDEX");
+  if (!statementTable) return;
   queueOrApplyAlter(
     state,
+    statementTable,
     { kind: "alterColumn", tableName, columnName: columnNames[0], changes: { isUnique: true } },
     indexPosition,
   );
+}
+
+/** Null, with a warning, when tables in several schemas have the name. */
+function findStatementTable(state: ParserState, table: TableName, position: number, statement: string): StatementTable | null {
+  const entity = findEntity(state, table);
+  if (entity !== "ambiguous") return { ...table, entity };
+  addWarning(state, position, `${statement} ${table.name}: tables in several schemas have this name - skipped`, table.name);
+  for (const key of ["primary", "unique", "foreign"] as const) state.unreadKeys.push({ tableName: table.name, key });
+  return null;
 }
 
 /** Parts of an index that say nothing about which rows are unique. A WHERE clause does, so it stays. */
@@ -1355,18 +1436,48 @@ function parseAlterTable(state: ParserState): void {
   }
   consumeOptionalOnly(state);
   const position = peek(state)?.position ?? 0;
-  const tableName = isRecoveryStatementStart(state) ? null : readQualifiedIdentifier(state);
-  if (!tableName) {
+  const name = isRecoveryStatementStart(state) ? null : readTableName(state);
+  const table = name && findStatementTable(state, name, position, "ALTER TABLE");
+  if (!table) {
     skipToNextStatement(state);
     return;
   }
   expectSymbol(state, "*"); // PostgreSQL: descendant tables too
 
+  let start: number;
   do {
-    parseAlterAction(state, tableName, position);
+    start = state.pos;
+    parseAlterAction(state, table, position);
     skipToListDelimiter(state);
-  } while (expectSymbol(state, ","));
+  } while (!hasBatchEnd(state, start) && expectSymbol(state, ","));
   skipToNextStatement(state);
+}
+
+/**
+ * Whether a SQL Server batch ended since token `start`: a line with GO, or one
+ * that starts with EXEC. Such scripts often have no semicolons, and a comma
+ * after that belongs to another statement.
+ */
+function hasBatchEnd(state: ParserState, start: number): boolean {
+  for (let index = start; index < state.pos; index++) {
+    const token = state.tokens[index];
+    if (token.type !== "IDENTIFIER" || !/^(?:GO|EXEC|EXECUTE)$/i.test(token.value)) continue;
+    if (state.input[token.position] !== token.value[0]) continue; // in quotes
+    if (!/(?:^|[\r\n])[ \t]*$/.test(state.input.slice(Math.max(0, token.position - 200), token.position))) continue;
+    const afterWord = token.position + token.value.length;
+    if (token.value.length > 2 || /^[ \t]*\d*[ \t]*(?:\r|\n|--|$)/.test(state.input.slice(afterWord, afterWord + 200))) return true;
+  }
+  return false;
+}
+
+const DROP_OBJECT_WORDS = new Set(["PRIMARY", "FOREIGN", "CONSTRAINT", "INDEX", "KEY", "CHECK"]);
+
+/** `DROP key` and `DROP index` without a name after them drop a column in PostgreSQL. MySQL always names the index. */
+function isDropOfColumnCalledKey(state: ParserState): boolean {
+  if (!matchKeyword(state, "KEY") && !matchKeyword(state, "INDEX")) return false;
+  const next = state.tokens[state.pos + 1];
+  return !next || next.type === "SYMBOL" || /^(?:CASCADE|RESTRICT)$/i.test(next.value) ||
+    isRecoveryStatementStartAt(state.tokens, state.pos + 1);
 }
 
 /** Actions that change nothing the diagram shows. Dumps are full of them, so they give no warning. */
@@ -1375,20 +1486,21 @@ const SILENT_ALTER_ACTIONS = new Set([
   "ENGINE", "AUTO_INCREMENT", "ROW_FORMAT", "ALGORITHM", "LOCK",
 ]);
 
-function parseAlterAction(state: ParserState, tableName: string, tablePosition: number): void {
+function parseAlterAction(state: ParserState, table: StatementTable, tablePosition: number): void {
+  const tableName = table.name;
   const actionToken = peek(state);
   const position = actionToken?.position ?? tablePosition;
   const warnSkipped = (what: string, snippet = tableName) =>
     addWarning(state, position, `ALTER TABLE ${tableName}: ${what} skipped`, snippet);
 
   if (expectKeyword(state, "ADD")) {
-    parseAlterAdd(state, tableName, tablePosition);
+    parseAlterAdd(state, table, tablePosition);
     return;
   }
 
   if (expectKeyword(state, "DROP")) {
     const target = peek(state);
-    if (target?.type === "KEYWORD" && ["PRIMARY", "FOREIGN", "CONSTRAINT", "INDEX", "KEY", "CHECK"].includes(target.value.toUpperCase())) {
+    if (target?.type === "KEYWORD" && DROP_OBJECT_WORDS.has(target.value.toUpperCase()) && !isDropOfColumnCalledKey(state)) {
       warnSkipped(`unsupported DROP ${target.value.toUpperCase()}`, target.value);
       return;
     }
@@ -1398,7 +1510,7 @@ function parseAlterAction(state: ParserState, tableName: string, tablePosition: 
       advance(state);
     }
     const columnName = isRecoveryStatementStart(state) ? null : readIdentifier(state);
-    if (columnName) queueOrApplyAlter(state, { kind: "dropColumn", tableName, columnName }, position);
+    if (columnName) queueOrApplyAlter(state, table, { kind: "dropColumn", tableName, columnName }, position);
     return;
   }
 
@@ -1406,8 +1518,8 @@ function parseAlterAction(state: ParserState, tableName: string, tablePosition: 
     expectKeyword(state, "COLUMN");
     const parsed = parseColumnDefinition(state, tableName);
     if (!parsed) return;
-    queueOrApplyAlter(state, { kind: "modifyColumn", tableName, column: parsed.column }, position);
-    if (parsed.inlineRef) addForeignKey(state, tableName, parsed.column.name, parsed.inlineRef);
+    queueOrApplyAlter(state, table, { kind: "modifyColumn", tableName, column: parsed.column }, position);
+    if (parsed.inlineRef) addForeignKey(state, table, parsed.column.name, parsed.inlineRef);
     return;
   }
 
@@ -1416,8 +1528,8 @@ function parseAlterAction(state: ParserState, tableName: string, tablePosition: 
     const from = isRecoveryStatementStart(state) ? null : readIdentifier(state);
     const parsed = parseColumnDefinition(state, tableName);
     if (!from || !parsed) return;
-    queueOrApplyAlter(state, { kind: "renameColumn", tableName, from, column: parsed.column }, position);
-    if (parsed.inlineRef) addForeignKey(state, tableName, parsed.column.name, parsed.inlineRef);
+    queueOrApplyAlter(state, table, { kind: "renameColumn", tableName, from, column: parsed.column }, position);
+    if (parsed.inlineRef) addForeignKey(state, table, parsed.column.name, parsed.inlineRef);
     return;
   }
 
@@ -1429,7 +1541,7 @@ function parseAlterAction(state: ParserState, tableName: string, tablePosition: 
     const columnName = isRecoveryStatementStart(state) ? null : readIdentifier(state);
     const changes = columnName ? readColumnChanges(state) : null;
     if (columnName && changes) {
-      queueOrApplyAlter(state, { kind: "alterColumn", tableName, columnName, changes }, position);
+      queueOrApplyAlter(state, table, { kind: "alterColumn", tableName, columnName, changes }, position);
       return;
     }
     addWarning(state, position, `ALTER TABLE ${tableName}: this ALTER form is not supported yet - skipped`, tableName);
@@ -1464,36 +1576,34 @@ function readColumnChanges(state: ParserState): ColumnChanges | null {
   return null;
 }
 
-function parseAlterAdd(state: ParserState, tableName: string, tablePosition: number): void {
+function parseAlterAdd(state: ParserState, table: StatementTable, tablePosition: number, isInList = false): void {
+  const tableName = table.name;
   const startToken = peek(state);
   const position = startToken?.position ?? tablePosition;
-  let constraintName: string | undefined;
   const hasConstraint = expectKeyword(state, "CONSTRAINT");
-  if (hasConstraint && !isBareConstraintTypeKeyword(state) && !isRecoveryStatementStart(state)) {
-    constraintName = readIdentifier(state) ?? undefined;
-  }
+  const constraint = hasConstraint ? readConstraintName(state) : undefined;
 
   if (matchKeyword(state, "FOREIGN")) {
     const foreignKey = parseTableForeignKey(
-      state, tableName, peek(state)!, constraintName, `ALTER TABLE ${tableName}: malformed FOREIGN KEY ignored`,
+      state, tableName, peek(state)!, constraint, `ALTER TABLE ${tableName}: malformed FOREIGN KEY ignored`,
     );
-    if (foreignKey) addForeignKey(state, tableName, foreignKey.column, foreignKey.target);
+    if (foreignKey) addForeignKey(state, table, foreignKey.column, foreignKey.target);
     return;
   }
   if (matchKeyword(state, "PRIMARY")) {
     const columnNames = parsePrimaryKeyConstraint(state, tableName);
-    if (columnNames.length > 0) queueOrApplyAlter(state, { kind: "addPrimaryKey", tableName, columnNames }, position);
+    if (columnNames.length > 0) queueOrApplyAlter(state, table, { kind: "addPrimaryKey", tableName, columnNames }, position);
     return;
   }
   if (matchKeyword(state, "UNIQUE")) {
     const columnName = parseUniqueConstraint(state, tableName);
     if (columnName) {
-      queueOrApplyAlter(state, { kind: "alterColumn", tableName, columnName, changes: { isUnique: true } }, position);
+      queueOrApplyAlter(state, table, { kind: "alterColumn", tableName, columnName, changes: { isUnique: true } }, position);
     }
     return;
   }
   if (hasConstraint) {
-    addWarning(state, position, `ALTER TABLE ${tableName}: unsupported ADD CONSTRAINT skipped`, constraintName ?? "CONSTRAINT");
+    addWarning(state, position, `ALTER TABLE ${tableName}: unsupported ADD CONSTRAINT skipped`, constraint?.name ?? "CONSTRAINT");
     return;
   }
 
@@ -1509,15 +1619,20 @@ function parseAlterAdd(state: ParserState, tableName: string, tablePosition: num
     expectKeyword(state, "EXISTS");
   }
 
-  // MySQL: ADD COLUMN (a INT, b INT)
-  const isList = expectSymbol(state, "(");
-  do {
-    const parsed = parseColumnDefinition(state, tableName);
-    if (!parsed) break;
-    queueOrApplyAlter(state, { kind: "addColumn", tableName, column: parsed.column }, position);
-    if (parsed.inlineRef) addForeignKey(state, tableName, parsed.column.name, parsed.inlineRef);
-  } while (isList && expectSymbol(state, ","));
-  if (isList) expectSymbol(state, ")");
+  // MySQL and Oracle: ADD (a INT, b INT, PRIMARY KEY (a))
+  if (!isInList && expectSymbol(state, "(")) {
+    do {
+      parseAlterAdd(state, table, tablePosition, true);
+      skipToListDelimiter(state);
+    } while (expectSymbol(state, ","));
+    expectSymbol(state, ")");
+    return;
+  }
+
+  const parsed = parseColumnDefinition(state, tableName);
+  if (!parsed) return;
+  queueOrApplyAlter(state, table, { kind: "addColumn", tableName, column: parsed.column }, position);
+  if (parsed.inlineRef) addForeignKey(state, table, parsed.column.name, parsed.inlineRef);
 }
 
 /** ADD followed by an index, a check or a partition instead of a column. */
@@ -1544,20 +1659,28 @@ function resolveRelations(state: ParserState): Relation[] {
     return byId.get(columnId);
   };
 
+  const keyByEntity = new Map<Entity, Column[]>();
+  const getKey = (entity: Entity): Column[] => {
+    const key = keyByEntity.get(entity) ?? getPrimaryKeyColumns(entity.columns);
+    keyByEntity.set(entity, key);
+    return key;
+  };
+
   const resolved: Relation[] = [];
-  for (const { relation, foreignKey } of state.pendingRelations) {
+  for (const pending of state.pendingRelations) {
+    const { relation, foreignKey } = pending;
     const sourceEntity = state.entityById.get(relation.sourceEntityId);
     if (!sourceEntity || !getColumnById(sourceEntity, relation.sourceColumnId)) {
       addWarning(state, 0, "FOREIGN KEY ignored: missing source endpoint", relation.name ?? foreignKey.sourceColumn);
       continue;
     }
     // A table that is not in this text can still be on the canvas. Smart Merge looks there.
-    const targetEntity = findEntityByName(state, foreignKey.targetTable);
+    const targetEntity = findTargetEntity(state, pending);
     if (!targetEntity) continue;
 
     let targetColumn: Column | undefined;
     if (foreignKey.targetColumn === undefined) {
-      const key = getPrimaryKeyColumns(targetEntity.columns);
+      const key = getKey(targetEntity);
       if (key.length !== 1) {
         state.warnings.push({
           line: foreignKey.line,
@@ -1590,7 +1713,7 @@ export function parse(tokens: Token[], input: string): {
     input,
     pos: 0,
     entities: [],
-    entityByNormName: new Map(),
+    tablesByName: new Map(),
     entityById: new Map(),
     columnByNormName: new Map(),
     columnIndex: new Map(),
@@ -1649,12 +1772,12 @@ export function parse(tokens: Token[], input: string): {
       if (expectKeyword(state, "ON")) {
         if (matchKeyword(state, "TABLE")) {
           advance(state);
-          const tblName = readQualifiedIdentifier(state);
-          if (tblName && expectKeyword(state, "IS")) {
+          const table = readTableName(state);
+          if (table && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
             if (commentText !== null) {
-              const ent = findEntityByName(state, tblName);
-              if (ent) ent.comment = commentText;
+              const entity = findEntity(state, table);
+              if (entity && entity !== "ambiguous") entity.comment = commentText;
             }
           }
         } else if (matchKeyword(state, "COLUMN")) {
@@ -1668,16 +1791,14 @@ export function parse(tokens: Token[], input: string): {
             if (!part) break;
             parts.push(part);
           }
-          const tblName = parts.length >= 2 ? parts[parts.length - 2] : null;
+          const table = parts.length >= 2 ? toTableName(parts.slice(0, -1)) : null;
           const colName = parts.length >= 1 ? parts[parts.length - 1] : null;
           if (colName && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
-            if (commentText !== null && tblName) {
-              const ent = findEntityByName(state, tblName);
-              if (ent) {
-                const col = findColumnByName(state, ent, colName);
-                if (col) col.comment = commentText;
-              }
+            if (commentText !== null && table) {
+              const entity = findEntity(state, table);
+              const column = entity && entity !== "ambiguous" ? findColumnByName(state, entity, colName) : undefined;
+              if (column) column.comment = commentText;
             }
           }
         }

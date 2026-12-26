@@ -1,3 +1,4 @@
+import { getDefaultWithoutOnUpdate } from "./ddl";
 import type { Cardinality, Column, Entity, ERDSchema, ReferentialActions } from "../model/types";
 
 function normalizeDbmlSingleLine(text: string): string {
@@ -51,8 +52,10 @@ function columnLine(col: Column): string {
   if (col.isAutoIncrement) settings.push("increment");
   if (!col.nullable && !col.isPrimaryKey) settings.push("not null");
   if (col.isUnique && !col.isPrimaryKey) settings.push("unique");
-  if (col.defaultValue !== undefined && col.defaultValue !== "") {
-    const safeDefault = sanitizeDbmlDefault(col.defaultValue);
+  // DBML has no ON UPDATE for a column.
+  const defaultValue = getDefaultWithoutOnUpdate(col);
+  if (defaultValue !== undefined && defaultValue !== "") {
+    const safeDefault = sanitizeDbmlDefault(defaultValue);
     if (safeDefault !== null) {
       settings.push(`default: \`${safeDefault}\``);
     }

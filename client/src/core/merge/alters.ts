@@ -10,7 +10,8 @@ import type {
 } from "../model/types";
 import { createRelation } from "../model/factory";
 import { getRelationFlow } from "../model/graph";
-import { applyColumnChanges, getPrimaryKeyColumns, redefineColumn, setPrimaryKey } from "../model/keys";
+import { MAX_COLUMNS_PER_ENTITY } from "../storage/index";
+import { applyColumnChanges, getPrimaryKeyColumns, redefineColumn, replaceKeyColumn, setPrimaryKey } from "../model/keys";
 import { normName } from "./diff";
 
 export interface MaterializedAlters {
@@ -190,14 +191,25 @@ export function prepareSmartMergeInput(
     return colMap.get(normName(columnName));
   }
 
+  const primaryKeyCache = new Map<Entity, Column[]>();
+  function getPrimaryKey(entity: Entity): Column[] {
+    const key = primaryKeyCache.get(entity) ?? getPrimaryKeyColumns(entity.columns);
+    primaryKeyCache.set(entity, key);
+    return key;
+  }
+
   const seen = new Set<string>();
   for (const foreignKey of parsed.foreignKeys) {
+    // Only the first of several tables with one name takes part in the merge. The
+    // diff warns about the others, and their keys must not end up on the first.
+    const first = incomingByKey.get(normName(foreignKey.sourceTable));
+    if (foreignKey.sourceEntityId !== undefined && first && first.id !== foreignKey.sourceEntityId) continue;
     const sourceEntity = ensureEntity(foreignKey.sourceTable);
     const targetEntity = ensureEntity(foreignKey.targetTable);
     const sourceColumn = findColumn(sourceEntity, foreignKey.sourceColumn);
     // Without a column the key refers to the primary key, here or on the canvas.
     const targetKey = targetEntity && foreignKey.targetColumn === undefined
-      ? getPrimaryKeyColumns(targetEntity.columns)
+      ? getPrimaryKey(targetEntity)
       : null;
     const targetColumn = targetKey
       ? (targetKey.length === 1 ? targetKey[0] : undefined)
@@ -239,6 +251,7 @@ export function prepareSmartMergeInput(
       cardinality: foreignKey.cardinality,
       source: "ddl",
       name: foreignKey.name,
+      unquotedName: foreignKey.unquotedName,
       onDelete: foreignKey.onDelete,
       onUpdate: foreignKey.onUpdate,
     }));
@@ -283,9 +296,13 @@ export function prepareSmartMergeInput(
       const child = currentById.get(flow.childEntityId);
       const childColumn = child?.columns.find((column) => column.id === flow.childColumnId);
       if (!child || !childColumn?.isForeignKey) continue;
+      // An imported table stands for the first canvas table of its name.
+      if (findCurrentEntity(child.name) !== child) continue;
       const parent = currentById.get(flow.parentEntityId);
       const parentColumn = parent?.columns.find((column) => column.id === flow.parentColumnId);
-      const importedParent = parent && incomingByKey.get(normName(parent.name));
+      const importedParent = parent && findCurrentEntity(parent.name) === parent
+        ? incomingByKey.get(normName(parent.name))
+        : undefined;
       if (importedParent && parentColumn && !findColumn(importedParent, parentColumn.name)) continue;
       const column = findColumn(incomingByKey.get(normName(child.name)), childColumn.name);
       if (column) column.isForeignKey = true;
@@ -320,15 +337,23 @@ function applyAlterIndexed(entity: Entity, idx: EntityColumnIndex, alter: AlterD
       const found = alter.columnNames
         .map((name) => idx.byNormName.get(normName(name)))
         .filter((column) => column !== undefined);
-      if (found.length > 0) setPrimaryKey(entity.columns, found);
+      // A wider table is refused later anyway, and many keys on it would take quadratic time.
+      if (found.length > 0 && entity.columns.length <= MAX_COLUMNS_PER_ENTITY) setPrimaryKey(entity.columns, found);
       return alter.columnNames.filter((name) => !idx.byNormName.has(normName(name)));
     }
     case "renameColumn": {
       const fromKey = normName(alter.from);
       const existing = idx.byNormName.get(fromKey);
       if (existing) {
+        const key = existing.isPrimaryKey && entity.columns.length <= MAX_COLUMNS_PER_ENTITY
+          ? getPrimaryKeyColumns(entity.columns).filter((column) => !idx.removed.has(column))
+          : [];
         upsertColumnIndexed(entity, idx, redefineColumn(existing, alter.column));
-        if (fromKey !== normName(alter.column.name)) removeColumnIndexed(idx, alter.from);
+        const toKey = normName(alter.column.name);
+        if (fromKey !== toKey) {
+          removeColumnIndexed(idx, alter.from);
+          replaceKeyColumn(entity.columns, key, existing, idx.byNormName.get(toKey));
+        }
       } else {
         upsertColumnIndexed(entity, idx, alter.column);
       }

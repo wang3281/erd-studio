@@ -33,6 +33,7 @@ describe("getFlowPaths", () => {
   it("keeps the direction of the full model when the projection has lost the columns", () => {
     const { schema, relation, routes } = pair("N:1");
     relation.cardinality = "1:1";
+    relation.source = "manual";
     schema.entities[1].columns[0].isForeignKey = true;
     const flows = new Map([[relation.id, getRelationFlow(relation, schema)]]);
     const overview = { ...schema, entities: schema.entities.map((entity) => ({ ...entity, columns: [] })) };

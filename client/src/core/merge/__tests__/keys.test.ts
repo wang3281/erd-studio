@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeAll } from "vitest";
 import { applyDiff, diffSchema, isAllUnchanged, prepareSmartMergeInput } from "../index";
 import { parseDDL } from "../../parser/index";
+import { generateDDL } from "../../generator/ddl";
 import { getPrimaryKeyColumns } from "../../model/keys";
 import type { ERDSchema } from "../../model/types";
 
@@ -111,6 +112,62 @@ describe("Smart Merge and keys", () => {
     const result = smartMerge(current, INLINE.replace("(tenant, id)", "(id, tenant)"));
     expect(result.isUnchanged).toBe(false);
     expect(keys(result.schema).tables[1].primary).toEqual(["id", "tenant"]);
+  });
+
+  it("notices a primary key whose columns moved together with the table", () => {
+    const seats = parseDDL("CREATE TABLE seats (hall INT, row_no INT, PRIMARY KEY (hall, row_no));").schema;
+    const result = smartMerge(seats, "CREATE TABLE seats (row_no INT, hall INT, PRIMARY KEY (row_no, hall));");
+    expect(result.isUnchanged).toBe(false);
+    expect(keys(result.schema).tables[0].primary).toEqual(["row_no", "hall"]);
+  });
+
+  it("compares only the key columns that both sides have", () => {
+    const table = (key: string) => `CREATE TABLE seats (hall INT, row_no INT, seat INT, PRIMARY KEY (${key}));`;
+    const seats = parseDDL(table("seat, hall, row_no")).schema;
+    const [hall] = seats.entities[0].columns;
+    hall.isPrimaryKey = false;
+    hall.nullable = true;
+    expect(smartMerge(seats, "CREATE TABLE seats (hall INT, row_no INT, seat INT, PRIMARY KEY (seat, row_no));").isUnchanged).toBe(true);
+
+    const result = smartMerge(seats, table("hall, seat, row_no"));
+    const changed = result.diff.entities[0].columns.filter(({ kind }) => kind === "modified").map(({ incoming }) => incoming?.name);
+    expect(changed).toEqual(["hall"]);
+    expect(keys(result.schema).tables[0].primary).toEqual(["hall", "seat", "row_no"]);
+  });
+
+  it("keeps the place of a renamed column in the primary key", () => {
+    const result = smartMerge(current, "ALTER TABLE orders CHANGE COLUMN tenant tenant_no BIGINT;");
+    expect(keys(result.schema).tables[1].primary).toEqual(["tenant_no", "id"]);
+  });
+
+  it("does not mix up tables that share a name", () => {
+    const ddl = `
+      CREATE TABLE auth.users (id INT PRIMARY KEY, tenant_id INT);
+      CREATE TABLE shop.users (id INT, tenant_id INT);
+      CREATE TABLE tenants (id INT PRIMARY KEY);
+      ALTER TABLE ONLY shop.users ADD PRIMARY KEY (tenant_id, id);
+      ALTER TABLE ONLY shop.users ADD FOREIGN KEY (tenant_id) REFERENCES tenants (id);`;
+    const canvas = parseDDL(ddl).schema;
+    expect(keys(canvas).tables.map(({ primary, foreign }) => [primary.join(), foreign.join()])).toEqual([
+      ["id", ""], ["tenant_id,id", "tenant_id"], ["id", ""],
+    ]);
+    for (const text of [ddl, "CREATE TABLE auth.users (id INT PRIMARY KEY, tenant_id INT);"]) {
+      const result = smartMerge(canvas, text);
+      expect(result.isUnchanged).toBe(true);
+      expect(keys(result.schema)).toEqual(keys(canvas));
+    }
+  });
+
+  it("keeps the quotes of names that stay the same", () => {
+    const unquoted = "CREATE TABLE Users (userId INT PRIMARY KEY, fullName VARCHAR(20), Type INT);";
+    const quoted = 'CREATE TABLE "Users" ("userId" INT PRIMARY KEY, "fullName" VARCHAR(20), "Type" INT);';
+    for (const [before, after] of [[unquoted, quoted], [quoted, unquoted]]) {
+      const { schema } = parseDDL(before);
+      const merged = smartMerge(schema, after.replace("20", "200")).schema;
+      expect(generateDDL(merged)).toBe(generateDDL(parseDDL(before.replace("20", "200")).schema));
+      // The export writes "type" for Type, which is still the same column.
+      expect(smartMerge(schema, generateDDL(schema)).isUnchanged).toBe(true);
+    }
   });
 
   it("warns about a column that is not there", () => {
