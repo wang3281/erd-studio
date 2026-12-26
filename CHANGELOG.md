@@ -20,6 +20,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
 - The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
 - `TRUST_PROXY` for the server.
+- SQL exports convert the types and default values of the other database, so that a schema from a `pg_dump` file loads in MySQL and MariaDB, and one from `mysqldump` in PostgreSQL. Where MySQL has no such type, for example for an enum that `CREATE TYPE` defines, a comment in the SQL names the original one.
 
 ### Changed
 
@@ -31,6 +32,11 @@ All notable changes will be documented in this file. The project follows Semanti
 - Imports take up to 2,000 tables, 40,000 columns and 10,000 relations, and JSON files up to 25 MB. The server saves schemas up to 16 MB instead of 5 MB, and the app says so when a project is too large to save. Up to 500 columns per table, as before.
 - Smart Merge into an empty canvas arranges the tables by domain, like Replace.
 - With more than 200 tables, the text version of the diagram for screen readers has one entry per table, with its columns and the tables it refers to.
+- SQL exports quote the words that the chosen database reserves, such as `rank` in MySQL, and leave others without quotes.
+- PostgreSQL exports write an auto-increment column of type `NUMERIC` or `DECIMAL` as `BIGSERIAL`, and a `tinyint(1)` that is auto-increment or part of a foreign key as an integer instead of a boolean.
+- MySQL exports write `TEXT` and `BLOB` columns in a primary or foreign key as `VARCHAR(255)` and `VARBINARY(255)`, and `varchar` without a length as `VARCHAR(255)`, with a comment. A `UNIQUE` key on such a column covers its first 768 characters. Both ends of a foreign key get the same integer type, and a constraint name that several tables use gets a number.
+- SQL exports leave out a foreign key that the app only guessed from column names if the two types do not fit, with a comment.
+- Generated constraint names are at most 63 bytes long, which both databases take.
 
 ### Fixed
 
@@ -40,6 +46,10 @@ All notable changes will be documented in this file. The project follows Semanti
 - DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
 - PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings.
 - MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment.
+- DDL import keeps columns called `key` or `index`, as `pg_dump` writes them. It used to take them for an index and drop them.
+- DDL import no longer makes a column out of `FULLTEXT KEY`, `SPATIAL KEY` or `VECTOR INDEX`, and reads `DEFAULT nextval(…)` of a `NOT NULL` column in `CREATE TABLE` as auto-increment.
+- MySQL exports no longer contain `::` casts, which MySQL refuses. Default values of `TEXT`, `BLOB` and `JSON` columns are in parentheses, as MySQL wants them.
+- PostgreSQL exports of `bigint unsigned AUTO_INCREMENT`, `current_timestamp()`, `year(4)`, `float(8,2)`, `nvarchar(50)`, zero dates and numbers as defaults of `tinyint(1)` or `bit` columns are no longer refused.
 - The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails.
 - Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.

@@ -396,4 +396,22 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
     expect(materialized.incoming.entities[0].id).toBe(base.entities[0].id);
     expect(materialized.incoming.entities[0].columns.map((c) => c.name)).toEqual(["keep_col", "added_col"]);
   });
+
+  it("keeps columns called key and index, with their relations", () => {
+    const dump = `CREATE TABLE settings (key text NOT NULL, index integer DEFAULT 0, value text);
+      CREATE TABLE overrides (id integer PRIMARY KEY, setting_key text REFERENCES settings (key));
+      ALTER TABLE ONLY settings ADD CONSTRAINT settings_pkey PRIMARY KEY (key);`;
+    const current = parseDDL(dump).schema;
+    const { incoming } = prepareSmartMergeInput(current, parseDDL(dump));
+    const diff = diffSchema(current, incoming);
+    expect(diff.stats).toMatchObject({ entitiesModified: 0, relationsAdded: 0, relationsModified: 0, relationsRemoved: 0 });
+    const merged = applyDiff(current, incoming, diff).schema;
+    expect(merged.entities[0].columns.map(({ name, isPrimaryKey }) => [name, isPrimaryKey])).toEqual([["key", true], ["index", false], ["value", false]]);
+    expect(merged.relations).toHaveLength(1);
+
+    const added = parseDDL("ALTER TABLE overrides ADD COLUMN key text, ADD index integer;");
+    const next = prepareSmartMergeInput(current, added);
+    const partial = diffSchema(current, next.incoming, { mode: "partial", touchedEntityKeys: next.touchedEntityKeys });
+    expect(applyDiff(current, next.incoming, partial).schema.entities[1].columns.map(({ name }) => name)).toEqual(["id", "setting_key", "key", "index"]);
+  });
 });

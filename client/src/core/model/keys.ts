@@ -41,7 +41,7 @@ const INTEGER_TYPE_RE = /^(?:big|small|medium|tiny)?int(?:eger|[248])?\b/i;
 
 /** pg_dump writes a serial column as an integer whose default is the next value of a sequence. */
 function isSequenceDefault(column: Column, expression: string | undefined): boolean {
-  return expression !== undefined && /^nextval\s*\(.*\)$/is.test(expression) && INTEGER_TYPE_RE.test(column.type);
+  return expression !== undefined && /^nextval\s*\((?:[^()]|\([^()]*\))*\)$/i.test(expression) && INTEGER_TYPE_RE.test(column.type);
 }
 
 export function applyColumnChanges(column: Column, changes: ColumnChanges): Column {

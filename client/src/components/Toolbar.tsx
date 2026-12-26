@@ -194,7 +194,7 @@ export function Toolbar({
     closeExportMenuAndRestoreFocus();
     if (omitted > 0) {
       onNotify?.(
-        `The SQL file leaves out ${omitted} default ${omitted === 1 ? "value" : "values"} that could not be checked for safety. The project keeps ${omitted === 1 ? "it" : "them"}.`,
+        `The SQL file leaves out ${omitted} default ${omitted === 1 ? "value" : "values"} that ${dialect === "mysql" ? "MySQL" : "PostgreSQL"} may refuse. The project keeps ${omitted === 1 ? "it" : "them"}.`,
         "warning",
       );
     }

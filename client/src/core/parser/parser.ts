@@ -790,21 +790,20 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
     }
   }
 
-  return {
-    column: createColumn({
-      name: colName,
-      unquotedName,
-      type: colType,
-      nullable,
-      isPrimaryKey: isPK,
-      isForeignKey,
-      isUnique,
-      isAutoIncrement,
-      defaultValue,
-      comment,
-    }),
-    inlineRef,
-  };
+  const column = createColumn({
+    name: colName,
+    unquotedName,
+    type: colType,
+    nullable,
+    isPrimaryKey: isPK,
+    isForeignKey,
+    isUnique,
+    isAutoIncrement,
+    comment,
+  });
+  // A column that counts up is never NULL, so one that can be NULL keeps nextval as its default value.
+  const withDefault = nullable ? { ...column, defaultValue } : applyColumnChanges(column, { defaultValue });
+  return { column: withDefault, inlineRef };
 }
 
 function upsertColumn(state: ParserState, entity: Entity, column: Column): void {
@@ -1160,6 +1159,60 @@ function parseUniqueConstraint(state: ParserState, tableName: string): string | 
   return null;
 }
 
+/**
+ * Whether an index starts here, as MySQL, MariaDB and SQL Server write it into
+ * a table: [FULLTEXT | SPATIAL | VECTOR] { KEY | INDEX } [name] (col, ...).
+ * PostgreSQL reserves none of these words, so pg_dump writes a column called
+ * key or index the same way: `key text NOT NULL`.
+ */
+function isIndexDefinition(state: ParserState): boolean {
+  const first = peek(state);
+  if (!first || isQuoted(state, first)) return false;
+  const tokenAt = (offset: number): Token | undefined => state.tokens[state.pos + offset];
+  const wordAt = (offset: number) => {
+    const token = tokenAt(offset);
+    return token?.type === "KEYWORD" || token?.type === "IDENTIFIER" ? token.value.toUpperCase() : "";
+  };
+  const opensListAt = (offset: number) => tokenAt(offset)?.type === "SYMBOL" && tokenAt(offset)!.value === "(";
+  const isKeyOrIndex = (word: string) => word === "KEY" || word === "INDEX";
+
+  const word = wordAt(0);
+  if (word === "VECTOR") return isKeyOrIndex(wordAt(1));
+  if (word === "FULLTEXT" || word === "SPATIAL") {
+    if (isKeyOrIndex(wordAt(1))) return true;
+  } else if (!isKeyOrIndex(word)) {
+    return false;
+  }
+  if (opensListAt(1)) return true;
+
+  // Now the name of the index, or the type of a column.
+  if (opensListAt(2)) return !isTypeParameterList(state, state.pos + 2);
+  if (!isKeyOrIndex(word)) return false;
+  return (
+    // A type does not start with a digit, but a name can: KEY 2fa (col)
+    tokenAt(1)?.type === "LITERAL" ||
+    wordAt(1) === "USING" ||
+    // MariaDB: ADD INDEX IF NOT EXISTS name (col)
+    (wordAt(1) === "IF" && wordAt(2) === "NOT") ||
+    // MySQL has TYPE as an old word for USING. SQL Server: INDEX name [UNIQUE] [NONCLUSTERED] [HASH] (col)
+    /^(?:USING|TYPE|CLUSTERED|NONCLUSTERED|HASH|COLUMNSTORE)$/.test(wordAt(2)) ||
+    (wordAt(2) === "UNIQUE" && (opensListAt(3) || /^(?:CLUSTERED|NONCLUSTERED|HASH)$/.test(wordAt(3))))
+  );
+}
+
+/** Whether `(` opens the parameters of a type, as in varchar(20) or geometry(Point, 4326), and not a list of columns. */
+function isTypeParameterList(state: ParserState, open: number): boolean {
+  const [typeName, , first, second, third, fourth] = state.tokens.slice(open - 1, open + 5);
+  const isSymbol = (token: Token | undefined, value: string) => token?.type === "SYMBOL" && token.value === value;
+  // The tokenizer reads an unquoted name such as 2fa as a number and a word.
+  const isLiteral = (token: Token | undefined, next: Token | undefined) =>
+    token?.type === "LITERAL" && !(next && next.type !== "SYMBOL" && next.position === token.position + token.value.length);
+
+  if (isLiteral(first, second) || (isSymbol(second, ",") && isLiteral(third, fourth))) return true;
+  return isSymbol(second, ")") && !isQuoted(state, first!) &&
+    /^(?:N?VARCHAR|VARBINARY) MAX$|^GEO(?:METRY|GRAPHY) (?:MULTI)?(?:POINT|LINESTRING|POLYGON)Z?M?$|^NUMBER \*$/i.test(`${typeName.value} ${first!.value}`);
+}
+
 function parseCreateTable(state: ParserState): void {
   // skip optional IF NOT EXISTS
   if (expectKeyword(state, "IF")) {
@@ -1263,7 +1316,7 @@ function parseCreateTable(state: ParserState): void {
     }
 
     // CHECK/INDEX/KEY - skip
-    if (matchKeyword(state, "CHECK") || matchKeyword(state, "INDEX") || matchKeyword(state, "KEY")) {
+    if (matchKeyword(state, "CHECK") || isIndexDefinition(state)) {
       const kw = advance(state)!;
       state.warnings.push({
         line: getLineNumber(state.newlineOffsets, kw.position),
@@ -1699,11 +1752,8 @@ function parseAlterAdd(state: ParserState, table: StatementTable, tablePosition:
 
 /** ADD followed by an index, a check or a partition instead of a column. */
 function isNonColumnAdd(state: ParserState): boolean {
-  if (matchKeyword(state, "CHECK") || matchKeyword(state, "INDEX") || matchKeyword(state, "KEY")) return true;
+  if (matchKeyword(state, "CHECK") || isIndexDefinition(state)) return true;
   const next = state.tokens[state.pos + 1];
-  if (matchWord(state, "FULLTEXT") || matchWord(state, "SPATIAL")) {
-    return next?.type === "KEYWORD" && ["INDEX", "KEY"].includes(next.value.toUpperCase());
-  }
   return matchWord(state, "PARTITION") && next?.type === "SYMBOL" && next.value === "(";
 }
 

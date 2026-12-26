@@ -118,6 +118,7 @@ CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2
 - Supported deployment: one Fastify process and one SQLite database behind HTTPS.
 - Shared editor/admin passwords are instance-wide; per-user project ACLs are not included.
 - DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement. Foreign keys and unique constraints over several columns, `CHECK` constraints, and plain indexes are not imported.
+- An export for the other database converts types and default values where it has a counterpart. Comments in the SQL say where a type was replaced, and the app says how many default values are missing. Read the file before you run it.
 - Smart Merge is partial by design and never deletes tables omitted from the incoming DDL. Use Replace for a full replacement.
 - Changes not yet saved to the server are backed up in this browser and offered for restore on the next visit. Every tab keeps its own backup, and work in a tab that is still open is not offered elsewhere (this needs HTTPS or localhost). The ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
 - A restored draft opens as a new draft; use Save As to store it on the server. Unsaved edits that a restored draft or an opened project replaces stay on offer.
