@@ -6,14 +6,36 @@ All notable changes will be documented in this file. The project follows Semanti
 
 ### Upgrading from 0.1.0-alpha.3
 
+- PostgreSQL exports now quote names with capitals, such as `"userId"`. Projects saved by older versions do not know whether the imported SQL had quotes. If it had none, import it again with Replace to get names without quotes.
+- Older versions did not keep `ON DELETE`, `ON UPDATE`, array types and the order of a primary key. Import the SQL again with Smart Merge to add them to an existing project.
+- If the reverse proxy is not on the same machine as the server, set `TRUST_PROXY` to its address. Until now such a server counted everybody as one client.
+- Saving and reading requests is limited to 120 seconds, and only saving a project takes a body over 64 KB.
 - If you copied the nginx example, add its new `location /api/projects` block. Without it nginx still refuses to save projects over 8 MB.
+
+### Added
+
+- DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`.
+- Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
+- The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
+- `TRUST_PROXY` for the server.
 
 ### Changed
 
+- The server checks origin, sign-in and rate limits before it reads the body of a request.
+- Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests.
+- Presence is only kept for projects that exist, with a limit per client address.
+- A notice about a shared link shows the project or table name from the link only if it can be a name.
+- Smart Merge no longer says that the diagram matches when it had to skip parts of the SQL.
 - Imports take up to 2,000 tables, 40,000 columns and 10,000 relations, and JSON files up to 20 MB. The server saves schemas up to 16 MB instead of 5 MB. Up to 500 columns per table, as before.
 
 ### Fixed
 
+- SQL exports put the foreign key of a relation drawn as 1:N on the child table. It used to be on the parent. An N:M relation is written as a comment instead of a foreign key.
+- PostgreSQL exports and copied SELECT queries keep names with capitals.
+- Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables.
+- DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
+- PostgreSQL exports with a backslash in a comment or default value set `standard_conforming_strings`, so that every server reads them the same way.
+- The server log no longer contains the address or key of the LiteLLM server when a request to it fails.
 - Large diagrams no longer freeze for seconds. Moving a table or typing in the editor redrew every line by comparing it with every table, which took about 5 seconds with 1,000 tables and now takes about 0.2. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft no longer draw up all lines a second time.
 - A new table, from the toolbar or Smart Merge, is placed right below the diagram. In diagrams arranged by domain it used to land far below, out of sight.

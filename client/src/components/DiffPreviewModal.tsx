@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { ERDSchema } from "../core/model/types";
+import type { ERDSchema, Relation } from "../core/model/types";
 import type { ColumnDiff, EntityDiff, SchemaDiff } from "../core/merge";
 import { applyDiff } from "../core/merge";
 import { ModalFrame } from "./ModalFrame";
@@ -31,6 +31,7 @@ export function DiffPreviewModal({
   const removed = useMemo(() => diff.entities.filter((e) => e.kind === "removed"), [diff]);
   const relAdded = useMemo(() => diff.relations.filter((r) => r.kind === "added"), [diff]);
   const relRemoved = useMemo(() => diff.relations.filter((r) => r.kind === "removed"), [diff]);
+  const relModified = useMemo(() => diff.relations.filter((r) => r.kind === "modified"), [diff]);
   const isPartialImport = diff.mode === "partial";
   const unmapped = useMemo(
     () => diff.relations.filter((r) => r.kind === "added" && r.unmapped),
@@ -81,7 +82,7 @@ export function DiffPreviewModal({
           <strong>{diff.stats.entitiesRemoved}</strong> removed
         </li>
         <li>
-          +{diff.stats.relationsAdded} / −{diff.stats.relationsRemoved} FK
+          +{diff.stats.relationsAdded} / ~{diff.stats.relationsModified} / −{diff.stats.relationsRemoved} FK
         </li>
         {diff.stats.relationsUnmapped > 0 && (
           <li className="diff-stat-warn">{diff.stats.relationsUnmapped} unmapped</li>
@@ -126,12 +127,20 @@ export function DiffPreviewModal({
           </DiffSection>
         )}
 
-        {(relAdded.length > 0 || relRemoved.length > 0) && (
-          <DiffSection title={`Relations (+${relAdded.length} / −${relRemoved.length})`} variant="neutral">
+        {(relAdded.length > 0 || relModified.length > 0 || relRemoved.length > 0) && (
+          <DiffSection title={`Relations (+${relAdded.length} / ~${relModified.length} / −${relRemoved.length})`} variant="neutral">
             {relAdded.map((r) => (
               <div key={`add-${r.key}`} className="diff-row diff-row-added">
                 <span className="diff-row-name">+ {formatRelKey(r.key)}</span>
                 {r.unmapped && <span className="diff-row-meta diff-stat-warn">unmapped: {r.unmapped}</span>}
+              </div>
+            ))}
+            {relModified.map((r) => (
+              <div key={`mod-${r.key}`} className="diff-row diff-row-modified">
+                <span className="diff-row-name">~ {formatRelKey(r.key)}</span>
+                <span className="diff-row-meta">
+                  {formatActions(r.currentRelation)} → {formatActions(r.incomingRelation)}
+                </span>
               </div>
             ))}
             {relRemoved.map((r) => (
@@ -313,6 +322,14 @@ function countColumnDiffs(diffs: ColumnDiff[]) {
     modified: diffs.filter((c) => c.kind === "modified").length,
     removed: diffs.filter((c) => c.kind === "removed").length,
   };
+}
+
+function formatActions(relation: Relation | undefined): string {
+  const parts = [
+    ...(relation?.onDelete ? [`ON DELETE ${relation.onDelete}`] : []),
+    ...(relation?.onUpdate ? [`ON UPDATE ${relation.onUpdate}`] : []),
+  ];
+  return parts.join(" ") || "no action set";
 }
 
 function formatRelKey(key: string): string {

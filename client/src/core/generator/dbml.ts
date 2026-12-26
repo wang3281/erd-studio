@@ -1,4 +1,4 @@
-import type { Cardinality, Column, Entity, ERDSchema } from "../model/types";
+import type { Cardinality, Column, Entity, ERDSchema, ReferentialActions } from "../model/types";
 
 function normalizeDbmlSingleLine(text: string): string {
   return text
@@ -76,6 +76,14 @@ function refOperator(cardinality: Cardinality): string {
   }
 }
 
+function refSettings({ onDelete, onUpdate }: ReferentialActions): string {
+  const settings = [
+    ...(onDelete ? [`delete: ${onDelete.toLowerCase()}`] : []),
+    ...(onUpdate ? [`update: ${onUpdate.toLowerCase()}`] : []),
+  ];
+  return settings.length > 0 ? ` [${settings.join(", ")}]` : "";
+}
+
 export function generateDBML(schema: ERDSchema): string {
   const blocks: string[] = [];
 
@@ -101,7 +109,7 @@ export function generateDBML(schema: ERDSchema): string {
     const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
     if (!srcCol || !tgtCol) continue;
     refs.push(
-      `Ref: ${dbmlIdentifier(src.name)}.${dbmlIdentifier(srcCol.name)} ${refOperator(rel.cardinality)} ${dbmlIdentifier(tgt.name)}.${dbmlIdentifier(tgtCol.name)}`,
+      `Ref: ${dbmlIdentifier(src.name)}.${dbmlIdentifier(srcCol.name)} ${refOperator(rel.cardinality)} ${dbmlIdentifier(tgt.name)}.${dbmlIdentifier(tgtCol.name)}${refSettings(rel)}`,
     );
   }
 

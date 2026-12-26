@@ -1,4 +1,6 @@
-import type { ERDSchema, Entity, Column } from "../model/types";
+import { getRelationFlow } from "../model/graph";
+import { getPrimaryKeyColumns } from "../model/keys";
+import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
 
 export type SQLDialect = "postgresql" | "mysql";
 
@@ -53,10 +55,15 @@ const RESERVED_IDENTIFIERS = new Set([
   "WINDOW", "WITH", "ZEROFILL",
 ]);
 
-export function quoteIdentifier(name: string, dialect: SQLDialect): string {
+export function quoteIdentifier({ name, unquotedName }: WrittenName, dialect: SQLDialect): string {
   const cleaned = normalizeSingleLineText(name);
   const safeName = cleaned.trim().length > 0 ? cleaned : "unnamed";
-  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(safeName) && !RESERVED_IDENTIFIERS.has(safeName.toUpperCase())) {
+  // PostgreSQL turns a name without quotes into lower case. A name with capitals
+  // keeps them only in quotes, unless the DDL it came from had none either.
+  const bareName = dialect === "mysql" || unquotedName === name
+    ? /^[A-Za-z_][A-Za-z0-9_]*$/
+    : /^[a-z_][a-z0-9_]*$/;
+  if (bareName.test(safeName) && !RESERVED_IDENTIFIERS.has(safeName.toUpperCase())) {
     return safeName;
   }
   if (dialect === "mysql") {
@@ -267,6 +274,7 @@ const SAFE_DEFAULT_FUNCTION_RE = new RegExp(
   "^(?:" +
     `CURRENT_TIMESTAMP(?: ?\\( ?\\d{0,2} ?\\))?${ON_UPDATE_CURRENT_TIMESTAMP}|` +
     `NOW ?\\( ?\\d{0,2} ?\\)${ON_UPDATE_CURRENT_TIMESTAMP}|` +
+    `NULL${ON_UPDATE_CURRENT_TIMESTAMP}|` +
     "CURRENT_TIME(?: ?\\( ?\\d{0,2} ?\\))?|" +
     "LOCALTIME(?: ?\\( ?\\d{0,2} ?\\))?|" +
     "LOCALTIMESTAMP(?: ?\\( ?\\d{0,2} ?\\))?|" +
@@ -319,7 +327,7 @@ function sanitizeDefaultValue(rawDefault: string, dialect: SQLDialect): string |
   }
 
   if (SAFE_DEFAULT_FUNCTION_RE.test(normalized)) {
-    return normalized;
+    return dialect === "postgresql" ? normalized.replace(/ ON UPDATE .*$/i, "") : normalized;
   }
 
   if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
@@ -339,6 +347,12 @@ function sanitizeDefaultValue(rawDefault: string, dialect: SQLDialect): string |
   }
 
   return null;
+}
+
+/** MySQL's ON UPDATE CURRENT_TIMESTAMP, which is kept as part of the default value. */
+function isUpdatedByDatabase({ defaultValue }: Column): boolean {
+  const normalized = defaultValue?.trim().replace(/ +/g, " ") ?? "";
+  return / ON UPDATE /i.test(normalized) && SAFE_DEFAULT_FUNCTION_RE.test(normalized);
 }
 
 // PostgreSQL integer types that have a serial pseudo-type shorthand.
@@ -467,6 +481,7 @@ function mapTypeToMysql(rawType: string): string {
 
   const upper = type.toUpperCase();
 
+  if (upper.endsWith("]")) return "JSON"; // MySQL has no arrays
   if (upper === "JSONB") return "JSON";
   if (upper === "UUID") return "CHAR(36)";
   if (upper === "BYTEA") return "BLOB";
@@ -487,7 +502,7 @@ function formatColumn(
   dialect: SQLDialect,
   onDefaultOmitted?: (column: Column) => void,
 ): string {
-  const quotedName = quoteIdentifier(col.name, dialect);
+  const quotedName = quoteIdentifier(col, dialect);
   let type: string;
   let checkSuffix = "";
   if (dialect === "postgresql") {
@@ -517,7 +532,9 @@ function formatColumn(
   if (emitInlinePK && col.isPrimaryKey) parts.push("PRIMARY KEY");
   if (col.isUnique) parts.push("UNIQUE");
   if (col.defaultValue !== undefined && col.defaultValue !== "") {
-    let defaultValue = sanitizeDefaultValue(col.defaultValue, dialect);
+    // An array literal is not JSON, which is what an array column becomes in MySQL.
+    const isArrayAsJson = dialect === "mysql" && col.type.trim().endsWith("]");
+    let defaultValue = isArrayAsJson ? null : sanitizeDefaultValue(col.defaultValue, dialect);
     if (defaultValue !== null) {
       // TINYINT(1) → BOOLEAN rewrites carry numeric defaults that PostgreSQL
       // rejects on a boolean column; translate the 0/1 idiom alongside the type.
@@ -537,14 +554,23 @@ function formatColumn(
   return parts.join(" ");
 }
 
+/** The ON DELETE and ON UPDATE part of a foreign key, with a space in front. */
+function formatReferentialActions({ onDelete, onUpdate }: Relation, dialect: SQLDialect): string {
+  return [["DELETE", onDelete], ["UPDATE", onUpdate]]
+    // InnoDB refuses SET DEFAULT.
+    .filter(([, action]) => action && !(dialect === "mysql" && action === "SET DEFAULT"))
+    .map(([event, action]) => ` ON ${event} ${action}`)
+    .join("");
+}
+
 export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {}): string {
   const dialect = options.dialect ?? "postgresql";
-  const quote = (name: string) => quoteIdentifier(name, dialect);
+  const quote = (item: WrittenName) => quoteIdentifier(item, dialect);
   const lines: string[] = [];
   const comments: string[] = [];
 
   for (const entity of schema.entities) {
-    const pkCols = entity.columns.filter((c) => c.isPrimaryKey);
+    const pkCols = getPrimaryKeyColumns(entity.columns);
     const useInlinePK = pkCols.length <= 1;
 
     const colDefs = entity.columns.map((col) =>
@@ -552,11 +578,11 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     );
 
     if (!useInlinePK) {
-      const pkNames = pkCols.map((c) => quote(c.name)).join(", ");
+      const pkNames = pkCols.map(quote).join(", ");
       colDefs.push(`  PRIMARY KEY (${pkNames})`);
     }
 
-    lines.push(`CREATE TABLE ${quote(entity.name)} (`);
+    lines.push(`CREATE TABLE ${quote(entity)} (`);
     lines.push(colDefs.join(",\n"));
     if (dialect === "mysql" && entity.comment) {
       lines.push(`) COMMENT='${escapeComment(entity.comment, dialect)}';\n`);
@@ -566,12 +592,15 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
 
     // PostgreSQL has no inline comment syntax; collect COMMENT ON statements.
     if (dialect === "postgresql") {
+      for (const col of entity.columns.filter(isUpdatedByDatabase)) {
+        lines.push(`-- ${quote(entity)}.${quote(col)}: ON UPDATE CURRENT_TIMESTAMP left out, PostgreSQL needs a trigger for it\n`);
+      }
       if (entity.comment) {
-        comments.push(`COMMENT ON TABLE ${quote(entity.name)} IS '${escapeComment(entity.comment, dialect)}';`);
+        comments.push(`COMMENT ON TABLE ${quote(entity)} IS '${escapeComment(entity.comment, dialect)}';`);
       }
       for (const col of entity.columns) {
         if (col.comment) {
-          comments.push(`COMMENT ON COLUMN ${quote(entity.name)}.${quote(col.name)} IS '${escapeComment(col.comment, dialect)}';`);
+          comments.push(`COMMENT ON COLUMN ${quote(entity)}.${quote(col)} IS '${escapeComment(col.comment, dialect)}';`);
         }
       }
     }
@@ -581,23 +610,43 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     schema.entities.map((e) => [e.id, e]),
   );
 
+  const usedNames = new Set(schema.relations.map((rel) => rel.name?.toLowerCase()));
+  const uniqueName = (base: string) => {
+    let name = base;
+    for (let count = 2; usedNames.has(name.toLowerCase()); count++) name = `${base}_${count}`;
+    usedNames.add(name.toLowerCase());
+    return name;
+  };
+
   for (const rel of schema.relations) {
-    const src = entityById.get(rel.sourceEntityId);
-    const tgt = entityById.get(rel.targetEntityId);
-    if (!src || !tgt) continue;
+    // The child holds the key. Which end that is depends on the cardinality.
+    const flow = getRelationFlow(rel, schema);
+    const child = entityById.get(flow.childEntityId);
+    const parent = entityById.get(flow.parentEntityId);
+    if (!child || !parent) continue;
 
-    const srcCol = src.columns.find((c) => c.id === rel.sourceColumnId);
-    const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
-    if (!srcCol || !tgtCol) continue;
+    const childCol = child.columns.find((c) => c.id === flow.childColumnId);
+    const parentCol = parent.columns.find((c) => c.id === flow.parentColumnId);
+    if (!childCol || !parentCol) continue;
 
-    const cleanedRelName = rel.name ? normalizeSingleLineText(rel.name).trim() : "";
-    const constraintName = quote(cleanedRelName.length > 0 ? rel.name! : `fk_${src.name}_${srcCol.name}`);
+    if (rel.cardinality === "N:M") {
+      lines.push(
+        `-- N:M between ${quote(child)}.${quote(childCol)} and ${quote(parent)}.${quote(parentCol)}: no foreign key, this needs a join table`,
+      );
+      continue;
+    }
+
+    const hasName = rel.name !== undefined && normalizeSingleLineText(rel.name).trim().length > 0;
+    const constraintName = quote({ name: hasName ? rel.name! : uniqueName(`fk_${child.name}_${childCol.name}`) });
 
     if (rel.source === "inferred") {
       lines.push(`-- Inferred FK (based on matching column name)`);
     }
+    if (dialect === "mysql" && (rel.onDelete === "SET DEFAULT" || rel.onUpdate === "SET DEFAULT")) {
+      lines.push(`-- SET DEFAULT left out: InnoDB does not support it`);
+    }
     lines.push(
-      `ALTER TABLE ${quote(src.name)} ADD CONSTRAINT ${constraintName} FOREIGN KEY (${quote(srcCol.name)}) REFERENCES ${quote(tgt.name)} (${quote(tgtCol.name)});`,
+      `ALTER TABLE ${quote(child)} ADD CONSTRAINT ${constraintName} FOREIGN KEY (${quote(childCol)}) REFERENCES ${quote(parent)} (${quote(parentCol)})${formatReferentialActions(rel, dialect)};`,
     );
   }
 
@@ -606,5 +655,10 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     lines.push(...comments);
   }
 
-  return lines.join("\n") + "\n";
+  const script = lines.join("\n") + "\n";
+  // A backslash in a string is a plain character only with this setting. It is
+  // the default since PostgreSQL 9.1, but a server or a role can turn it off.
+  return dialect === "postgresql" && script.includes("\\")
+    ? `SET standard_conforming_strings = on;\n\n${script}`
+    : script;
 }

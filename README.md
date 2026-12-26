@@ -10,7 +10,7 @@ ERD Studio is a local-first visual database design tool. Paste MySQL or PostgreS
 
 ## Highlights
 
-- Parse `CREATE TABLE`, `ALTER TABLE`, foreign keys, comments, uniqueness, nullability, and auto-increment metadata.
+- Parse `CREATE TABLE`, `ALTER TABLE`, foreign keys with `ON DELETE`/`ON UPDATE`, comments, uniqueness, nullability, and auto-increment metadata, also from `pg_dump --schema-only`.
 - Smart Merge preserves existing entity IDs, positions, manual relations, and tables outside the incoming DDL.
 - Read a large schema one step at a time: filter by business domain, let the zoom level decide how much of each table is shown, and select a table to light up only its parents and children.
 - Find the shortest join path between two tables with `Shift`+click, and jump anywhere with `Cmd/Ctrl+K` by physical name, logical name, or column.
@@ -117,7 +117,7 @@ CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2
 
 - Supported deployment: one Fastify process and one SQLite database behind HTTPS.
 - Shared editor/admin passwords are instance-wide; per-user project ACLs are not included.
-- DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement.
+- DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement. Foreign keys and unique constraints over several columns, `CHECK` constraints, and plain indexes are not imported.
 - Smart Merge is partial by design and never deletes tables omitted from the incoming DDL. Use Replace for a full replacement.
 - Changes not yet saved to the server are backed up in this browser and offered for restore on the next visit. Every tab keeps its own backup, and work in a tab that is still open is not offered elsewhere (this needs HTTPS or localhost). The ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
 - A restored draft opens as a new draft; use Save As to store it on the server. Unsaved edits that a restored draft or an opened project replaces stay on offer.

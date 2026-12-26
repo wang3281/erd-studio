@@ -12,7 +12,7 @@ describe("generateSelectTemplate", () => {
         createColumn({ name: "status", type: "TEXT" }),
       ],
     });
-    expect(generateSelectTemplate(entity)).toBe([
+    expect(generateSelectTemplate(entity, "postgresql")).toBe([
       "-- 주문",
       "SELECT",
       "  id,     -- 주문 ID",
@@ -28,7 +28,7 @@ describe("generateSelectTemplate", () => {
       name: "Order Items\"; DROP TABLE users; --",
       comment: "주문\nDROP TABLE users;",
       columns: [createColumn({ name: "select", type: "TEXT", comment: "a\r\nDELETE FROM users;" })],
-    }));
+    }), "postgresql");
     expect(sql).toContain('FROM "Order Items""; DROP TABLE users; --"');
     expect(sql).toContain('"select"');
     for (const line of sql.split(/[\r\n\u2028\u2029]/)) {
@@ -37,6 +37,15 @@ describe("generateSelectTemplate", () => {
   });
 
   it("selects * from a table without columns", () => {
-    expect(generateSelectTemplate(createEntity({ name: "t" }))).toBe("SELECT\n  *\nFROM t\nLIMIT 100;\n");
+    expect(generateSelectTemplate(createEntity({ name: "t" }), "postgresql")).toBe("SELECT\n  *\nFROM t\nLIMIT 100;\n");
+  });
+
+  it("quotes names the way the chosen database does", () => {
+    const entity = createEntity({
+      name: "order",
+      columns: [createColumn({ name: "userId", type: "INT" }), createColumn({ name: "a\\", type: "INT" }), createColumn({ name: "`b", type: "INT" })],
+    });
+    expect(generateSelectTemplate(entity, "postgresql")).toBe('SELECT\n  "userId",\n  "a\\",\n  "`b"\nFROM "order"\nLIMIT 100;\n');
+    expect(generateSelectTemplate(entity, "mysql")).toBe("SELECT\n  userId,\n  `a\\`,\n  ```b`\nFROM `order`\nLIMIT 100;\n");
   });
 });

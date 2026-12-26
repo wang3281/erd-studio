@@ -619,7 +619,6 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
       "NOW()",
       "UUID()",
       "GEN_RANDOM_UUID()",
-      "CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
       "(1+2)",
       "(UUID())",
       "nextval('users_id_seq'::regclass)",
@@ -1076,5 +1075,120 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
       expect(ddl).toContain("my_quote TEXT DEFAULT 'it''s'");
     }
     expect(pgDdls[2]).toBe(pgDdls[1]);
+  });
+});
+
+describe("generateDDL keys, names and actions", () => {
+  const users = () => createEntity({
+    name: "users",
+    columns: [createColumn({ name: "id", type: "BIGINT", isPrimaryKey: true, nullable: false })],
+  });
+  const orders = () => createEntity({
+    name: "orders",
+    columns: [
+      createColumn({ name: "id", type: "BIGINT", isPrimaryKey: true, nullable: false }),
+      createColumn({ name: "user_id", type: "BIGINT" }),
+    ],
+  });
+  const FOREIGN_KEY = "FOREIGN KEY (user_id) REFERENCES users (id)";
+
+  it.each(["postgresql", "mysql"] as const)("puts the foreign key on the child whichever way a relation was drawn (%s)", (dialect) => {
+    const [parent, child] = [users(), orders()];
+    const parentFirst = {
+      sourceEntityId: parent.id, sourceColumnId: parent.columns[0].id,
+      targetEntityId: child.id, targetColumnId: child.columns[1].id, source: "manual" as const,
+    };
+    const childFirst = {
+      sourceEntityId: child.id, sourceColumnId: child.columns[1].id,
+      targetEntityId: parent.id, targetColumnId: parent.columns[0].id, source: "manual" as const,
+    };
+    for (const relation of [
+      createRelation({ ...parentFirst, cardinality: "1:N" }),
+      createRelation({ ...childFirst, cardinality: "N:1" }),
+      createRelation({ ...parentFirst, cardinality: "1:1" }),
+      createRelation({ ...childFirst, cardinality: "1:1" }),
+    ]) {
+      expect(generateDDL(schemaWith([parent, child], [relation]), { dialect }))
+        .toContain(`ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id ${FOREIGN_KEY};`);
+    }
+  });
+
+  it("writes N:M as a comment, because one foreign key cannot say it", () => {
+    const [a, b] = [users(), orders()];
+    const ddl = generateDDL(schemaWith([a, b], [createRelation({
+      sourceEntityId: a.id, sourceColumnId: a.columns[0].id, targetEntityId: b.id, targetColumnId: b.columns[0].id,
+      cardinality: "N:M", source: "manual",
+    })]));
+    expect(ddl).not.toContain("FOREIGN KEY (");
+    expect(ddl).toContain("-- N:M between users.id and orders.id");
+  });
+
+  it("gives generated constraints names of their own", () => {
+    const [parent, child] = [users(), orders()];
+    const other = createEntity({ name: "accounts", columns: users().columns });
+    const relation = (target: typeof parent, name?: string) => createRelation({
+      sourceEntityId: child.id, sourceColumnId: child.columns[1].id,
+      targetEntityId: target.id, targetColumnId: target.columns[0].id, cardinality: "N:1", source: "manual", name,
+    });
+    const ddl = generateDDL(schemaWith([parent, child, other], [relation(parent), relation(other)]));
+    expect(ddl.match(/ADD CONSTRAINT \S+/g)).toEqual(["ADD CONSTRAINT fk_orders_user_id", "ADD CONSTRAINT fk_orders_user_id_2"]);
+  });
+
+  it("keeps ON DELETE, ON UPDATE and the order of a primary key through a round trip", () => {
+    const ddl = `CREATE TABLE users (id BIGINT PRIMARY KEY);
+      CREATE TABLE orders (id BIGINT, tenant INT, user_id BIGINT, PRIMARY KEY (tenant, id),
+        FOREIGN KEY (user_id) REFERENCES users ON DELETE SET DEFAULT ON UPDATE CASCADE);`;
+    const postgresql = generateDDL(parseDDL(ddl).schema);
+    expect(postgresql).toContain("PRIMARY KEY (tenant, id)");
+    expect(postgresql).toContain(`${FOREIGN_KEY} ON DELETE SET DEFAULT ON UPDATE CASCADE;`);
+    expect(generateDDL(parseDDL(postgresql).schema)).toBe(postgresql);
+
+    const mysql = generateDDL(parseDDL(ddl).schema, { dialect: "mysql" });
+    expect(mysql).toContain("-- SET DEFAULT left out: InnoDB does not support it\n");
+    expect(mysql).toContain(`${FOREIGN_KEY} ON UPDATE CASCADE;`);
+  });
+
+  it("quotes names with capitals for PostgreSQL unless the import had no quotes", () => {
+    const quoted = `CREATE TABLE "Account" ("userId" INT PRIMARY KEY, plain INT);`;
+    expect(generateDDL(parseDDL(quoted).schema)).toContain('CREATE TABLE "Account" (\n  "userId" INT NOT NULL PRIMARY KEY,\n  plain INT');
+    expect(generateDDL(parseDDL(quoted).schema, { dialect: "mysql" })).toContain("CREATE TABLE Account (\n  userId INT");
+    expect(generateDDL(parseDDL(quoted.replaceAll('"', "")).schema)).toContain("CREATE TABLE Account (\n  userId INT");
+
+    // A renamed table is no longer the one that was imported without quotes.
+    const renamed = parseDDL("CREATE TABLE Account (id INT);").schema;
+    renamed.entities[0].name = "Accounts";
+    expect(generateDDL(renamed)).toContain('CREATE TABLE "Accounts" (');
+  });
+
+  it("says how PostgreSQL has to read a backslash", () => {
+    const entity = users();
+    expect(generateDDL(schemaWith([entity]))).not.toContain("standard_conforming_strings");
+    entity.comment = "a\\'b";
+    const ddl = generateDDL(schemaWith([entity]));
+    expect(ddl.startsWith("SET standard_conforming_strings = on;\n\nCREATE TABLE users (")).toBe(true);
+    expect(generateDDL(schemaWith([entity]), { dialect: "mysql" })).not.toContain("standard_conforming_strings");
+    const again = parseDDL(ddl);
+    expect(again.errors).toEqual([]);
+    expect(again.schema.entities[0].comment).toBe("a\\'b");
+  });
+
+  it("writes MySQL's ON UPDATE CURRENT_TIMESTAMP for MySQL only", () => {
+    const { schema } = parseDDL(`CREATE TABLE t (
+      a DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), b DATETIME ON UPDATE NOW());`);
+    const mysql = generateDDL(schema, { dialect: "mysql" });
+    expect(mysql).toContain("a DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),\n  b DATETIME DEFAULT NULL ON UPDATE NOW()\n");
+    expect(generateDDL(parseDDL(mysql).schema, { dialect: "mysql" })).toBe(mysql);
+    const postgresql = generateDDL(schema);
+    expect(postgresql).toContain("a TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3),\n  b TIMESTAMP DEFAULT NULL\n");
+    expect(postgresql).toContain("-- t.a: ON UPDATE CURRENT_TIMESTAMP left out, PostgreSQL needs a trigger for it\n");
+  });
+
+  it("writes arrays as they are for PostgreSQL and as JSON for MySQL", () => {
+    const { schema } = parseDDL("CREATE TABLE t (tags text[] DEFAULT '{}', grid int[3][3]);");
+    expect(generateDDL(schema)).toContain("tags text[] DEFAULT '{}',\n  grid int[3][3]");
+    const omitted: string[] = [];
+    const mysql = generateDDL(schema, { dialect: "mysql", onDefaultOmitted: ({ name }) => omitted.push(name) });
+    expect(mysql).toContain("tags JSON,\n  grid JSON");
+    expect(omitted).toEqual(["tags"]);
   });
 });

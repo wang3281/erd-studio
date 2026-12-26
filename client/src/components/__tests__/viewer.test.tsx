@@ -58,7 +58,8 @@ describe("TableDrawer", () => {
     expect(html).toMatch(/<code class="column-name">id<\/code><span class="key-badge key-pk">.*?PK<\/span>/);
     expect(html).toContain("NOT NULL");
     expect(html).toContain("이 상태로 링크 복사");
-    expect(html).toContain("SELECT 쿼리 템플릿 복사");
+    expect(html).toContain("SELECT 쿼리 복사");
+    expect(html).toMatch(/<option value="postgresql" selected="">PostgreSQL<\/option><option value="mysql">MySQL<\/option>/);
   });
 
   it("offers editing to editors only, and starts there for a table without columns", () => {

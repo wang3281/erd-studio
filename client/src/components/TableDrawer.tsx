@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { SQLDialect } from "../core/generator/ddl";
 import type { Column, Entity } from "../core/model/types";
 import { getTableLinks, type TableLink } from "../core/model/graph";
 import { MAX_FOCUS_DEPTH } from "../core/share/viewUrl";
 import { getColors } from "../canvas/constants";
 import { useAppDispatch, useAppState } from "../state/hooks";
+import { loadSelectDialect, saveSelectDialect } from "../state/preferences";
 import type { Diagram } from "../diagram/useDiagram";
 import { EntityEditor } from "./EntityEditor";
 import { Icon } from "./Icon";
@@ -16,7 +18,7 @@ interface TableDrawerProps {
   onSelectTable: (entityId: string) => void;
   onStartPath: (entityId: string) => void;
   onShare: () => void;
-  onCopySelect: (entity: Entity) => void;
+  onCopySelect: (entity: Entity, dialect: SQLDialect) => void;
   onClose: () => void;
 }
 
@@ -55,6 +57,7 @@ function TableDetails({
   onClose,
 }: TableDrawerProps & { entity: Entity; selectedColumnId: string | null }) {
   const { isEditor, theme } = useAppState();
+  const [dialect, setDialect] = useState(loadSelectDialect);
   const baseId = useId();
   // The chosen tab stays put while walking from table to table. A table without
   // columns has nothing to read yet, so it opens where columns are added.
@@ -153,9 +156,23 @@ function TableDetails({
           <button type="button" className="btn-primary" onClick={onShare}>
             <Icon name="link" />이 상태로 링크 복사
           </button>
-          <button type="button" onClick={() => onCopySelect(entity)}>
-            <Icon name="copy" />SELECT 쿼리 템플릿 복사
-          </button>
+          <div className="select-copy">
+            <button type="button" onClick={() => onCopySelect(entity, dialect)}>
+              <Icon name="copy" />SELECT 쿼리 복사
+            </button>
+            <select
+              aria-label="SELECT 쿼리를 실행할 데이터베이스"
+              value={dialect}
+              onChange={(event) => {
+                const chosen: SQLDialect = event.target.value === "mysql" ? "mysql" : "postgresql";
+                setDialect(chosen);
+                saveSelectDialect(chosen);
+              }}
+            >
+              <option value="postgresql">PostgreSQL</option>
+              <option value="mysql">MySQL</option>
+            </select>
+          </div>
         </footer>
       )}
     </aside>

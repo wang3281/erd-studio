@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DiffPreviewModal } from "../DiffPreviewModal";
 import { toggleHardDeleteId } from "../diffPreviewState";
 import type { EntityDiff, RelationDiff, SchemaDiff } from "../../core/merge";
-import { createColumn, createEntity, createSchema } from "../../core/model/factory";
+import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 
 function buildDiff(): SchemaDiff {
   const addedEntity = createEntity({
@@ -52,9 +52,19 @@ function buildDiff(): SchemaDiff {
       columns: [{ kind: "removed", current: removedEntity.columns[0] }],
     },
   ];
+  const ends = {
+    sourceEntityId: "payments", sourceColumnId: "order_id", targetEntityId: "orders", targetColumnId: "id",
+    cardinality: "N:1" as const, source: "ddl" as const,
+  };
   const relations: RelationDiff[] = [
     { kind: "added", key: "invoices.user_id->users.id|N:1" },
     { kind: "removed", key: "orders.user_id->users.id|N:1" },
+    {
+      kind: "modified",
+      key: "payments.order_id->orders.id|N:1",
+      currentRelation: createRelation({ ...ends, onDelete: "CASCADE" }),
+      incomingRelation: createRelation({ ...ends, onUpdate: "SET NULL" }),
+    },
   ];
 
   return {
@@ -68,6 +78,7 @@ function buildDiff(): SchemaDiff {
       entitiesRemoved: 1,
       entitiesUnchanged: 0,
       relationsAdded: 1,
+      relationsModified: 1,
       relationsRemoved: 1,
       relationsUnchanged: 0,
       relationsUnmapped: 0,
@@ -92,7 +103,9 @@ describe("DiffPreviewModal", () => {
     expect(html).toContain("Added (1)");
     expect(html).toContain("Modified (1)");
     expect(html).toContain("Removed (1)");
-    expect(html).toMatch(/Relations \(\+1 \/ .1\)/);
+    expect(html).toMatch(/Relations \(\+1 \/ ~1 \/ .1\)/);
+    expect(html).toContain("~ payments.order_id-&gt;orders.id  N:1");
+    expect(html).toContain("ON DELETE CASCADE → ON UPDATE SET NULL");
     expect(html).toContain("Delete from canvas");
     expect(html).toContain("Apply Smart Merge");
   });

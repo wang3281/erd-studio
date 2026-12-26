@@ -81,7 +81,9 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
     });
     diff.warnings.unshift(...prepared.warnings);
     if (isAllUnchanged(diff)) {
-      setImportNotice("No changes detected — your diagram already matches this DDL.");
+      setImportNotice(preview.warnings.length + diff.warnings.length > 0
+        ? ["No changes to apply, but parts of this DDL were skipped.", ...diff.warnings].join(" ")
+        : "No changes detected — your diagram already matches this DDL.");
       return;
     }
     setPending({ incoming: prepared.incoming, diff });

@@ -28,11 +28,13 @@ import { usePresence } from "./hooks/usePresence";
 import { useViewUrl } from "./hooks/useViewUrl";
 import { saveProject, StorageAuthError, StorageConflictError } from "./core/storage/index";
 import { getSessionGeneration, getSessionInfo } from "./core/auth/index";
+import type { SQLDialect } from "./core/generator/ddl";
 import { generateSelectTemplate } from "./core/generator/select";
 import { findJoinPath } from "./core/model/graph";
 import type { Entity } from "./core/model/types";
 import { SAMPLE_FOCUS_TABLE } from "./core/samples/ecommerce";
 import { copyText } from "./core/share/clipboard";
+import { tableNameFromLink } from "./core/share/linkText";
 import { serializeSharedView } from "./core/share/viewUrl";
 import type { CameraMove } from "./diagram/camera";
 import { createArrangedSample } from "./diagram/sample";
@@ -197,7 +199,7 @@ function AppInner() {
     const unsaved = new Set(offers.flatMap(({ schema }) => schema.entities.map((entity) => entity.name)));
     const missing = names.filter((name) => !unsaved.has(name));
     if (missing.length === 0) return;
-    showToast("링크에 있던 일부 테이블을 찾을 수 없습니다", "warning", missing.slice(0, 5).join(", "));
+    showToast("링크에 있던 일부 테이블을 찾을 수 없습니다", "warning", missing.map(tableNameFromLink).filter((name) => name !== null).slice(0, 5).join(", ") || undefined);
   }, [offers, showToast]);
   const viewUrl = useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissingTables: reportMissingTables });
   const [showWelcome, setShowWelcome] = useState(() => !viewUrl.openedFromLink && !isWelcomeDismissed());
@@ -333,8 +335,8 @@ function AppInner() {
         : undefined,
   );
 
-  const copySelect = (entity: Entity) =>
-    void copyWithToast(generateSelectTemplate(entity), `${entity.name} SELECT 쿼리가 복사되었습니다`);
+  const copySelect = (entity: Entity, dialect: SQLDialect) =>
+    void copyWithToast(generateSelectTemplate(entity, dialect), `${entity.name} SELECT 쿼리가 복사되었습니다`);
 
   const openInvite = useCallback(() => setShowInvite(true), []);
   const toggleTheme = useCallback(() => {

@@ -1,5 +1,8 @@
 import { MAX_DOMAIN_LENGTH } from "../model/domains";
-import type { Cardinality, Column, ERDSchema, Entity, EntityStatus, Relation } from "../model/types";
+import { REFERENTIAL_ACTIONS } from "../model/types";
+import type {
+  Cardinality, Column, ERDSchema, Entity, EntityStatus, ReferentialAction, Relation,
+} from "../model/types";
 
 /** Room for the indented JSON export of a project with every limit below reached. */
 export const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024;
@@ -483,6 +486,13 @@ function sanitizeColumn(column: Column): Column {
     isPrimaryKey: column.isPrimaryKey === true,
     isForeignKey: column.isForeignKey === true,
   };
+  if (column.unquotedName === column.name) {
+    sanitized.unquotedName = column.name;
+  }
+  const position = column.primaryKeyPosition;
+  if (column.isPrimaryKey === true && Number.isInteger(position) && position! >= 1 && position! <= MAX_COLUMNS_PER_ENTITY) {
+    sanitized.primaryKeyPosition = position;
+  }
   if (typeof column.isUnique === "boolean") {
     sanitized.isUnique = column.isUnique;
   }
@@ -510,6 +520,9 @@ function sanitizeEntity(entity: Entity): Entity {
     width: entity.width,
     height: entity.height,
   };
+  if (entity.unquotedName === entity.name) {
+    sanitized.unquotedName = entity.name;
+  }
   if (typeof entity.comment === "string") {
     sanitized.comment = entity.comment;
   }
@@ -538,7 +551,13 @@ function sanitizeRelation(relation: Relation): Relation {
   if (typeof relation.name === "string") {
     sanitized.name = relation.name;
   }
+  if (isReferentialAction(relation.onDelete)) sanitized.onDelete = relation.onDelete;
+  if (isReferentialAction(relation.onUpdate)) sanitized.onUpdate = relation.onUpdate;
   return sanitized;
+}
+
+function isReferentialAction(value: unknown): value is ReferentialAction {
+  return (REFERENTIAL_ACTIONS as readonly unknown[]).includes(value);
 }
 
 function isEntityStatus(value: unknown): value is EntityStatus {

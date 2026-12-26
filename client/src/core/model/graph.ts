@@ -50,12 +50,16 @@ export function getRelationFlow(relation: Relation, schema?: GraphSchema): Relat
     case "1:1": {
       // DDL and inferred relations store the FK side as the source. A relation
       // drawn by hand can go either way, so look at which column is the FK.
+      // Without that mark, the end that is a primary key is the one referred to.
       const column = (entityId: string, columnId: string) => schema?.entities
         .find((entity) => entity.id === entityId)?.columns
         .find((candidate) => candidate.id === columnId);
-      const targetIsForeignKey = column(relation.targetEntityId, relation.targetColumnId)?.isForeignKey === true;
-      const sourceIsForeignKey = column(relation.sourceEntityId, relation.sourceColumnId)?.isForeignKey === true;
-      return targetIsForeignKey && !sourceIsForeignKey
+      const target = column(relation.targetEntityId, relation.targetColumnId);
+      const source = column(relation.sourceEntityId, relation.sourceColumnId);
+      const sourceIsParent = Boolean(target?.isForeignKey) !== Boolean(source?.isForeignKey)
+        ? target?.isForeignKey
+        : source?.isPrimaryKey && !target?.isPrimaryKey;
+      return sourceIsParent
         ? { ...asSourceParent, label: "1 : 1" }
         : { ...asTargetParent, label: "1 : 1" };
     }

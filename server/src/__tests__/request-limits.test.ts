@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { clientAddressKey, createTaskGate } from "../auth.js";
 import { createServerApp, parseTrustProxy, validateLitellmSettings, type ServerAppOptions } from "../index.js";
 
@@ -71,6 +71,29 @@ test("a request without a session is refused before its body is read", { timeout
       });
       assert.equal(statusCode, status, `${method} ${path} from ${origin}`);
     }
+  });
+});
+
+test("the rest of a refused body can still be sent, as a proxy does", { timeout: 10_000 }, async () => {
+  await withServer({}, async ({ app }) => {
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    const body = Buffer.alloc(4_000_000, " ");
+    const socket = connect(port, "127.0.0.1");
+    await new Promise<void>((resolve, reject) => {
+      socket.on("error", reject);
+      socket.once("close", () => reject(new Error("the server hung up before the body was sent")));
+      socket.once("data", (answer) => {
+        assert.match(answer.toString(), /^HTTP\/1\.1 401 /);
+        setTimeout(() => socket.write(body.subarray(1_000), (error) => (error ? reject(error) : resolve())), 50);
+      });
+      socket.write([
+        "PUT /api/projects/shop HTTP/1.1", "Host: localhost:3001", `Origin: ${ORIGIN}`, "Connection: close",
+        "Content-Type: application/json", `Content-Length: ${body.length}`, "", "",
+      ].join("\r\n"));
+      socket.write(body.subarray(0, 1_000));
+    });
+    socket.destroy();
   });
 });
 
