@@ -158,6 +158,20 @@ describe("Smart Merge and keys", () => {
     }
   });
 
+  it("does not tie a foreign key to another table of the same name", () => {
+    const orders = "CREATE TABLE app.orders (login_id INT REFERENCES auth.users (id));";
+    for (const [tables, warning] of [
+      ["CREATE TABLE app.users (id INT PRIMARY KEY); CREATE TABLE auth.users (id INT PRIMARY KEY);", ["Line 1: FOREIGN KEY unresolved (another table is called users too)."]],
+      ["CREATE TABLE app.users (id INT PRIMARY KEY);", []],
+    ] as const) {
+      const parsed = parseDDL(`${tables} ${orders}`);
+      const prepared = prepareSmartMergeInput(parseDDL("CREATE TABLE z (id INT);").schema, parsed);
+      expect(prepared.incoming.relations).toEqual([]);
+      expect(prepared.warnings).toEqual(warning);
+      expect(prepared.unresolvedForeignKeys).toHaveLength(1);
+    }
+  });
+
   it("keeps the quotes of names that stay the same", () => {
     const unquoted = "CREATE TABLE Users (userId INT PRIMARY KEY, fullName VARCHAR(20), Type INT);";
     const quoted = 'CREATE TABLE "Users" ("userId" INT PRIMARY KEY, "fullName" VARCHAR(20), "Type" INT);';

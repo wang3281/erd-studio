@@ -114,6 +114,8 @@ export interface ParsedForeignKey extends ReferentialActions {
   sourceEntityId?: string;
   sourceColumn: string;
   targetTable: string;
+  /** Like sourceEntityId. Null if the text has a table of that name, but in another schema. */
+  targetEntityId?: string | null;
   /** Absent in `REFERENCES users`, which means the primary key of that table. */
   targetColumn?: string;
   cardinality: "N:1";

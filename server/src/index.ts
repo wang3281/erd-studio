@@ -285,15 +285,21 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
 
   // A proxy such as nginx asks to close the connection after every answer. When a
   // request is refused before its body has arrived, closing at once makes the proxy
-  // report 502 instead of that answer. Kept open, Node throws the rest of the body
-  // away, and the proxy closes the connection itself. Fastify also asks to close it
-  // when a body is over the limit.
+  // report 502 instead of that answer. So Node first throws the rest of the body
+  // away, and then the connection is closed.
   app.addHook("onSend", async ({ raw }, reply) => {
     // A request without a body can also count as incomplete when the answer is quick.
     const hasBody = raw.headers["transfer-encoding"] !== undefined || Number(raw.headers["content-length"]) > 0;
     if (!hasBody || raw.complete) return;
-    reply.raw.shouldKeepAlive = true;
+    // Fastify asks to close it at once when a body is over the limit.
     reply.removeHeader("connection");
+    if (reply.raw.shouldKeepAlive) return;
+    reply.raw.shouldKeepAlive = true;
+    const { socket } = raw;
+    reply.raw.once("finish", () => {
+      if (raw.complete) socket.end();
+      else raw.once("end", () => socket.end());
+    });
   });
 
   app.get("/healthz", async () => ({ ok: true }));

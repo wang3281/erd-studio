@@ -188,7 +188,10 @@ export function createLoginRateLimiter({
   /** Takes back one `check`, for an attempt that should not count. */
   function release(ip: string): void {
     const entry = attempts.get(ip);
-    if (entry && entry.count > 0) entry.count -= 1;
+    if (!entry) return;
+    entry.count -= 1;
+    // An empty entry would take the place of another address when the map is full.
+    if (entry.count <= 0) attempts.delete(ip);
   }
 
   return { check, isBlocked, release, reset, size: () => attempts.size };

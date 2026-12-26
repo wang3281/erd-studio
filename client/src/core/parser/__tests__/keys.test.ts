@@ -217,10 +217,172 @@ describe("tables of the same name in several schemas", () => {
     expect(marks.map(({ primary }) => primary)).toEqual(["", ""]);
     expect(messages).toEqual(["ALTER TABLE users: tables in several schemas have this name - skipped"]);
     expect(unreadKeys.map(({ key }) => key)).toEqual(["primary", "unique", "foreign"]);
+    expect(links("CREATE TABLE a.t (id INT); CREATE TABLE b.t (id INT); COMMENT ON TABLE t IS 'x'; COMMENT ON COLUMN t.id IS 'y';").messages)
+      .toEqual(["TABLE", "COLUMN"].map((kind) => `COMMENT ON ${kind} t: tables in several schemas have this name - skipped`));
+  });
+
+  it.each(["public", "dbo"])("reads a name without a schema as the table in %s", (schema) => {
+    const { links: found, column, schema: { entities }, warnings } = links(`
+      CREATE TABLE app.users (id INT PRIMARY KEY);
+      CREATE TABLE ${schema}.users (id INT PRIMARY KEY);
+      CREATE TABLE app.orders (user_id INT REFERENCES users (id));
+      ALTER TABLE users ADD x INT;
+      COMMENT ON TABLE users IS 'hi';`);
+    expect(warnings).toEqual([]);
+    expect(found).toEqual(["2.user_id->1.id"]);
+    expect(entities.map(({ columns, comment }) => [columns.length, comment])).toEqual([[1, undefined], [2, "hi"], [1, undefined]]);
+    expect(column("orders", "user_id").isForeignKey).toBe(true);
+  });
+
+  it("does not take a table for one of another schema that is not in the SQL", () => {
+    const starter = links(`
+      create table users (id uuid references auth.users not null primary key);
+      create table customers (id uuid references auth.users (id) not null primary key);
+      create table notes (user_id uuid references public.users);`);
+    expect(starter.links).toEqual(["2.user_id->0.id"]);
+    expect(starter.messages).toEqual(Array(2).fill("FOREIGN KEY ignored: auth.users is not in this SQL"));
+    expect(starter.foreignKeys.map(({ targetEntityId }) => targetEntityId)).toEqual([null, null, starter.schema.entities[0].id]);
+
+    const { marks, messages, schema } = links(
+      "CREATE TABLE archive.orders (id INT); ALTER TABLE public.orders ADD at INT; ALTER TABLE public.orders ADD PRIMARY KEY (id);",
+    );
+    expect(schema.entities[0].columns).toHaveLength(1);
+    expect(marks[0].primary).toBe("");
+    expect(messages).toEqual(Array(2).fill("ALTER TABLE public.orders: the table of this name is in another schema - skipped"));
+  });
+
+  it("follows USE and SET search_path", () => {
+    const mysql = links(`
+      USE \`shop\`;
+      CREATE TABLE \`users\` (\`id\` int NOT NULL, PRIMARY KEY (\`id\`));
+      CREATE TABLE \`carts\` (\`user_id\` int, \`lead_id\` int, CONSTRAINT \`a\` FOREIGN KEY (\`user_id\`) REFERENCES \`users\` (\`id\`),
+        CONSTRAINT \`b\` FOREIGN KEY (\`lead_id\`) REFERENCES \`crm\`.\`users\` (\`id\`));
+      USE \`crm\`;
+      CREATE TABLE \`users\` (\`id\` int NOT NULL, PRIMARY KEY (\`id\`));
+      CREATE TABLE \`notes\` (\`user_id\` int, CONSTRAINT \`c\` FOREIGN KEY (\`user_id\`) REFERENCES \`users\` (\`id\`));`);
+    expect(mysql.links).toEqual(["1.user_id->0.id", "1.lead_id->2.id", "3.user_id->2.id"]);
+
+    const { marks, warnings } = links(`
+      SET search_path = auth, pg_catalog;
+      CREATE TABLE users (id int NOT NULL, email text);
+      SET SESSION search_path TO "$user", 'public';
+      CREATE TABLE users (id int NOT NULL, name text);
+      ALTER TABLE ONLY users ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+      ALTER TABLE ONLY users ADD CONSTRAINT users_name_key UNIQUE (name);
+      SET search_path = auth;
+      ALTER TABLE ONLY users ADD CONSTRAINT users_email_key UNIQUE (email);
+      SET search_path TO DEFAULT;
+      ALTER TABLE users ADD x INT REFERENCES auth.users (email);`);
+    expect(warnings).toEqual([]);
+    expect(marks).toEqual([{ primary: "", unique: "email", foreign: "" }, { primary: "id", unique: "name", foreign: "x" }]);
+  });
+
+  it.each([
+    "RESET search_path;", "RESET ALL;", "SET search_path TO DEFAULT;",
+  ])("goes back to tables without a schema after %s", (reset) => {
+    const { links: found, warnings } = links(`
+      SET search_path TO tenant;
+      CREATE TABLE items (id INT PRIMARY KEY);
+      ${reset}
+      CREATE TABLE users (id INT PRIMARY KEY);
+      CREATE TABLE orders (user_id INT REFERENCES public.users (id), item_id INT REFERENCES tenant.items);`);
+    expect(warnings).toEqual([]);
+    expect(found).toEqual(["2.user_id->1.id", "2.item_id->0.id"]);
+  });
+
+  it("keeps SET LOCAL up to the end of the transaction", () => {
+    const { links: found, warnings } = links(`
+      SET search_path TO app;
+      BEGIN;
+      SET LOCAL search_path TO tenant;
+      SET LOCAL search_path TO tenant2;
+      CREATE TABLE users (id INT PRIMARY KEY);
+      COMMIT;
+      CREATE TABLE users (id INT PRIMARY KEY, tenant_user INT REFERENCES tenant2.users);
+      CREATE TABLE orders (user_id INT REFERENCES app.users);`);
+    expect(warnings).toEqual([]);
+    expect(found).toEqual(["1.tenant_user->0.id", "2.user_id->1.id"]);
+  });
+
+  it.each([
+    ["\\c shop\nSET search_path TO app;", "app"],
+    ["SET SCHEMA 'app';", "app"],
+    ["USE main.app;", "app"],
+    ["USE DATABASE shop; USE SCHEMA app;", "app"],
+    ["USE shop;", "public"],
+  ])("knows the schema after %j", (start, schema) => {
+    const { links: found, warnings } = links(`${start}
+      CREATE TABLE users (id INT);
+      ALTER TABLE ${schema}.users ADD PRIMARY KEY (id);
+      CREATE TABLE orders (user_id INT REFERENCES ${schema}.users (id));`);
+    expect(warnings.filter(({ message }) => !message.startsWith("Unsupported statement"))).toEqual([]);
+    expect(found).toEqual(["1.user_id->0.id"]);
+  });
+
+  it("looks in every schema of the search path, and in the database of the table with the key", () => {
+    const path = links(`
+      SET search_path TO app, shared;
+      CREATE TABLE public.users (id INT PRIMARY KEY);
+      CREATE TABLE shared.users (id INT PRIMARY KEY);
+      CREATE TABLE orders (user_id INT REFERENCES users (id));
+      ALTER TABLE users ADD x INT;`);
+    expect(path.links).toEqual(["2.user_id->1.id"]);
+    expect(path.schema.entities.map(({ columns }) => columns.length)).toEqual([1, 2, 1]);
+
+    expect(links(`
+      CREATE TABLE shop.users (id INT PRIMARY KEY);
+      CREATE TABLE crm.users (id INT PRIMARY KEY);
+      USE shop;
+      CREATE TABLE crm.orders (user_id INT, FOREIGN KEY (user_id) REFERENCES users (id));
+      CREATE TABLE orders (user_id INT, FOREIGN KEY (user_id) REFERENCES users (id));`).links)
+      .toEqual(["2.user_id->1.id", "3.user_id->0.id"]);
+  });
+
+  it("knows a table by its database after USE in SQL Server", () => {
+    expect(read("USE shop\nGO\nCREATE TABLE Users (Id int)\nGO\nALTER TABLE dbo.Users ADD PRIMARY KEY (Id)\nALTER TABLE [shop].[dbo].[Users] ADD Name int").entity("Users"))
+      .toMatchObject({ columns: [{ isPrimaryKey: true }, { name: "Name" }] });
   });
 });
 
 describe("other statements around the keys", () => {
+  it.each([
+    "/*\nCOPY t FROM stdin;\n*/",
+    "CREATE FUNCTION f() RETURNS void AS $body$\nCOPY t (id) FROM stdin;\n$body$ LANGUAGE sql;",
+    "COMMENT ON SCHEMA s IS 'it''s\nCOPY t FROM stdin;\n';",
+    "SELECT E'\\'\nCOPY t FROM stdin;\n';",
+    "-- it's $$ and /*",
+  ])("reads the tables after a COPY line that is no statement: %j", (text) => {
+    const { keyOf, column } = read(`${text}
+CREATE TABLE t (id int, x text);
+copy t (id, x) from stdin;
+1\t/* ' $$
+\\.
+ALTER TABLE ONLY t ADD PRIMARY KEY (id);`);
+    expect(keyOf("t")).toEqual(["id"]);
+    expect(column("t", "x").type).toBe("text");
+  });
+
+  it("sees the end of a SQL Server batch after PRIMARY KEY", () => {
+    expect(read(`CREATE TABLE Users (Name nvarchar(50))
+GO
+ALTER TABLE Users ADD Id int IDENTITY(1,1) NOT NULL PRIMARY KEY
+EXEC sp_rename 'Users.FullName', 'DisplayName', 'COLUMN'
+GO
+ALTER TABLE Users DROP COLUMN [Add]
+GO
+sp_rename 'a', 'b', 'COLUMN'
+GO`).messages.filter((message) => message.startsWith("ALTER TABLE"))).toEqual([]);
+  });
+
+  it.each([
+    "ALTER TABLE t ADD (\n  name varchar(50),\n  execute tinyint(1)\n), ADD x int, ADD PRIMARY KEY (id);",
+    "ALTER TABLE t ADD name int, ADD\n  execute int,\n  ADD x int, ADD PRIMARY KEY (id);",
+  ])("reads a column called execute at the start of a line: %j", (alter) => {
+    const { keyOf, entity } = read(`CREATE TABLE t (id int);\n${alter}`);
+    expect(entity("t").columns.map(({ name }) => name)).toEqual(["id", "name", "execute", "x"]);
+    expect(keyOf("t")).toEqual(["id"]);
+  });
+
   it("skips the rows in a dump with data", () => {
     const { keyOf, column, errors, warnings, schema } = read([
       "CREATE TABLE public.routes (id integer NOT NULL, path text);",
@@ -300,6 +462,10 @@ GO`);
     expect(column("t", "b").defaultValue).toBe("'x'::text");
     expect(entity("t").comment).toBe("one\\two\n'threeA");
     expect(warnings).toEqual([]);
+
+    const comment = (text: string) => read(`CREATE TABLE t (id INT); COMMENT ON TABLE t IS E'${text}';`).entity("t").comment;
+    expect(comment(String.raw`\U0001F600 \xE2\x9C\x93 \342\234\223 \u2713 \uD83D\uDE00`)).toBe("😀 ✓ ✓ ✓ 😀");
+    expect(comment(String.raw`\X41 \U7FFFFFFF`)).toBe("X41 \ufffd");
   });
 
   it("reads many keys on one wide table in reasonable time", () => {
