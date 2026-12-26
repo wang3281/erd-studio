@@ -6,8 +6,11 @@ import type {
   ParseResult,
   ParsedForeignKey,
   Relation,
+  UnreadKey,
 } from "../model/types";
 import { createRelation } from "../model/factory";
+import { getRelationFlow } from "../model/graph";
+import { applyColumnChanges, getPrimaryKeyColumns, redefineColumn, setPrimaryKey } from "../model/keys";
 import { normName } from "./diff";
 
 export interface MaterializedAlters {
@@ -102,7 +105,10 @@ export function materializeAltersToIncoming(
     }
 
     touchedEntityKeys.add(tableKey);
-    applyAlterIndexed(entity, getColIndex(entity), alter);
+    const missing = applyAlterIndexed(entity, getColIndex(entity), alter);
+    if (missing.length > 0) {
+      warnings.push(`ALTER TABLE ${alter.tableName}: no column ${missing.join(", ")} - skipped.`);
+    }
   }
 
   for (const [entity, idx] of colIndexByEntity) {
@@ -146,10 +152,7 @@ export function prepareSmartMergeInput(
   }
   let currentByKey: Map<string, Entity> | null = null;
 
-  function ensureEntity(name: string): Entity | undefined {
-    const key = normName(name);
-    const existing = incomingByKey.get(key);
-    if (existing) return existing;
+  function findCurrentEntity(name: string): Entity | undefined {
     if (!currentByKey) {
       currentByKey = new Map<string, Entity>();
       for (const entity of current.entities) {
@@ -157,7 +160,14 @@ export function prepareSmartMergeInput(
         if (!currentByKey.has(k)) currentByKey.set(k, entity);
       }
     }
-    const fromCurrent = currentByKey.get(key);
+    return currentByKey.get(normName(name));
+  }
+
+  function ensureEntity(name: string): Entity | undefined {
+    const key = normName(name);
+    const existing = incomingByKey.get(key);
+    if (existing) return existing;
+    const fromCurrent = findCurrentEntity(name);
     if (!fromCurrent) return undefined;
     const cloned = cloneEntity(fromCurrent);
     incoming.entities.push(cloned);
@@ -185,7 +195,13 @@ export function prepareSmartMergeInput(
     const sourceEntity = ensureEntity(foreignKey.sourceTable);
     const targetEntity = ensureEntity(foreignKey.targetTable);
     const sourceColumn = findColumn(sourceEntity, foreignKey.sourceColumn);
-    const targetColumn = findColumn(targetEntity, foreignKey.targetColumn);
+    // Without a column the key refers to the primary key, here or on the canvas.
+    const targetKey = targetEntity && foreignKey.targetColumn === undefined
+      ? getPrimaryKeyColumns(targetEntity.columns)
+      : null;
+    const targetColumn = targetKey
+      ? (targetKey.length === 1 ? targetKey[0] : undefined)
+      : findColumn(targetEntity, foreignKey.targetColumn ?? "");
 
     const missing: string[] = [];
     if (!sourceEntity) missing.push(`source table ${foreignKey.sourceTable}`);
@@ -193,7 +209,9 @@ export function prepareSmartMergeInput(
       missing.push(`source column ${foreignKey.sourceTable}.${foreignKey.sourceColumn}`);
     }
     if (!targetEntity) missing.push(`target table ${foreignKey.targetTable}`);
-    else if (!targetColumn) {
+    else if (targetKey && !targetColumn) {
+      missing.push(`${foreignKey.targetTable} has no primary key of one column to refer to`);
+    } else if (!targetColumn) {
       missing.push(`target column ${foreignKey.targetTable}.${foreignKey.targetColumn}`);
     }
     if (missing.length > 0 || !sourceEntity || !sourceColumn || !targetEntity || !targetColumn) {
@@ -221,7 +239,57 @@ export function prepareSmartMergeInput(
       cardinality: foreignKey.cardinality,
       source: "ddl",
       name: foreignKey.name,
+      onDelete: foreignKey.onDelete,
+      onUpdate: foreignKey.onUpdate,
     }));
+  }
+
+  keepUnreadKeys(parsed.unreadKeys);
+  keepForeignKeyMarksOfRelations();
+
+  /**
+   * A key that the import holds in a form that was not understood is not a key
+   * that it lacks, so the marks on the canvas stay.
+   */
+  function keepUnreadKeys(unreadKeys: UnreadKey[]): void {
+    const keysByTable = new Map<string, Set<UnreadKey["key"]>>();
+    for (const { tableName, key } of unreadKeys) {
+      const tableKey = normName(tableName);
+      keysByTable.set(tableKey, (keysByTable.get(tableKey) ?? new Set()).add(key));
+    }
+    for (const [tableKey, keys] of keysByTable) {
+      const onCanvas = findCurrentEntity(tableKey);
+      const columns = new Map(incomingByKey.get(tableKey)?.columns.map((column) => [normName(column.name), column]));
+      for (const currentColumn of onCanvas?.columns ?? []) {
+        const column = columns.get(normName(currentColumn.name));
+        if (!column) continue;
+        if (keys.has("primary") && currentColumn.isPrimaryKey && !column.isPrimaryKey) {
+          column.isPrimaryKey = true;
+          column.nullable = false;
+          if (currentColumn.primaryKeyPosition !== undefined) column.primaryKeyPosition = currentColumn.primaryKeyPosition;
+        }
+        if (keys.has("unique") && currentColumn.isUnique) column.isUnique = true;
+        if (keys.has("foreign") && currentColumn.isForeignKey) column.isForeignKey = true;
+      }
+    }
+  }
+
+  /** The merge keeps relations that the import does not mention, so their columns keep the mark too. */
+  function keepForeignKeyMarksOfRelations(): void {
+    if (current.relations.length === 0 || incoming.entities.length === 0) return;
+    const currentById = new Map(current.entities.map((entity) => [entity.id, entity]));
+    for (const relation of current.relations) {
+      const flow = getRelationFlow(relation, current);
+      const child = currentById.get(flow.childEntityId);
+      const childColumn = child?.columns.find((column) => column.id === flow.childColumnId);
+      if (!child || !childColumn?.isForeignKey) continue;
+      const parent = currentById.get(flow.parentEntityId);
+      const parentColumn = parent?.columns.find((column) => column.id === flow.parentColumnId);
+      const importedParent = parent && incomingByKey.get(normName(parent.name));
+      if (importedParent && parentColumn && !findColumn(importedParent, parentColumn.name)) continue;
+      const column = findColumn(incomingByKey.get(normName(child.name)), childColumn.name);
+      if (column) column.isForeignKey = true;
+    }
   }
 
   return {
@@ -232,26 +300,41 @@ export function prepareSmartMergeInput(
   };
 }
 
-function applyAlterIndexed(entity: Entity, idx: EntityColumnIndex, alter: AlterDirective): void {
-  if (alter.kind === "addColumn" || alter.kind === "modifyColumn") {
-    upsertColumnIndexed(entity, idx, alter.column);
-    return;
-  }
-  if (alter.kind === "dropColumn") {
-    removeColumnIndexed(idx, alter.columnName);
-    return;
-  }
-
-  const fromKey = normName(alter.from);
-  const existing = idx.byNormName.get(fromKey);
-  if (existing) {
-    upsertColumnIndexed(entity, idx, { ...alter.column, id: existing.id });
-    if (fromKey !== normName(alter.column.name)) {
-      removeColumnIndexed(idx, alter.from);
+/** Applies one ALTER. Returns the columns that it names and the table does not have. */
+function applyAlterIndexed(entity: Entity, idx: EntityColumnIndex, alter: AlterDirective): string[] {
+  switch (alter.kind) {
+    case "addColumn":
+    case "modifyColumn":
+      upsertColumnIndexed(entity, idx, alter.column);
+      return [];
+    case "dropColumn":
+      removeColumnIndexed(idx, alter.columnName);
+      return [];
+    case "alterColumn": {
+      const column = idx.byNormName.get(normName(alter.columnName));
+      if (!column) return [alter.columnName];
+      Object.assign(column, applyColumnChanges(column, alter.changes));
+      return [];
     }
-    return;
+    case "addPrimaryKey": {
+      const found = alter.columnNames
+        .map((name) => idx.byNormName.get(normName(name)))
+        .filter((column) => column !== undefined);
+      if (found.length > 0) setPrimaryKey(entity.columns, found);
+      return alter.columnNames.filter((name) => !idx.byNormName.has(normName(name)));
+    }
+    case "renameColumn": {
+      const fromKey = normName(alter.from);
+      const existing = idx.byNormName.get(fromKey);
+      if (existing) {
+        upsertColumnIndexed(entity, idx, redefineColumn(existing, alter.column));
+        if (fromKey !== normName(alter.column.name)) removeColumnIndexed(idx, alter.from);
+      } else {
+        upsertColumnIndexed(entity, idx, alter.column);
+      }
+      return [];
+    }
   }
-  upsertColumnIndexed(entity, idx, alter.column);
 }
 
 function upsertColumnIndexed(entity: Entity, idx: EntityColumnIndex, column: Column): void {
@@ -259,7 +342,7 @@ function upsertColumnIndexed(entity: Entity, idx: EntityColumnIndex, column: Col
   const existing = idx.byNormName.get(colKey);
   if (existing) {
     const existingIndex = idx.indexByCol.get(existing);
-    const updated = { ...column, id: existing.id };
+    const updated = redefineColumn(existing, column);
     if (existingIndex !== undefined) {
       entity.columns[existingIndex] = updated;
       idx.indexByCol.delete(existing);

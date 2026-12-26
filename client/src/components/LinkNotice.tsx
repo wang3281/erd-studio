@@ -1,3 +1,5 @@
+import { projectNameFromLink } from "../core/share/linkText";
+
 export type LinkStatus = "loading" | "locked" | "missing" | "failed" | "offline";
 
 const MESSAGES: Record<LinkStatus, string> = {
@@ -22,10 +24,11 @@ export function LinkNotice({
   onRetry: () => void;
   onDismiss: () => void;
 }) {
+  const name = projectNameFromLink(project);
   return (
     <section className="draft-banner" aria-label="공유 링크" lang="ko">
       <p className="draft-banner-message" role={status === "loading" ? undefined : "alert"}>
-        <strong>{project}</strong> · {MESSAGES[status]}
+        <strong>{name === null ? "링크의 프로젝트" : <>프로젝트 ‘<bdi>{name}</bdi>’</>}</strong> · {MESSAGES[status]}
       </p>
       {status !== "loading" && (
         <div className="draft-banner-actions">

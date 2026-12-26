@@ -82,7 +82,7 @@ export type Action =
   | { type: "UPDATE_COLUMN"; entityId: string; columnId: string; changes: Partial<Pick<Column, "name" | "type" | "nullable" | "isPrimaryKey" | "isForeignKey" | "isUnique" | "isAutoIncrement" | "defaultValue" | "comment">> }
   | { type: "DELETE_COLUMN"; entityId: string; columnId: string }
   | { type: "ADD_RELATION"; relation: Relation }
-  | { type: "UPDATE_RELATION"; relationId: string; changes: Partial<Pick<Relation, "cardinality" | "name">> }
+  | { type: "UPDATE_RELATION"; relationId: string; changes: Partial<Pick<Relation, "cardinality" | "name" | "onDelete" | "onUpdate">> }
   | { type: "DELETE_RELATION"; relationId: string }
   | { type: "IMPORT_SCHEMA"; schema: ERDSchema }
   | { type: "APPLY_SCHEMA_DIFF"; schema: ERDSchema }

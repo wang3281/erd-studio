@@ -64,7 +64,8 @@ export type EntityDiff =
   | UnchangedEntityDiff;
 
 
-export type RelationDiffKind = "added" | "removed" | "unchanged";
+/** "modified" is the same foreign key with another ON DELETE or ON UPDATE. */
+export type RelationDiffKind = "added" | "removed" | "modified" | "unchanged";
 
 export interface RelationDiff {
   kind: RelationDiffKind;
@@ -87,6 +88,7 @@ export interface SchemaDiff {
     entitiesRemoved: number;
     entitiesUnchanged: number;
     relationsAdded: number;
+    relationsModified: number;
     relationsRemoved: number;
     relationsUnchanged: number;
     relationsUnmapped: number;

@@ -116,6 +116,7 @@ export function applyDiff(
           ...cur,
           // Use incoming name (DDL is SSOT for naming/casing).
           name: inc.name,
+          unquotedName: inc.unquotedName,
           // Update comment from incoming when DDL provides one; otherwise preserve current.
           comment: inc.comment !== undefined ? inc.comment : cur.comment,
           columns: mergedColumns,
@@ -190,14 +191,22 @@ export function applyDiff(
   // Process ddl relations from the diff.
   // Build a lookup from current ddl relation key -> Relation (preserve id when unchanged).
   for (const rd of diff.relations) {
-    if (rd.kind === "unchanged" && rd.currentRelation) {
+    if ((rd.kind === "unchanged" || rd.kind === "modified") && rd.currentRelation) {
       // Re-validate endpoint after potential column name/casing changes.
-      const r = rd.currentRelation;
+      const r: Relation = { ...rd.currentRelation };
+      if (rd.incomingRelation) {
+        const { name, onDelete, onUpdate } = rd.incomingRelation;
+        if (name !== undefined) r.name = name;
+        if (onDelete) r.onDelete = onDelete;
+        else delete r.onDelete;
+        if (onUpdate) r.onUpdate = onUpdate;
+        else delete r.onUpdate;
+      }
       if (
         endpointStillValid(r.sourceEntityId, r.sourceColumnId) &&
         endpointStillValid(r.targetEntityId, r.targetColumnId)
       ) {
-        mergedRelations.push({ ...r, name: rd.incomingRelation?.name ?? r.name });
+        mergedRelations.push(r);
         continue;
       }
       const cur = currentById.get(r.sourceEntityId);
@@ -220,7 +229,6 @@ export function applyDiff(
       }
       mergedRelations.push({
         ...r,
-        name: rd.incomingRelation?.name ?? r.name,
         sourceEntityId: sLookup.entityId,
         sourceColumnId: sLookup.columnId,
         targetEntityId: tLookup.entityId,
@@ -296,9 +304,11 @@ function mergeColumns(colDiffs: ColumnDiff[]): Column[] {
       out.push({
         ...cur,
         name: inc.name,
+        unquotedName: inc.unquotedName,
         type: inc.type,
         nullable: inc.nullable,
         isPrimaryKey: inc.isPrimaryKey,
+        primaryKeyPosition: inc.primaryKeyPosition,
         isForeignKey: inc.isForeignKey,
         isUnique: inc.isUnique,
         isAutoIncrement: inc.isAutoIncrement,

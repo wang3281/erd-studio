@@ -1,4 +1,4 @@
-import type { Column, Entity, Relation, ERDSchema, Cardinality, EntityStatus } from "./types";
+import type { Column, Entity, Relation, ERDSchema, Cardinality, EntityStatus, ReferentialActions } from "./types";
 import { getHeaderHeight } from "../../canvas/constants";
 
 let counter = 0;
@@ -16,6 +16,7 @@ export function calcEntityHeight(columnCount: number): number {
 
 export function createColumn(params: {
   name: string;
+  unquotedName?: string;
   type: string;
   nullable?: boolean;
   isPrimaryKey?: boolean;
@@ -28,6 +29,7 @@ export function createColumn(params: {
   return {
     id: generateId(),
     name: params.name,
+    ...(params.unquotedName ? { unquotedName: params.unquotedName } : {}),
     type: params.type,
     nullable: params.nullable ?? true,
     isPrimaryKey: params.isPrimaryKey ?? false,
@@ -41,6 +43,7 @@ export function createColumn(params: {
 
 export function createEntity(params: {
   name: string;
+  unquotedName?: string;
   comment?: string;
   headerColor?: string;
   status?: EntityStatus;
@@ -52,6 +55,7 @@ export function createEntity(params: {
   return {
     id: generateId(),
     name: params.name,
+    ...(params.unquotedName ? { unquotedName: params.unquotedName } : {}),
     comment: params.comment,
     headerColor: params.headerColor,
     status: params.status,
@@ -71,7 +75,7 @@ export function createRelation(params: {
   cardinality: Cardinality;
   source?: "ddl" | "manual" | "inferred" | "ai";
   name?: string;
-}): Relation {
+} & ReferentialActions): Relation {
   return {
     id: generateId(),
     name: params.name,
@@ -81,6 +85,8 @@ export function createRelation(params: {
     targetColumnId: params.targetColumnId,
     cardinality: params.cardinality,
     source: params.source ?? "manual",
+    ...(params.onDelete ? { onDelete: params.onDelete } : {}),
+    ...(params.onUpdate ? { onUpdate: params.onUpdate } : {}),
   };
 }
 

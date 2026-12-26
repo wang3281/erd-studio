@@ -1852,12 +1852,22 @@ function consumeWords(tokens: Token[], position: number, words: string[]): Token
   return { value: consumed, nextPosition };
 }
 
+function isSymbolAt(tokens: Token[], position: number, symbol: string): boolean {
+  const token = tokens[position];
+  return token?.type === "SYMBOL" && token.value === symbol;
+}
+
 export function readColumnType(tokens: Token[], position: number): TokenRead<string> | null {
   const first = tokens[position];
   if (!isWord(first)) return null;
 
   let result = first.value;
   let nextPosition = position + 1;
+  // schema.type, as pg_dump writes every type that a schema defines
+  while (isSymbolAt(tokens, nextPosition, ".") && isWord(tokens[nextPosition + 1])) {
+    result += `.${tokens[nextPosition + 1].value}`;
+    nextPosition += 2;
+  }
   const normalizedType = first.value.toUpperCase();
   const immediateSuffix = normalizedType === "DOUBLE"
     ? consumeWords(tokens, nextPosition, ["PRECISION"])
@@ -1905,6 +1915,14 @@ export function readColumnType(tokens: Token[], position: number): TokenRead<str
       nextPosition = suffix.nextPosition;
     }
   }
+  // PostgreSQL array dimensions: text[], int[3][3]
+  while (isSymbolAt(tokens, nextPosition, "[")) {
+    const size = tokens[nextPosition + 1];
+    const hasSize = size?.type === "LITERAL" && /^\d+$/.test(size.value);
+    if (!isSymbolAt(tokens, nextPosition + (hasSize ? 2 : 1), "]")) break;
+    result += `[${hasSize ? size.value : ""}]`;
+    nextPosition += hasSize ? 3 : 2;
+  }
   return { value: result, nextPosition };
 }
 
@@ -1927,7 +1945,8 @@ export function readDefaultExpressionTokens(tokens: Token[], position: number): 
     }
     nextPosition++;
     parts.push(token);
-    if (token.type === "SYMBOL" && token.value === "(") depth++;
+    if (token.type === "SYMBOL" && (token.value === "(" || token.value === "[")) depth++;
+    if (token.type === "SYMBOL" && token.value === "]" && depth > 0) depth--;
     if (token.type === "SYMBOL" && token.value === ")") {
       depth--;
       if (depth < 0) {

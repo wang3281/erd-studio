@@ -1,9 +1,11 @@
 import type { Theme } from "../canvas/constants";
+import type { SQLDialect } from "../core/generator/ddl";
 
 const THEME_KEY = "erd-tool:theme";
 const DISPLAY_NAME_KEY = "erd-tool:display-name";
 const EDIT_TOOLS_KEY = "erd-tool:edit-tools";
 const SIDEBAR_KEY = "erd-tool:sidebar";
+const SELECT_DIALECT_KEY = "erd-tool:select-dialect";
 
 export const MAX_DISPLAY_NAME_LENGTH = 24;
 
@@ -55,6 +57,15 @@ export function loadSidebarPreference(): boolean | null {
 
 export function saveSidebarPreference(open: boolean): void {
   write(SIDEBAR_KEY, open ? "1" : "0");
+}
+
+/** The database that copied SELECT queries are written for. */
+export function loadSelectDialect(): SQLDialect {
+  return read(SELECT_DIALECT_KEY) === "mysql" ? "mysql" : "postgresql";
+}
+
+export function saveSelectDialect(dialect: SQLDialect): void {
+  write(SELECT_DIALECT_KEY, dialect);
 }
 
 /** Name shown to teammates next to this browser's avatar. */

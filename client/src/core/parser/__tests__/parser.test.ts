@@ -229,14 +229,17 @@ describe("parseDDL", () => {
     ]);
   });
 
-  it("ALTER TABLE ADD CONSTRAINT non-FK is skipped instead of parsed as a column", () => {
+  it("ALTER TABLE ADD CONSTRAINT UNIQUE marks the column instead of adding one", () => {
     const result = parseDDL(`
       CREATE TABLE users (id INT, email TEXT);
       ALTER TABLE users ADD CONSTRAINT uq_users_email UNIQUE (email);
     `);
 
-    expect(result.schema.entities[0].columns.map((column) => column.name)).toEqual(["id", "email"]);
-    expect(result.warnings.some((warning) => warning.message.includes("unsupported ADD CONSTRAINT"))).toBe(true);
+    expect(result.schema.entities[0].columns.map((column) => [column.name, column.isUnique ?? false])).toEqual([
+      ["id", false],
+      ["email", true],
+    ]);
+    expect(result.warnings).toHaveLength(0);
   });
 
   it("여러 테이블", () => {
@@ -277,13 +280,13 @@ describe("parseDDL", () => {
     expect(columns[3].defaultValue).toBe("(1+2)");
   });
 
-  it("DEFAULT는 MySQL의 ON UPDATE 절에서 멈춘다", () => {
+  it("DEFAULT에 MySQL의 ON UPDATE CURRENT_TIMESTAMP를 함께 보관한다", () => {
     const result = parseDDL(
       `CREATE TABLE t (updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, id INT);`,
     );
     expect(result.errors).toHaveLength(0);
     const columns = result.schema.entities[0].columns;
-    expect(columns[0].defaultValue).toBe("CURRENT_TIMESTAMP");
+    expect(columns[0].defaultValue).toBe("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
     expect(columns.map((c) => c.name)).toEqual(["updated_at", "id"]);
   });
 
@@ -526,14 +529,14 @@ describe("parseDDL", () => {
     ]);
   });
 
-  it("warns when additional comma-separated ALTER actions are skipped", () => {
+  it("applies every comma-separated ALTER action", () => {
     const result = parseDDL(`
       CREATE TABLE users (id INT PRIMARY KEY);
       ALTER TABLE users ADD COLUMN first_name TEXT, ADD COLUMN last_name TEXT;
     `);
 
-    expect(result.schema.entities[0].columns.some((column) => column.name === "first_name")).toBe(true);
-    expect(result.warnings.some((warning) => warning.message.includes("additional ALTER actions"))).toBe(true);
+    expect(result.schema.entities[0].columns.map((column) => column.name)).toEqual(["id", "first_name", "last_name"]);
+    expect(result.warnings).toHaveLength(0);
   });
 
   it("빈 입력", () => {
@@ -1176,12 +1179,14 @@ describe("Round 2: Parser constraint, FK, REFERENCES, ALTER, and PRIMARY KEY rec
     const bareUnique = parseDDL("CREATE TABLE t (id INT, email TEXT);\nALTER TABLE t ADD UNIQUE (email);");
     expect(bareUnique.schema.entities[0].columns.map((c) => c.name)).toEqual(["id", "email"]);
     expect(bareUnique.alters).toHaveLength(0);
-    expect(bareUnique.warnings.some((w) => w.message.includes("unsupported ADD UNIQUE skipped"))).toBe(true);
+    expect(bareUnique.schema.entities[0].columns[1].isUnique).toBe(true);
+    expect(bareUnique.warnings).toHaveLength(0);
 
     const barePk = parseDDL("CREATE TABLE t (id INT);\nALTER TABLE t ADD PRIMARY KEY (id);");
     expect(barePk.schema.entities[0].columns.map((c) => c.name)).toEqual(["id"]);
     expect(barePk.alters).toHaveLength(0);
-    expect(barePk.warnings.some((w) => w.message.includes("unsupported ADD PRIMARY skipped"))).toBe(true);
+    expect(barePk.schema.entities[0].columns[0]).toMatchObject({ isPrimaryKey: true, nullable: false });
+    expect(barePk.warnings).toHaveLength(0);
 
     // Explicit ADD COLUMN with a keyword column name still works
     const addColKeyword = parseDDL("CREATE TABLE t (id INT);\nALTER TABLE t ADD COLUMN unique INT;");
@@ -1471,8 +1476,10 @@ describe("Round 3: Layer 4 multi-statement tie-breaking, unclosed CREATE TABLE r
     // Nameless ADD CONSTRAINT UNIQUE
     const r5 = parseDDL("ALTER TABLE t ADD CONSTRAINT UNIQUE (email);");
     expect(r5.errors).toHaveLength(0);
-    expect(r5.alters).toHaveLength(0);
-    expect(r5.warnings.some((w) => w.message === "ALTER TABLE t: unsupported ADD CONSTRAINT skipped")).toBe(true);
+    expect(r5.alters).toEqual([
+      { kind: "alterColumn", tableName: "t", columnName: "email", changes: { isUnique: true } },
+    ]);
+    expect(r5.warnings).toHaveLength(0);
 
     // Valid nameless ADD CONSTRAINT FOREIGN KEY preserved
     const r6 = parseDDL("ALTER TABLE t ADD CONSTRAINT FOREIGN KEY (user_id) REFERENCES users(id);");
@@ -2357,11 +2364,10 @@ describe("Round 5: R4-3 CREATE/ALTER/GRANT/REVOKE/DROP/INSERT/COMMENT ON false-p
     // Preserves parser.ts:1293 isNextAlterTable for `ALTER TABLE t ALTER role SET DEFAULT 'guest';`
     const alterColNamedRole = parseDDL("ALTER TABLE t ALTER role SET DEFAULT 'guest';");
     expect(alterColNamedRole.errors).toHaveLength(0);
-    expect(alterColNamedRole.warnings).toContainEqual(
-      expect.objectContaining({
-        message: "ALTER TABLE t: this ALTER form is not supported yet - skipped",
-      }),
-    );
+    expect(alterColNamedRole.warnings).toHaveLength(0);
+    expect(alterColNamedRole.alters).toEqual([
+      { kind: "alterColumn", tableName: "t", columnName: "role", changes: { defaultValue: "'guest'" } },
+    ]);
 
     // Table option TABLESPACE create COMMENT = 'hi'
     const tablespaceCreate = parseDDL("CREATE TABLE t (id INT) TABLESPACE create COMMENT = 'hi';");
@@ -3767,7 +3773,7 @@ describe("Round 7: Items R6-A..D (comment spans, Tier-4 override & H1 guard, Pha
     );
     expect(multiActionChange.errors).toHaveLength(0);
     expect(multiActionChange.schema.entities.map((e) => e.name)).toEqual(["t"]);
-    expect(multiActionChange.schema.entities[0].columns.map((col) => col.name)).toEqual(["id", "create", "x"]);
+    expect(multiActionChange.schema.entities[0].columns.map((col) => col.name)).toEqual(["id", "x", "table"]);
     expect(multiActionChange.warnings.every((w) => !w.message.includes("Unsupported statement"))).toBe(true);
 
     // Truncated CHANGE [COLUMN] recoveries MUST still recover subsequent statements

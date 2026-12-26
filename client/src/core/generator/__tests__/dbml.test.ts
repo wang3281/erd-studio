@@ -82,6 +82,9 @@ describe("generateDBML", () => {
     ];
     const out = generateDBML(schema);
     expect(out).toContain("Ref: child.pid > parent.id");
+    schema.relations[0].onDelete = "SET NULL";
+    schema.relations[0].onUpdate = "CASCADE";
+    expect(generateDBML(schema)).toContain("Ref: child.pid > parent.id [delete: set null, update: cascade]");
   });
 
   it("컬럼이 해석되지 않는 관계는 Ref를 만들지 않는다", () => {

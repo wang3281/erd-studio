@@ -34,7 +34,7 @@ function colFieldEqual(a: Column, b: Column, field: ColumnField): boolean {
     case "nullable":
       return Boolean(a.nullable) === Boolean(b.nullable);
     case "isPrimaryKey":
-      return Boolean(a.isPrimaryKey) === Boolean(b.isPrimaryKey);
+      return Boolean(a.isPrimaryKey) === Boolean(b.isPrimaryKey) && a.primaryKeyPosition === b.primaryKeyPosition;
     case "isForeignKey":
       return Boolean(a.isForeignKey) === Boolean(b.isForeignKey);
     case "isUnique":
@@ -399,8 +399,9 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   for (const [k, payload] of incomingByRelKey) {
     const existing = currentByRelKey.get(k);
     if (existing) {
+      const hasSameActions = existing.onDelete === payload.rel.onDelete && existing.onUpdate === payload.rel.onUpdate;
       relationDiffs.push({
-        kind: "unchanged",
+        kind: hasSameActions ? "unchanged" : "modified",
         key: k,
         currentRelation: existing,
         incomingRelation: payload.rel,
@@ -435,6 +436,7 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     entitiesRemoved: entityDiffs.filter((d) => d.kind === "removed").length,
     entitiesUnchanged: entityDiffs.filter((d) => d.kind === "unchanged").length,
     relationsAdded: relationDiffs.filter((d) => d.kind === "added").length,
+    relationsModified: relationDiffs.filter((d) => d.kind === "modified").length,
     relationsRemoved: relationDiffs.filter((d) => d.kind === "removed").length,
     relationsUnchanged: relationDiffs.filter((d) => d.kind === "unchanged").length,
     relationsUnmapped: relationDiffs.filter((d) => d.kind === "added" && d.unmapped).length,
@@ -504,6 +506,7 @@ export function isAllUnchanged(diff: SchemaDiff): boolean {
     s.entitiesModified === 0 &&
     s.entitiesRemoved === 0 &&
     s.relationsAdded === 0 &&
+    s.relationsModified === 0 &&
     s.relationsRemoved === 0
   );
 }
