@@ -1927,6 +1927,37 @@ export function readColumnType(tokens: Token[], position: number): TokenRead<str
 }
 
 const ESCAPE_CHARACTERS: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const STRING_ESCAPE = /''|\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([^]))/g;
+
+function unescapeString(text: string): string {
+  let result = "";
+  let done = 0;
+  let bytes: number[] = [];
+  const addBytes = () => {
+    if (bytes.length > 0) result += new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(bytes));
+    bytes = [];
+  };
+  for (const match of text.matchAll(STRING_ESCAPE)) {
+    const [escape, hex, octal, unicode, longUnicode, character] = match;
+    if (match.index > done) {
+      addBytes();
+      result += text.slice(done, match.index);
+    }
+    done = match.index + escape.length;
+    // `\x` and octal escapes are bytes, and several of them can make up one character.
+    if (hex ?? octal) {
+      bytes.push(hex ? parseInt(hex, 16) : parseInt(octal, 8) & 0xff);
+      continue;
+    }
+    addBytes();
+    const code = parseInt(unicode ?? longUnicode ?? "", 16);
+    if (unicode) result += String.fromCharCode(code);
+    else if (longUnicode) result += code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+    else result += character === undefined ? "'" : ESCAPE_CHARACTERS[character] ?? character;
+  }
+  addBytes();
+  return result + text.slice(done);
+}
 
 /** The text of a PostgreSQL string with escapes, `E'it\'s'`, which is two tokens. Null for anything else. */
 export function readEscapeString(tokens: Token[], position: number): string | null {
@@ -1934,15 +1965,7 @@ export function readEscapeString(tokens: Token[], position: number): string | nu
   const literal = tokens[position + 1];
   if (prefix?.type !== "IDENTIFIER" || !/^e$/i.test(prefix.value)) return null;
   if (literal?.type !== "LITERAL" || !literal.value.startsWith("'") || literal.position !== prefix.position + 1) return null;
-  const inner = literal.value.slice(1, literal.unterminated ? undefined : -1);
-  return inner.replace(
-    /''|\\(?:x([0-9a-f]{1,2})|u([0-9a-f]{4})|([0-7]{1,3})|([^]))/gi,
-    (_match, hex: string | undefined, unicode: string | undefined, octal: string | undefined, character: string | undefined) => {
-      if (hex ?? unicode) return String.fromCharCode(parseInt((hex ?? unicode)!, 16));
-      if (octal) return String.fromCharCode(parseInt(octal, 8));
-      return character === undefined ? "'" : ESCAPE_CHARACTERS[character] ?? character;
-    },
-  );
+  return unescapeString(literal.value.slice(1, literal.unterminated ? undefined : -1));
 }
 
 export function readDefaultExpressionTokens(tokens: Token[], position: number): TokenRead<string | undefined> {
@@ -1983,11 +2006,13 @@ export function readDefaultExpressionTokens(tokens: Token[], position: number): 
   }
 
   let value = "";
+  let last = ""; // Reading it from the growing string takes quadratic time.
   for (const token of parts) {
-    if (value && (token.type === "IDENTIFIER" || token.type === "KEYWORD" || token.type === "LITERAL") && /[a-zA-Z0-9_')]/.test(value.at(-1)!)) {
+    if ((token.type === "IDENTIFIER" || token.type === "KEYWORD" || token.type === "LITERAL") && /[a-zA-Z0-9_')]/.test(last)) {
       value += " ";
     }
     value += token.value;
+    last = token.value.at(-1) ?? last;
   }
   return { value: value || undefined, nextPosition };
 }

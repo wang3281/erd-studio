@@ -198,12 +198,25 @@ export function prepareSmartMergeInput(
     return key;
   }
 
+  function isOtherTable(name: string, entityId: string | null | undefined): boolean {
+    if (entityId === undefined) return false;
+    const first = incomingByKey.get(normName(name));
+    return first !== undefined && first.id !== entityId;
+  }
+
   const seen = new Set<string>();
   for (const foreignKey of parsed.foreignKeys) {
     // Only the first of several tables with one name takes part in the merge. The
     // diff warns about the others, and their keys must not end up on the first.
-    const first = incomingByKey.get(normName(foreignKey.sourceTable));
-    if (foreignKey.sourceEntityId !== undefined && first && first.id !== foreignKey.sourceEntityId) continue;
+    if (isOtherTable(foreignKey.sourceTable, foreignKey.sourceEntityId)) continue;
+    if (isOtherTable(foreignKey.targetTable, foreignKey.targetEntityId)) {
+      unresolvedForeignKeys.push(foreignKey);
+      // The parser has already warned about a table that is not in the import.
+      if (foreignKey.targetEntityId !== null) {
+        warnings.push(`Line ${foreignKey.line}: FOREIGN KEY unresolved (another table is called ${foreignKey.targetTable} too).`);
+      }
+      continue;
+    }
     const sourceEntity = ensureEntity(foreignKey.sourceTable);
     const targetEntity = ensureEntity(foreignKey.targetTable);
     const sourceColumn = findColumn(sourceEntity, foreignKey.sourceColumn);

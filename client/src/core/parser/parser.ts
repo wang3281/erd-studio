@@ -26,7 +26,7 @@ import {
 /** A table name as a statement writes it. */
 interface TableName {
   name: string;
-  /** What stands in front of the name: a schema, a database, or both. */
+  /** What stands right in front of the name: a schema, or a database in MySQL. */
   schema?: string;
 }
 
@@ -35,28 +35,39 @@ interface StatementTable extends TableName {
   entity?: Entity;
 }
 
-/** A relation whose target is looked up once every table has been read. */
-interface PendingRelation {
-  relation: Relation;
+/** A foreign key whose target is looked up once every table has been read. */
+interface PendingForeignKey {
+  /** Absent if the table that holds the key is not in the text. */
+  relation?: Relation;
   foreignKey: ParsedForeignKey;
   target: TableName;
   sourceSchema?: string;
+  /** The current schema where the key is written. */
+  currentSchema: string;
 }
+
+/**
+ * - "ambiguous": tables in several schemas have the name.
+ * - "elsewhere": the statement names a schema, and the text has the name only in another one.
+ */
+type TableLookup = Entity | "ambiguous" | "elsewhere" | undefined;
 
 interface ParserState {
   tokens: Token[];
   input: string;
   pos: number;
   entities: Entity[];
-  /** The first table of each name and schema. The schema is "" where none is written. */
+  /** The first table of each name and schema. The schema is "" where none is known. */
   tablesByName: Map<string, Map<string, Entity>>;
+  /** The schema of names without one, from `SET search_path` or `USE`. */
+  currentSchema: string;
   entityById: Map<string, Entity>;
   columnByNormName: Map<string, Map<string, Column>>;
   columnIndex: Map<Column, number>;
   duplicateColumnsByNormName: Map<string, Map<string, Column[]>>;
   removedColumns: Set<Column>;
   entitiesWithRemovedColumns: Set<Entity>;
-  pendingRelations: PendingRelation[];
+  pendingForeignKeys: PendingForeignKey[];
   alters: AlterDirective[];
   foreignKeys: ParsedForeignKey[];
   unreadKeys: UnreadKey[];
@@ -132,7 +143,7 @@ function readTableName(state: ParserState): TableName | null {
 }
 
 function toTableName(parts: string[]): TableName {
-  return { name: parts[parts.length - 1], ...(parts.length > 1 ? { schema: parts.slice(0, -1).join(".") } : {}) };
+  return { name: parts[parts.length - 1], ...(parts.length > 1 ? { schema: parts[parts.length - 2] } : {}) };
 }
 
 /** The token's text if it is a name with capitals that is not in quotes. See WrittenName. */
@@ -187,24 +198,40 @@ function normName(value: string): string {
   return value.normalize("NFC").toLowerCase();
 }
 
-/**
- * The table that a statement refers to: the one of the same schema, or else one
- * written without a schema, or else the only one of that name. "ambiguous" when
- * tables in several schemas are left.
- */
-function findEntity(state: ParserState, { name, schema = "" }: TableName): Entity | "ambiguous" | undefined {
+/** Where PostgreSQL and SQL Server put a table that is written without a schema. */
+const DEFAULT_SCHEMAS = ["public", "dbo"];
+
+/** The table that a name in a statement means. */
+function findEntity(state: ParserState, { name, schema }: TableName, currentSchema = state.currentSchema): TableLookup {
   const bySchema = state.tablesByName.get(normName(name));
   if (!bySchema) return undefined;
-  const entity = bySchema.get(normName(schema)) ?? bySchema.get("");
-  if (entity) return entity;
+  if (schema !== undefined) {
+    const schemaKey = normName(schema);
+    // After USE in SQL Server, tables without a schema are known by their database.
+    const inDatabase = schemaKey === "dbo" ? bySchema.get(currentSchema) : undefined;
+    return bySchema.get(schemaKey) ?? bySchema.get("") ?? inDatabase ?? "elsewhere";
+  }
+  for (const key of [currentSchema, "", ...DEFAULT_SCHEMAS]) {
+    const entity = bySchema.get(key);
+    if (entity) return entity;
+  }
   return bySchema.size === 1 ? firstOf(bySchema) : "ambiguous";
 }
 
-/** The table that a foreign key refers to. Without a schema in front it can be the one of the table with the key. */
-function findTargetEntity(state: ParserState, { target, sourceSchema }: PendingRelation): Entity | undefined {
-  const found = findEntity(state, target);
+/** The table that a foreign key refers to. */
+function findTargetEntity(
+  state: ParserState,
+  { target, sourceSchema, currentSchema }: PendingForeignKey,
+): Exclude<TableLookup, "ambiguous"> {
+  const found = findEntity(state, target, currentSchema);
+  if (target.schema !== undefined) {
+    // `REFERENCES auth.users` in a script with its own `users` means another table.
+    const schemaKey = normName(target.schema);
+    const bySchema = state.tablesByName.get(normName(target.name));
+    if (found && found === bySchema?.get("") && !DEFAULT_SCHEMAS.includes(schemaKey)) return "elsewhere";
+  }
   if (found !== "ambiguous") return found;
-  if (target.schema !== undefined) return undefined;
+  // MySQL looks in the database of the table that holds the key.
   const bySchema = state.tablesByName.get(normName(target.name))!;
   return bySchema.get(normName(sourceSchema ?? "")) ?? firstOf(bySchema);
 }
@@ -220,7 +247,7 @@ function findColumnByName(state: ParserState, entity: Entity, columnName: string
 function registerEntity(
   state: ParserState,
   entity: Entity,
-  { name, schema = "" }: TableName,
+  { name, schema = state.currentSchema }: TableName,
   colMap: Map<string, Column>,
   duplicateColMap?: Map<string, Column[]>,
 ): void {
@@ -887,7 +914,11 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
     ...rest,
   };
   state.foreignKeys.push(foreignKey);
-  if (!entity) return;
+  const pending: PendingForeignKey = { foreignKey, target, sourceSchema: schema, currentSchema: state.currentSchema };
+  if (!entity) {
+    state.pendingForeignKeys.push(pending);
+    return;
+  }
   const column = findColumnByName(state, entity, columnName);
   if (!column) {
     state.warnings.push({
@@ -898,10 +929,8 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
     return;
   }
   column.isForeignKey = true;
-  state.pendingRelations.push({
-    foreignKey,
-    target,
-    sourceSchema: schema,
+  state.pendingForeignKeys.push({
+    ...pending,
     relation: createRelation({
       sourceEntityId: entity.id,
       sourceColumnId: column.id,
@@ -1163,7 +1192,7 @@ function parseCreateTable(state: ParserState): void {
       return;
     }
     if (matchKeyword(state, "PRIMARY")) {
-      tableLevelPKs.push(...parsePrimaryKeyConstraint(state, tableName));
+      for (const name of parsePrimaryKeyConstraint(state, tableName)) tableLevelPKs.push(name);
       skipToListDelimiter(state);
       expectSymbol(state, ",");
       continue;
@@ -1381,11 +1410,21 @@ function parseCreateIndex(state: ParserState): void {
   );
 }
 
-/** Null, with a warning, when tables in several schemas have the name. */
-function findStatementTable(state: ParserState, table: TableName, position: number, statement: string): StatementTable | null {
+/** Null, with a warning, when it is not clear which table is meant. */
+function findNamedTable(state: ParserState, table: TableName, position: number, statement: string): StatementTable | null {
   const entity = findEntity(state, table);
-  if (entity !== "ambiguous") return { ...table, entity };
-  addWarning(state, position, `${statement} ${table.name}: tables in several schemas have this name - skipped`, table.name);
+  if (typeof entity !== "string") return { ...table, entity };
+  const message = entity === "ambiguous"
+    ? `${statement} ${table.name}: tables in several schemas have this name - skipped`
+    : `${statement} ${table.schema}.${table.name}: the table of this name is in another schema - skipped`;
+  addWarning(state, position, message, table.name);
+  return null;
+}
+
+/** Like findNamedTable, for statements that can hold keys. */
+function findStatementTable(state: ParserState, table: TableName, position: number, statement: string): StatementTable | null {
+  const found = findNamedTable(state, table, position, statement);
+  if (found) return found;
   for (const key of ["primary", "unique", "foreign"] as const) state.unreadKeys.push({ tableName: table.name, key });
   return null;
 }
@@ -1453,14 +1492,21 @@ function parseAlterTable(state: ParserState): void {
   skipToNextStatement(state);
 }
 
+/** What stands before a name in a list of ALTER TABLE actions. */
+const BEFORE_NAME = /^(?:,|ADD|COLUMN|ALTER|MODIFY|CHANGE|DROP|RENAME|TO|EXISTS|CONSTRAINT|KEY|INDEX|AFTER|REFERENCES)$/i;
+
 /**
  * Whether a SQL Server batch ended since token `start`: a line with GO, or one
  * that starts with EXEC. Such scripts often have no semicolons, and a comma
  * after that belongs to another statement.
  */
 function hasBatchEnd(state: ParserState, start: number): boolean {
+  let depth = 0;
   for (let index = start; index < state.pos; index++) {
     const token = state.tokens[index];
+    if (token.type === "SYMBOL" && token.value === "(") depth++;
+    if (token.type === "SYMBOL" && token.value === ")") depth--;
+    if (depth > 0 || BEFORE_NAME.test(state.tokens[index - 1]?.value ?? "")) continue;
     if (token.type !== "IDENTIFIER" || !/^(?:GO|EXEC|EXECUTE)$/i.test(token.value)) continue;
     if (state.input[token.position] !== token.value[0]) continue; // in quotes
     if (!/(?:^|[\r\n])[ \t]*$/.test(state.input.slice(Math.max(0, token.position - 200), token.position))) continue;
@@ -1667,15 +1713,26 @@ function resolveRelations(state: ParserState): Relation[] {
   };
 
   const resolved: Relation[] = [];
-  for (const pending of state.pendingRelations) {
-    const { relation, foreignKey } = pending;
+  for (const pending of state.pendingForeignKeys) {
+    const { relation, foreignKey, target } = pending;
+    // A table that is not in this text can still be on the canvas. Smart Merge looks there.
+    const targetEntity = findTargetEntity(state, pending);
+    if (targetEntity === "elsewhere") {
+      foreignKey.targetEntityId = null;
+      state.warnings.push({
+        line: foreignKey.line,
+        message: `FOREIGN KEY ignored: ${target.schema}.${target.name} is not in this SQL`,
+        snippet: foreignKey.sourceColumn,
+      });
+      continue;
+    }
+    if (targetEntity) foreignKey.targetEntityId = targetEntity.id;
+    if (!relation) continue;
     const sourceEntity = state.entityById.get(relation.sourceEntityId);
     if (!sourceEntity || !getColumnById(sourceEntity, relation.sourceColumnId)) {
       addWarning(state, 0, "FOREIGN KEY ignored: missing source endpoint", relation.name ?? foreignKey.sourceColumn);
       continue;
     }
-    // A table that is not in this text can still be on the canvas. Smart Merge looks there.
-    const targetEntity = findTargetEntity(state, pending);
     if (!targetEntity) continue;
 
     let targetColumn: Column | undefined;
@@ -1699,6 +1756,37 @@ function resolveRelations(state: ParserState): Relation[] {
   return resolved;
 }
 
+/**
+ * Reads the rest of `SET search_path = app, public` or `USE shop` after its
+ * first word. Dumps of older PostgreSQL versions and of several MySQL databases
+ * name the schema only there.
+ */
+function readCurrentSchema(state: ParserState, first: Token): void {
+  const word = first.value.toUpperCase();
+  if (word === "USE") {
+    const database = isRecoveryStatementStart(state) ? null : readIdentifier(state);
+    if (database) state.currentSchema = normName(database);
+    return;
+  }
+  if (word !== "SET") return;
+  if (matchWord(state, "SESSION") || matchWord(state, "LOCAL")) advance(state);
+  if (!matchWord(state, "SEARCH_PATH")) return;
+  advance(state);
+  if (!expectSymbol(state, "=") && !matchWord(state, "TO")) return;
+  if (matchWord(state, "TO")) advance(state);
+  state.currentSchema = "";
+  do {
+    const literal = readSqlStringLiteral(state, false);
+    if (literal === null && (matchKeyword(state, "DEFAULT") || isRecoveryStatementStart(state))) return;
+    const name = literal ?? readIdentifier(state);
+    // "$user" is the schema of the signed-in role, which usually does not exist.
+    if (name && name !== "$user") {
+      state.currentSchema = normName(name);
+      return;
+    }
+  } while (expectSymbol(state, ","));
+}
+
 export function parse(tokens: Token[], input: string): {
   entities: Entity[];
   relations: Relation[];
@@ -1714,13 +1802,14 @@ export function parse(tokens: Token[], input: string): {
     pos: 0,
     entities: [],
     tablesByName: new Map(),
+    currentSchema: "",
     entityById: new Map(),
     columnByNormName: new Map(),
     columnIndex: new Map(),
     duplicateColumnsByNormName: new Map(),
     removedColumns: new Set(),
     entitiesWithRemovedColumns: new Set(),
-    pendingRelations: [],
+    pendingForeignKeys: [],
     alters: [],
     foreignKeys: [],
     unreadKeys: [],
@@ -1772,16 +1861,18 @@ export function parse(tokens: Token[], input: string): {
       if (expectKeyword(state, "ON")) {
         if (matchKeyword(state, "TABLE")) {
           advance(state);
+          const position = peek(state)?.position ?? 0;
           const table = readTableName(state);
           if (table && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
             if (commentText !== null) {
-              const entity = findEntity(state, table);
-              if (entity && entity !== "ambiguous") entity.comment = commentText;
+              const entity = findNamedTable(state, table, position, "COMMENT ON TABLE")?.entity;
+              if (entity) entity.comment = commentText;
             }
           }
         } else if (matchKeyword(state, "COLUMN")) {
           advance(state);
+          const position = peek(state)?.position ?? 0;
           const parts: string[] = [];
           const first = readIdentifier(state);
           if (first) parts.push(first);
@@ -1796,8 +1887,8 @@ export function parse(tokens: Token[], input: string): {
           if (colName && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
             if (commentText !== null && table) {
-              const entity = findEntity(state, table);
-              const column = entity && entity !== "ambiguous" ? findColumnByName(state, entity, colName) : undefined;
+              const entity = findNamedTable(state, table, position, "COMMENT ON COLUMN")?.entity;
+              const column = entity && findColumnByName(state, entity, colName);
               if (column) column.comment = commentText;
             }
           }
@@ -1809,6 +1900,7 @@ export function parse(tokens: Token[], input: string): {
 
     // unknown statement - warn and skip
     const t = advance(state)!;
+    readCurrentSchema(state, t);
     if (t.type === "KEYWORD" && !["SET", "NO", "ACTION", "CASCADE", "RESTRICT"].includes(t.value.toUpperCase())) {
       state.warnings.push({
         line: getLineNumber(state.newlineOffsets, t.position),
