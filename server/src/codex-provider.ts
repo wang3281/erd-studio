@@ -42,6 +42,11 @@ export const AI_INFERENCE_OUTPUT_SCHEMA = {
 } as const;
 
 export const CODEX_RESTRICTED_CONFIG = {
+  // Turns off the tools that start and message other agents. Without it some
+  // models get them although multi_agent is off.
+  agents: { enabled: false },
+  // AGENTS.md is looked for in the folders above too, and anybody can write in /tmp.
+  project_doc_max_bytes: 0,
   features: {
     apps: false,
     auth_elicitation: false,
@@ -52,6 +57,7 @@ export const CODEX_RESTRICTED_CONFIG = {
     computer_use: false,
     enable_fanout: false,
     enable_mcp_apps: false,
+    goals: false,
     hooks: false,
     image_generation: false,
     in_app_browser: false,
@@ -60,8 +66,10 @@ export const CODEX_RESTRICTED_CONFIG = {
     plugins: false,
     shell_tool: false,
     skill_mcp_dependency_install: false,
+    sleep_tool: false,
     tool_suggest: false,
     unified_exec: false,
+    view_image: false,
   },
   web_search: "disabled",
 } as const;

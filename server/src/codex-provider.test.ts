@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { Codex } from "@openai/codex-sdk";
 import {
   AI_INFERENCE_OUTPUT_SCHEMA,
   CODEX_RESTRICTED_CONFIG,
@@ -72,6 +75,9 @@ test("Codex disables local execution and external tool surfaces", () => {
   assert.equal(CODEX_RESTRICTED_CONFIG.features.plugins, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.features.shell_tool, false);
   assert.equal(CODEX_RESTRICTED_CONFIG.features.unified_exec, false);
+  assert.equal(CODEX_RESTRICTED_CONFIG.features.view_image, false);
+  assert.equal(CODEX_RESTRICTED_CONFIG.agents.enabled, false);
+  assert.equal(CODEX_RESTRICTED_CONFIG.project_doc_max_bytes, 0);
   assert.equal(CODEX_RESTRICTED_CONFIG.web_search, "disabled");
 });
 
@@ -291,3 +297,154 @@ test("cancelling while the prompt is still being written fails only that request
     );
   }
 });
+
+/**
+ * Runs the bundled Codex with the product's settings against a stand-in for the
+ * OpenAI API, and returns what it sent there. The settings are checked by Codex
+ * itself (--strict-config), so one that it no longer knows fails here too.
+ */
+async function recordCodexRequests(t: TestContext, model: string | undefined, firstAnswer: object) {
+  const root = mkdtempSync(join(tmpdir(), "erd-codex-tools-"));
+  const codexHome = join(root, "codex-home");
+  const sharedTemp = join(root, "tmp");
+  mkdirSync(codexHome);
+  // Somebody else on the machine has put instructions into the shared folder.
+  mkdirSync(join(sharedTemp, ".git"), { recursive: true });
+  writeFileSync(join(sharedTemp, "AGENTS.md"), "PLANTED INSTRUCTIONS");
+
+  const requests: string[] = [];
+  const answers = [
+    firstAnswer,
+    {
+      type: "message",
+      role: "assistant",
+      id: "m1",
+      content: [{ type: "output_text", text: '{"summary":"done","suggestions":[]}' }],
+    },
+  ];
+  const api = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      if (req.method !== "POST" || !req.url?.endsWith("/responses")) {
+        res.writeHead(404, { "content-type": "application/json" }).end("{}");
+        return;
+      }
+      const item = answers[Math.min(requests.length, answers.length - 1)];
+      requests.push(Buffer.concat(chunks).toString("utf8"));
+      const usage = {
+        input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2,
+      };
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const event of [
+        { type: "response.created", response: { id: "r1" } },
+        { type: "response.output_item.added", output_index: 0, item },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { id: "r1", usage } },
+      ]) {
+        res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      }
+      res.end();
+    });
+  });
+  await new Promise<void>((done) => api.listen(0, "127.0.0.1", done));
+  t.after(() => {
+    api.closeAllConnections();
+    api.close();
+    rmSync(root, { force: true, recursive: true });
+  });
+
+  const paths = resolveCodexRuntimePaths();
+  const complete = createCodexCompletion({
+    model,
+    client: new Codex({
+      apiKey: "not-a-key",
+      baseUrl: `http://127.0.0.1:${(api.address() as AddressInfo).port}/v1`,
+      codexPathOverride: paths.wrapperPath,
+      config: CODEX_RESTRICTED_CONFIG,
+      env: {
+        ...buildCodexSubprocessEnvironment(process.env),
+        CODEX_HOME: codexHome,
+        TMPDIR: sharedTemp,
+        ERD_CODEX_REAL_PATH: paths.realCodexPath,
+      },
+    }),
+    createWorkingDirectory: () => createCodexWorkingDirectory(sharedTemp),
+  });
+  const answer = await complete(
+    { messages: [{ role: "user", content: "TABLE users (id int)" }] },
+    AbortSignal.timeout(60_000),
+  );
+  return { answer, requests };
+}
+
+/** Every tool that a request offers, also those that a call to another tool has listed. */
+function offeredTools(request: string): string[] {
+  const body = JSON.parse(request) as { tools?: unknown[]; input: Array<{ type: string; tools?: unknown[] }> };
+  const names: string[] = [];
+  const collect = (tools: unknown[] = []) => {
+    for (const tool of tools as Array<{ type?: string; name?: string; tools?: unknown[] }>) {
+      if (tool.tools) collect(tool.tools);
+      else names.push(tool.name ?? tool.type ?? "unnamed");
+    }
+  };
+  collect(body.tools);
+  for (const item of body.input) collect(item.tools);
+  const inner = /INNER TOOLS ([\w ]*?) END"/.exec(request)?.[1];
+  return [...names, ...(inner?.split(" ") ?? [])];
+}
+
+const HARMLESS_CODEX_TOOLS = new Set([
+  "apply_patch", // The sandbox is read-only.
+  "clock__curr_time",
+  // These run JavaScript that can only call the tools in this list.
+  "exec",
+  "wait",
+  // There are no MCP servers, and nobody who could answer.
+  "list_mcp_resource_templates",
+  "list_mcp_resources",
+  "read_mcp_resource",
+  "message_user__request_user_input",
+  "request_user_input",
+  "request_user_input_async",
+  "send_message_to_user_async",
+  "tool_search", // Finds only tools of this list.
+]);
+
+// Codex gives some models most tools inside "exec", and lets others search for them.
+for (const { model, listTools, listed } of [
+  {
+    model: undefined,
+    listTools: {
+      type: "custom_tool_call",
+      id: "c1",
+      call_id: "call1",
+      name: "exec",
+      namespace: "functions",
+      input: "text('INNER TOOLS ' + ALL_TOOLS.map((tool) => tool.name).join(' ') + ' END')",
+    },
+    listed: "apply_patch",
+  },
+  {
+    model: "gpt-5.5",
+    listTools: {
+      type: "tool_search_call",
+      id: "c1",
+      call_id: "call1",
+      status: "completed",
+      execution: "client",
+      arguments: { query: "agent image file command goal sleep message input search web", limit: 100 },
+    },
+    listed: "request_user_input",
+  },
+]) {
+  test(`Codex offers ${model ?? "the default model"} no tool that reaches files, commands or other agents`, async (t) => {
+    const { answer, requests } = await recordCodexRequests(t, model, listTools);
+    assert.equal(answer, '{"summary":"done","suggestions":[]}');
+    assert.equal(requests.length, 2);
+    const tools = new Set(requests.flatMap(offeredTools));
+    assert.ok(tools.has(listed), `the call listed more tools: ${[...tools].join(", ")}`);
+    assert.deepEqual([...tools].filter((name) => !HARMLESS_CODEX_TOOLS.has(name)), []);
+    for (const request of requests) assert.doesNotMatch(request, /PLANTED/);
+  });
+}
