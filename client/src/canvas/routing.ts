@@ -284,24 +284,31 @@ function tryRouteWithSides(
     return direct;
   }
 
-  const isHorizontal = srcSide === "left" || srcSide === "right";
-  let best: { points: Point[]; cost: number } | null = null;
   // A detour leaves and arrives like the direct route, so it has the same first and last corner.
   const corners: [Point, Point] = [direct[1], direct[direct.length - 2]];
+  if (
+    obstacles.blocks([srcPt, corners[0]], srcEntity.id, tgtEntity.id) ||
+    obstacles.blocks([corners[1], tgtPt], srcEntity.id, tgtEntity.id)
+  ) {
+    return null;
+  }
+
+  const isHorizontal = srcSide === "left" || srcSide === "right";
+  let best: { points: Point[]; cost: number; lane: number } | null = null;
   for (const lane of obstacles.lanes(isHorizontal ? "y" : "x", corners, srcEntity.id, tgtEntity.id)) {
     const points = isHorizontal
       ? buildHorizontalDetour(srcPt, tgtPt, srcSide, tgtSide, lane)
       : buildVerticalDetour(srcPt, tgtPt, srcSide, tgtSide, lane);
-    const cost = routeCost(points, occupiedLanes);
-    // The first of several that cost the same is kept.
-    if (best && best.cost <= cost) continue;
-    if (!obstacles.blocks(points, srcEntity.id, tgtEntity.id)) best = { points, cost };
+    const length = polylineLength(points);
+    // The lanes that follow are at least as long, apart from rounding.
+    if (best && length > best.cost + 1) break;
+    const cost = length + LANE_OCCUPANCY_PENALTY * occupiedNeighborCount(points, occupiedLanes);
+    // Of several that cost the same, the topmost or leftmost lane is used.
+    if (best && (cost > best.cost || (cost === best.cost && lane > best.lane))) continue;
+    // Both corners reach every lane, so only the part along the lane can be blocked.
+    if (!obstacles.blocks([points[2], points[3]], srcEntity.id, tgtEntity.id)) best = { points, cost, lane };
   }
   return best?.points ?? null;
-}
-
-function routeCost(points: Point[], occupiedLanes: OccupiedLanes): number {
-  return polylineLength(points) + LANE_OCCUPANCY_PENALTY * occupiedNeighborCount(points, occupiedLanes);
 }
 
 function occupiedNeighborCount(points: Point[], occupiedLanes: OccupiedLanes): number {

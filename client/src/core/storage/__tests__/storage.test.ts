@@ -560,6 +560,19 @@ describe("storage", () => {
     expect(imported.schema?.relations).toHaveLength(10_000);
   });
 
+  it("leaves the spaces out of a JSON file that would be too large to import again", () => {
+    const columns = Array.from({ length: 20 }, (_, c) => createColumn({ name: `c${c}`, type: "INT", comment: "가".repeat(120) }));
+    const entities = Array.from({ length: 2_000 }, (_, i) => createEntity({ name: `t${i}`, columns }));
+    const schema = { ...createSchema({ name: "wordy" }), entities };
+    const count = (text: string) => new TextEncoder().encode(text).byteLength;
+    expect(count(JSON.stringify(schema, null, 2))).toBeGreaterThan(MAX_IMPORT_FILE_BYTES);
+
+    const file = exportToJSON(schema);
+    expect(count(file)).toBeLessThan(MAX_IMPORT_FILE_BYTES);
+    expect(importFromJSON(file).schema?.entities).toHaveLength(2_000);
+    expect(exportToJSON({ ...schema, entities: entities.slice(0, 1) })).toContain('\n  "entities"');
+  });
+
   it("opens a saved project that is larger than what can be imported", async () => {
     const wide = createEntity({ name: "wide", columns: Array.from({ length: 501 }, (_, i) => createColumn({ name: `c${i}`, type: "INT" })) });
     const schema = {

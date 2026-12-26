@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { getRelationFlow } from "../core/model/graph";
 import type { Entity, Relation } from "../core/model/types";
 
 /**
@@ -55,19 +56,22 @@ function DetailedItems({ entities, relations }: { entities: Entity[]; relations:
 }
 
 function describeTables(entities: Entity[], relations: Relation[]): Array<{ id: string; text: string }> {
-  const names = new Map(entities.map((entity) => [entity.id, entity.name]));
-  const related = new Map<string, Set<string>>();
-  for (const { sourceEntityId, targetEntityId } of relations) {
-    const target = names.get(targetEntityId);
-    if (target === undefined) continue;
-    const targets = related.get(sourceEntityId);
-    if (targets) targets.add(target);
-    else related.set(sourceEntityId, new Set([target]));
+  const byId = new Map(entities.map((entity) => [entity.id, entity]));
+  const parentNames = new Map<string, Set<string>>();
+  for (const relation of relations) {
+    const source = byId.get(relation.sourceEntityId);
+    const target = byId.get(relation.targetEntityId);
+    if (!source || !target) continue;
+    const { childEntityId } = getRelationFlow(relation, { entities: [source, target], relations });
+    const parent = childEntityId === source.id ? target : source;
+    const names = parentNames.get(childEntityId);
+    if (names) names.add(parent.name);
+    else parentNames.set(childEntityId, new Set([parent.name]));
   }
   return entities.map(({ id, name, columns }) => {
     const columnText = columns.map((column) => `${column.name} ${column.type}`).join(", ");
-    const targets = related.get(id);
-    const relationText = targets ? `. Relations to ${[...targets].join(", ")}` : "";
+    const parents = parentNames.get(id);
+    const relationText = parents ? `. Refers to ${[...parents].join(", ")}` : "";
     return { id, text: `Table ${name}, ${columns.length} columns: ${columnText}${relationText}` };
   });
 }

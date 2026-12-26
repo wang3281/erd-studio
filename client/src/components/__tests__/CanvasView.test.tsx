@@ -72,18 +72,21 @@ describe("CanvasView 빈 상태 버튼 권한", () => {
       name: `t${i}`,
       columns: [createColumn({ name: "id", type: "INT" }), createColumn({ name: "parent_id", type: "INT" })],
     }));
-    const relations = [0, 1, 1].map((target) => createRelation({
-      sourceEntityId: entities[2].id,
-      sourceColumnId: entities[2].columns[1].id,
+    const relate = (source: number, target: number, cardinality: "N:1" | "1:N") => createRelation({
+      sourceEntityId: entities[source].id,
+      sourceColumnId: entities[source].columns[cardinality === "N:1" ? 1 : 0].id,
       targetEntityId: entities[target].id,
-      targetColumnId: entities[target].columns[0].id,
-      cardinality: "N:1",
-    }));
+      targetColumnId: entities[target].columns[cardinality === "N:1" ? 0 : 1].id,
+      cardinality,
+    });
+    // Drawn as 1:N, the table at the far end is the one that refers.
+    const relations = [relate(2, 0, "N:1"), relate(2, 1, "N:1"), relate(2, 1, "N:1"), relate(2, 3, "1:N")];
     const html = renderCanvas({ ...state, schema: { ...state.schema, entities, relations } });
     const outline = html.slice(html.indexOf('aria-label="ER diagram schema contents"')).split("</nav>")[0];
 
     expect(outline.match(/<li>/g)).toHaveLength(201);
     expect(outline).toContain("<li>Table t1, 2 columns: id INT, parent_id INT</li>");
-    expect(outline).toContain("<li>Table t2, 2 columns: id INT, parent_id INT. Relations to t0, t1</li>");
+    expect(outline).toContain("<li>Table t2, 2 columns: id INT, parent_id INT. Refers to t0, t1</li>");
+    expect(outline).toContain("<li>Table t3, 2 columns: id INT, parent_id INT. Refers to t2</li>");
   });
 });

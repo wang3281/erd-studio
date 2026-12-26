@@ -40,7 +40,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - The server log no longer contains the address or key of the LiteLLM server when a request to it fails.
 - Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.
-- A new table, from the toolbar or Smart Merge, no longer lands far below a diagram that is arranged by domain. It is placed right below it.
+- A new table, from the toolbar or Smart Merge, no longer lands far below a large diagram that is arranged by domain. It is placed right below it.
 
 ## 0.1.0-alpha.3 — 2026-12-25
 

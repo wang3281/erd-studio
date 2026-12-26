@@ -17,10 +17,10 @@ export interface Obstacles {
   /** Whether a line runs into a table other than the two it connects. */
   blocks(points: readonly Point[], sourceId: string, targetId: string): boolean;
   /**
-   * Free stretches between tables where a long line could run, in ascending
-   * order. Only those that can be reached straight from both corners.
+   * Free stretches between tables where a long line could run, the shortest way
+   * round first. Only those that can be reached straight from both corners.
    */
-  lanes(axis: "x" | "y", corners: readonly [Point, Point], sourceId: string, targetId: string): number[];
+  lanes(axis: "x" | "y", corners: readonly [Point, Point], sourceId: string, targetId: string): Iterable<number>;
 }
 
 /** A table as seen by lines in one direction: `low` to `high` across them, `start` to `end` along them. */
@@ -78,14 +78,25 @@ export function createObstacles(entities: readonly Entity[]): Obstacles {
       }
       return false;
     },
-    lanes(axis, corners, sourceId, targetId) {
+    *lanes(axis, corners, sourceId, targetId) {
       const [first, second] = corners.map(({ x, y }) => axis === "x"
         ? findReachX(y, x, sourceId, targetId)
         : findReachY(x, y, sourceId, targetId));
       const min = Math.max(first.min, second.min);
       const max = Math.min(first.max, second.max);
       const lanes = allLanes[axis];
-      return lanes.slice(countWhile(lanes, (lane) => lane <= min), countWhile(lanes, (lane) => lane < max));
+      const start = countWhile(lanes, (lane) => lane <= min);
+      const end = countWhile(lanes, (lane) => lane < max);
+
+      // Away from a corner the way round only gets longer, so take the nearer side each time.
+      const [from, to] = [corners[0][axis], corners[1][axis]];
+      const distance = (lane: number) => Math.abs(lane - from) + Math.abs(lane - to);
+      let above = Math.min(Math.max(countWhile(lanes, (lane) => lane < from), start), end);
+      let below = above - 1;
+      while (below >= start || above < end) {
+        const isAboveNearer = below < start || (above < end && distance(lanes[above]) < distance(lanes[below]));
+        yield isAboveNearer ? lanes[above++] : lanes[below--];
+      }
     },
   };
 }

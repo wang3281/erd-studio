@@ -280,7 +280,9 @@ export async function deleteProject(name: string): Promise<void> {
 }
 
 export function exportToJSON(schema: ERDSchema): string {
-  return JSON.stringify(schema, null, 2);
+  const readable = JSON.stringify(schema, null, 2);
+  // Without the spaces a very large project is about a quarter smaller, and can be imported again.
+  return new Blob([readable]).size > MAX_IMPORT_FILE_BYTES ? JSON.stringify(schema) : readable;
 }
 
 export function importFromJSON(

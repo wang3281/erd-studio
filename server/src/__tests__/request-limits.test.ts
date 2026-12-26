@@ -74,26 +74,30 @@ test("a request without a session is refused before its body is read", { timeout
   });
 });
 
-test("the rest of a refused body can still be sent, as a proxy does", { timeout: 10_000 }, async () => {
+test("the rest of a refused body can still be sent, as a proxy does", { timeout: 20_000 }, async () => {
   await withServer({}, async ({ app }) => {
+    const cookie = String((await login(app, "203.0.113.1", "edit-password")).headers["set-cookie"]).split(";")[0];
     await app.listen({ port: 0, host: "127.0.0.1" });
     const { port } = app.server.address() as AddressInfo;
-    const body = Buffer.alloc(4_000_000, " ");
-    const socket = connect(port, "127.0.0.1");
-    await new Promise<void>((resolve, reject) => {
-      socket.on("error", reject);
-      socket.once("close", () => reject(new Error("the server hung up before the body was sent")));
-      socket.once("data", (answer) => {
-        assert.match(answer.toString(), /^HTTP\/1\.1 401 /);
-        setTimeout(() => socket.write(body.subarray(1_000), (error) => (error ? reject(error) : resolve())), 50);
+    // Over the 17 MB that saving a project takes, so that an editor is refused too.
+    const body = Buffer.alloc(18_000_000, " ");
+    for (const { session, status } of [{ session: [], status: 401 }, { session: [`Cookie: ${cookie}`], status: 413 }]) {
+      const socket = connect(port, "127.0.0.1");
+      await new Promise<void>((resolve, reject) => {
+        socket.on("error", reject);
+        socket.once("close", () => reject(new Error(`the server hung up before the body was sent (${status})`)));
+        socket.once("data", (answer) => {
+          assert.match(answer.toString(), new RegExp(`^HTTP/1\\.1 ${status} `));
+          setTimeout(() => socket.write(body.subarray(1_000), (error) => (error ? reject(error) : resolve())), 50);
+        });
+        socket.write([
+          "PUT /api/projects/shop HTTP/1.1", "Host: localhost:3001", `Origin: ${ORIGIN}`, "Connection: close", ...session,
+          "Content-Type: application/json", `Content-Length: ${body.length}`, "", "",
+        ].join("\r\n"));
+        socket.write(body.subarray(0, 1_000));
       });
-      socket.write([
-        "PUT /api/projects/shop HTTP/1.1", "Host: localhost:3001", `Origin: ${ORIGIN}`, "Connection: close",
-        "Content-Type: application/json", `Content-Length: ${body.length}`, "", "",
-      ].join("\r\n"));
-      socket.write(body.subarray(0, 1_000));
-    });
-    socket.destroy();
+      socket.destroy();
+    }
   });
 });
 
