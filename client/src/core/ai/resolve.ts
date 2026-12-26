@@ -1,3 +1,4 @@
+import { createRelation } from "../model/factory";
 import type { Entity, Relation } from "../model/types";
 import type { AIRelationSuggestion, ResolvedSuggestion } from "./types";
 
@@ -62,6 +63,25 @@ export function resolveAISuggestions(
       duplicate,
       unresolvable: false,
     };
+  });
+}
+
+/**
+ * Keeps the table with the foreign key as the source, as relations from SQL do.
+ * An answer of 1:N has it as the target, and would turn around as 1:1 otherwise.
+ */
+export function createSuggestedRelation(item: ResolvedSuggestion): Relation {
+  const { sourceEntityId, sourceColumnId, targetEntityId, targetColumnId, suggestion: { cardinality } } = item;
+  if (cardinality !== "1:N") {
+    return createRelation({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId, cardinality, source: "ai" });
+  }
+  return createRelation({
+    sourceEntityId: targetEntityId,
+    sourceColumnId: targetColumnId,
+    targetEntityId: sourceEntityId,
+    targetColumnId: sourceColumnId,
+    cardinality: "N:1",
+    source: "ai",
   });
 }
 

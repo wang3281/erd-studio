@@ -1,7 +1,6 @@
 import { useState, useMemo } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
-import { resolveAISuggestions } from "../core/ai/resolve";
-import { createRelation } from "../core/model/factory";
+import { createSuggestedRelation, resolveAISuggestions } from "../core/ai/resolve";
 import type { ResolvedSuggestion } from "../core/ai/types";
 import { getAutoSelectedSuggestions } from "./aiModalState";
 import { ModalFrame } from "./ModalFrame";
@@ -35,16 +34,7 @@ function AIInferDialog({ resolved, summary, onClose }: AIInferDialogProps) {
     const relations = resolved
       .filter((_, index) => selected.has(index))
       .filter((item) => !item.unresolvable && !item.duplicate)
-      .map((item) =>
-        createRelation({
-          sourceEntityId: item.sourceEntityId,
-          sourceColumnId: item.sourceColumnId,
-          targetEntityId: item.targetEntityId,
-          targetColumnId: item.targetColumnId,
-          cardinality: item.suggestion.cardinality,
-          source: "ai",
-        }),
-      );
+      .map(createSuggestedRelation);
 
     if (relations.length > 0) {
       dispatch({ type: "APPLY_AI_RELATIONS", relations });

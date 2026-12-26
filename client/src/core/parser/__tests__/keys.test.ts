@@ -277,6 +277,67 @@ describe("tables of the same name in several schemas", () => {
     expect(marks).toEqual([{ primary: "", unique: "email", foreign: "" }, { primary: "id", unique: "name", foreign: "x" }]);
   });
 
+  it.each([
+    "RESET search_path;", "RESET ALL;", "SET search_path TO DEFAULT;",
+  ])("goes back to tables without a schema after %s", (reset) => {
+    const { links: found, warnings } = links(`
+      SET search_path TO tenant;
+      CREATE TABLE items (id INT PRIMARY KEY);
+      ${reset}
+      CREATE TABLE users (id INT PRIMARY KEY);
+      CREATE TABLE orders (user_id INT REFERENCES public.users (id), item_id INT REFERENCES tenant.items);`);
+    expect(warnings).toEqual([]);
+    expect(found).toEqual(["2.user_id->1.id", "2.item_id->0.id"]);
+  });
+
+  it("keeps SET LOCAL up to the end of the transaction", () => {
+    const { links: found, warnings } = links(`
+      SET search_path TO app;
+      BEGIN;
+      SET LOCAL search_path TO tenant;
+      SET LOCAL search_path TO tenant2;
+      CREATE TABLE users (id INT PRIMARY KEY);
+      COMMIT;
+      CREATE TABLE users (id INT PRIMARY KEY, tenant_user INT REFERENCES tenant2.users);
+      CREATE TABLE orders (user_id INT REFERENCES app.users);`);
+    expect(warnings).toEqual([]);
+    expect(found).toEqual(["1.tenant_user->0.id", "2.user_id->1.id"]);
+  });
+
+  it.each([
+    ["\\c shop\nSET search_path TO app;", "app"],
+    ["SET SCHEMA 'app';", "app"],
+    ["USE main.app;", "app"],
+    ["USE DATABASE shop; USE SCHEMA app;", "app"],
+    ["USE shop;", "public"],
+  ])("knows the schema after %j", (start, schema) => {
+    const { links: found, warnings } = links(`${start}
+      CREATE TABLE users (id INT);
+      ALTER TABLE ${schema}.users ADD PRIMARY KEY (id);
+      CREATE TABLE orders (user_id INT REFERENCES ${schema}.users (id));`);
+    expect(warnings.filter(({ message }) => !message.startsWith("Unsupported statement"))).toEqual([]);
+    expect(found).toEqual(["1.user_id->0.id"]);
+  });
+
+  it("looks in every schema of the search path, and in the database of the table with the key", () => {
+    const path = links(`
+      SET search_path TO app, shared;
+      CREATE TABLE public.users (id INT PRIMARY KEY);
+      CREATE TABLE shared.users (id INT PRIMARY KEY);
+      CREATE TABLE orders (user_id INT REFERENCES users (id));
+      ALTER TABLE users ADD x INT;`);
+    expect(path.links).toEqual(["2.user_id->1.id"]);
+    expect(path.schema.entities.map(({ columns }) => columns.length)).toEqual([1, 2, 1]);
+
+    expect(links(`
+      CREATE TABLE shop.users (id INT PRIMARY KEY);
+      CREATE TABLE crm.users (id INT PRIMARY KEY);
+      USE shop;
+      CREATE TABLE crm.orders (user_id INT, FOREIGN KEY (user_id) REFERENCES users (id));
+      CREATE TABLE orders (user_id INT, FOREIGN KEY (user_id) REFERENCES users (id));`).links)
+      .toEqual(["2.user_id->1.id", "3.user_id->0.id"]);
+  });
+
   it("knows a table by its database after USE in SQL Server", () => {
     expect(read("USE shop\nGO\nCREATE TABLE Users (Id int)\nGO\nALTER TABLE dbo.Users ADD PRIMARY KEY (Id)\nALTER TABLE [shop].[dbo].[Users] ADD Name int").entity("Users"))
       .toMatchObject({ columns: [{ isPrimaryKey: true }, { name: "Name" }] });
@@ -293,12 +354,24 @@ describe("other statements around the keys", () => {
   ])("reads the tables after a COPY line that is no statement: %j", (text) => {
     const { keyOf, column } = read(`${text}
 CREATE TABLE t (id int, x text);
-COPY t (id, x) FROM stdin;
+copy t (id, x) from stdin;
 1\t/* ' $$
 \\.
 ALTER TABLE ONLY t ADD PRIMARY KEY (id);`);
     expect(keyOf("t")).toEqual(["id"]);
     expect(column("t", "x").type).toBe("text");
+  });
+
+  it("sees the end of a SQL Server batch after PRIMARY KEY", () => {
+    expect(read(`CREATE TABLE Users (Name nvarchar(50))
+GO
+ALTER TABLE Users ADD Id int IDENTITY(1,1) NOT NULL PRIMARY KEY
+EXEC sp_rename 'Users.FullName', 'DisplayName', 'COLUMN'
+GO
+ALTER TABLE Users DROP COLUMN [Add]
+GO
+sp_rename 'a', 'b', 'COLUMN'
+GO`).messages.filter((message) => message.startsWith("ALTER TABLE"))).toEqual([]);
   });
 
   it.each([

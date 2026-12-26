@@ -1,5 +1,5 @@
 /** A comment, a string, a quoted name, a body in dollar quotes, or a line that can be a COPY statement. */
-const NEXT_PART = /--|\/\*|\b[eE]'|['"]|(?<![\w$])\$(?:[A-Za-z_]\w*)?\$|^COPY[ \t]/gm;
+const NEXT_PART = /--|\/\*|\b[eE]'|['"]|(?<![\w$])\$(?:[A-Za-z_]\w*)?\$|^[Cc][Oo][Pp][Yy][ \t]/gm;
 const COPY_FROM_STDIN = /[ \t]FROM[ \t]+stdin\b/i;
 const COPY_END = /^\\\.[ \t]*\r?$/gm;
 
@@ -23,7 +23,7 @@ function endAfter(sql: string, text: string, start: number): number {
  * numbers stay the same.
  */
 export function blankCopyData(sql: string): string {
-  if (!/^COPY[ \t]/m.test(sql)) return sql;
+  if (!/^COPY[ \t]/im.test(sql)) return sql;
   const parts: string[] = [];
   let done = 0;
   NEXT_PART.lastIndex = 0;
@@ -37,7 +37,7 @@ export function blankCopyData(sql: string): string {
       end = endAfter(sql, "*/", start);
     } else if (text === "E'" || text === "e'") {
       end = endOfEscapeString(sql, start);
-    } else if (!text.startsWith("COPY")) {
+    } else if (!/^COPY/i.test(text)) {
       end = endAfter(sql, text, start);
     } else {
       const lineEnd = sql.indexOf("\n", start);

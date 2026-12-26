@@ -35,6 +35,14 @@ interface StatementTable extends TableName {
   entity?: Entity;
 }
 
+/** Where names without a schema belong, from `SET search_path` or `USE`. */
+interface CurrentSchema {
+  /** New tables go to the first one. */
+  names: string[];
+  /** Set by USE: a database, which has schemas of its own in SQL Server. */
+  isDatabase: boolean;
+}
+
 /** A foreign key whose target is looked up once every table has been read. */
 interface PendingForeignKey {
   /** Absent if the table that holds the key is not in the text. */
@@ -42,8 +50,8 @@ interface PendingForeignKey {
   foreignKey: ParsedForeignKey;
   target: TableName;
   sourceSchema?: string;
-  /** The current schema where the key is written. */
-  currentSchema: string;
+  /** What was current where the key is written. */
+  current: CurrentSchema;
 }
 
 /**
@@ -59,8 +67,9 @@ interface ParserState {
   entities: Entity[];
   /** The first table of each name and schema. The schema is "" where none is known. */
   tablesByName: Map<string, Map<string, Entity>>;
-  /** The schema of names without one, from `SET search_path` or `USE`. */
-  currentSchema: string;
+  current: CurrentSchema;
+  /** What becomes current again after a transaction with `SET LOCAL`. */
+  currentAfterCommit: CurrentSchema | null;
   entityById: Map<string, Entity>;
   columnByNormName: Map<string, Map<string, Column>>;
   columnIndex: Map<Column, number>;
@@ -202,16 +211,17 @@ function normName(value: string): string {
 const DEFAULT_SCHEMAS = ["public", "dbo"];
 
 /** The table that a name in a statement means. */
-function findEntity(state: ParserState, { name, schema }: TableName, currentSchema = state.currentSchema): TableLookup {
+function findEntity(state: ParserState, { name, schema }: TableName, { names, isDatabase } = state.current): TableLookup {
   const bySchema = state.tablesByName.get(normName(name));
   if (!bySchema) return undefined;
   if (schema !== undefined) {
     const schemaKey = normName(schema);
-    // After USE in SQL Server, tables without a schema are known by their database.
-    const inDatabase = schemaKey === "dbo" ? bySchema.get(currentSchema) : undefined;
+    // After USE, tables without a schema are known by their database.
+    const inDatabase = isDatabase && DEFAULT_SCHEMAS.includes(schemaKey) ? bySchema.get(names[0]) : undefined;
     return bySchema.get(schemaKey) ?? bySchema.get("") ?? inDatabase ?? "elsewhere";
   }
-  for (const key of [currentSchema, "", ...DEFAULT_SCHEMAS]) {
+  const hasDefault = isDatabase || names.length === 0;
+  for (const key of [...names, "", ...(hasDefault ? DEFAULT_SCHEMAS : [])]) {
     const entity = bySchema.get(key);
     if (entity) return entity;
   }
@@ -221,9 +231,12 @@ function findEntity(state: ParserState, { name, schema }: TableName, currentSche
 /** The table that a foreign key refers to. */
 function findTargetEntity(
   state: ParserState,
-  { target, sourceSchema, currentSchema }: PendingForeignKey,
+  { target, sourceSchema, current }: PendingForeignKey,
 ): Exclude<TableLookup, "ambiguous"> {
-  const found = findEntity(state, target, currentSchema);
+  // MySQL looks in the database of the table that holds the key.
+  const found = findEntity(state, target, current.isDatabase && sourceSchema !== undefined
+    ? { ...current, names: [normName(sourceSchema)] }
+    : current);
   if (target.schema !== undefined) {
     // `REFERENCES auth.users` in a script with its own `users` means another table.
     const schemaKey = normName(target.schema);
@@ -231,7 +244,6 @@ function findTargetEntity(
     if (found && found === bySchema?.get("") && !DEFAULT_SCHEMAS.includes(schemaKey)) return "elsewhere";
   }
   if (found !== "ambiguous") return found;
-  // MySQL looks in the database of the table that holds the key.
   const bySchema = state.tablesByName.get(normName(target.name))!;
   return bySchema.get(normName(sourceSchema ?? "")) ?? firstOf(bySchema);
 }
@@ -247,7 +259,7 @@ function findColumnByName(state: ParserState, entity: Entity, columnName: string
 function registerEntity(
   state: ParserState,
   entity: Entity,
-  { name, schema = state.currentSchema }: TableName,
+  { name, schema = state.current.names[0] ?? "" }: TableName,
   colMap: Map<string, Column>,
   duplicateColMap?: Map<string, Column[]>,
 ): void {
@@ -914,7 +926,7 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
     ...rest,
   };
   state.foreignKeys.push(foreignKey);
-  const pending: PendingForeignKey = { foreignKey, target, sourceSchema: schema, currentSchema: state.currentSchema };
+  const pending: PendingForeignKey = { foreignKey, target, sourceSchema: schema, current: state.current };
   if (!entity) {
     state.pendingForeignKeys.push(pending);
     return;
@@ -1492,8 +1504,12 @@ function parseAlterTable(state: ParserState): void {
   skipToNextStatement(state);
 }
 
+function isQuoted(state: ParserState, token: Token): boolean {
+  return state.input[token.position] !== token.value[0];
+}
+
 /** What stands before a name in a list of ALTER TABLE actions. */
-const BEFORE_NAME = /^(?:,|ADD|COLUMN|ALTER|MODIFY|CHANGE|DROP|RENAME|TO|EXISTS|CONSTRAINT|KEY|INDEX|AFTER|REFERENCES)$/i;
+const BEFORE_NAME = /^(?:,|ADD|COLUMN|ALTER|MODIFY|CHANGE|DROP|RENAME|TO|EXISTS|CONSTRAINT|AFTER|REFERENCES)$/i;
 
 /**
  * Whether a SQL Server batch ended since token `start`: a line with GO, or one
@@ -1506,9 +1522,9 @@ function hasBatchEnd(state: ParserState, start: number): boolean {
     const token = state.tokens[index];
     if (token.type === "SYMBOL" && token.value === "(") depth++;
     if (token.type === "SYMBOL" && token.value === ")") depth--;
-    if (depth > 0 || BEFORE_NAME.test(state.tokens[index - 1]?.value ?? "")) continue;
-    if (token.type !== "IDENTIFIER" || !/^(?:GO|EXEC|EXECUTE)$/i.test(token.value)) continue;
-    if (state.input[token.position] !== token.value[0]) continue; // in quotes
+    if (depth > 0 || token.type !== "IDENTIFIER" || !/^(?:GO|EXEC|EXECUTE)$/i.test(token.value) || isQuoted(state, token)) continue;
+    const previous = state.tokens[index - 1];
+    if (previous && BEFORE_NAME.test(previous.value) && !isQuoted(state, previous)) continue;
     if (!/(?:^|[\r\n])[ \t]*$/.test(state.input.slice(Math.max(0, token.position - 200), token.position))) continue;
     const afterWord = token.position + token.value.length;
     if (token.value.length > 2 || /^[ \t]*\d*[ \t]*(?:\r|\n|--|$)/.test(state.input.slice(afterWord, afterWord + 200))) return true;
@@ -1756,35 +1772,71 @@ function resolveRelations(state: ParserState): Relation[] {
   return resolved;
 }
 
+const NO_SCHEMA: CurrentSchema = { names: [], isDatabase: false };
+const MAX_SEARCH_PATH = 20;
+
 /**
- * Reads the rest of `SET search_path = app, public` or `USE shop` after its
- * first word. Dumps of older PostgreSQL versions and of several MySQL databases
- * name the schema only there.
+ * Reads the rest of a statement such as `SET search_path = app, public` or
+ * `USE shop` after its first word. Dumps of older PostgreSQL versions and of
+ * several MySQL databases name the schema only there.
  */
 function readCurrentSchema(state: ParserState, first: Token): void {
-  const word = first.value.toUpperCase();
-  if (word === "USE") {
-    const database = isRecoveryStatementStart(state) ? null : readIdentifier(state);
-    if (database) state.currentSchema = normName(database);
-    return;
-  }
-  if (word !== "SET") return;
-  if (matchWord(state, "SESSION") || matchWord(state, "LOCAL")) advance(state);
-  if (!matchWord(state, "SEARCH_PATH")) return;
-  advance(state);
-  if (!expectSymbol(state, "=") && !matchWord(state, "TO")) return;
-  if (matchWord(state, "TO")) advance(state);
-  state.currentSchema = "";
-  do {
-    const literal = readSqlStringLiteral(state, false);
-    if (literal === null && (matchKeyword(state, "DEFAULT") || isRecoveryStatementStart(state))) return;
-    const name = literal ?? readIdentifier(state);
-    // "$user" is the schema of the signed-in role, which usually does not exist.
-    if (name && name !== "$user") {
-      state.currentSchema = normName(name);
+  switch (first.value.toUpperCase()) {
+    case "USE": {
+      if (isRecoveryStatementStart(state)) return;
+      if (/^(?:DATABASE|SCHEMA)$/i.test(peek(state)?.value ?? "") && state.tokens[state.pos + 1]?.type === "IDENTIFIER") advance(state);
+      const database = readTableName(state);
+      if (database) state.current = { names: [normName(database.name)], isDatabase: true };
       return;
     }
-  } while (expectSymbol(state, ","));
+    case "RESET":
+      if (matchWord(state, "SEARCH_PATH") || matchWord(state, "ALL")) state.current = NO_SCHEMA;
+      return;
+    case "COMMIT":
+    case "END":
+    case "ROLLBACK":
+      state.current = state.currentAfterCommit ?? state.current;
+      state.currentAfterCommit = null;
+      return;
+    case "SET": {
+      const isLocal = matchWord(state, "LOCAL");
+      if (isLocal || matchWord(state, "SESSION")) advance(state);
+      const names = readSearchPath(state);
+      if (!names) return;
+      state.currentAfterCommit = isLocal ? state.currentAfterCommit ?? state.current : null;
+      state.current = { names, isDatabase: false };
+    }
+  }
+}
+
+/** The schemas in `search_path { = | TO } …` or `SCHEMA '…'`. Null for another setting. */
+function readSearchPath(state: ParserState): string[] | null {
+  if (matchWord(state, "SCHEMA")) {
+    advance(state);
+    const schema = readSqlStringLiteral(state, false);
+    return schema === null ? null : [normName(schema)];
+  }
+  if (!matchWord(state, "SEARCH_PATH")) return null;
+  advance(state);
+  if (matchWord(state, "TO")) advance(state);
+  else if (!expectSymbol(state, "=")) return null;
+  const names: string[] = [];
+  do {
+    const literal = readSqlStringLiteral(state, false);
+    if (literal === null && (matchKeyword(state, "DEFAULT") || isRecoveryStatementStart(state))) break;
+    const name = literal ?? readIdentifier(state);
+    // "$user" is the schema of the signed-in role, which usually does not exist.
+    if (name && name !== "$user") names.push(normName(name));
+  } while (names.length < MAX_SEARCH_PATH && expectSymbol(state, ","));
+  return names;
+}
+
+/** A command of the psql client, such as `\c shop`, ends with its line. */
+function skipPsqlCommand(state: ParserState, first: Token): boolean {
+  if (first.position === 0 || state.input[first.position - 1] !== "\\") return false;
+  const lineEnd = state.input.indexOf("\n", first.position);
+  while (state.pos < state.tokens.length && (lineEnd < 0 || state.tokens[state.pos].position < lineEnd)) state.pos++;
+  return true;
 }
 
 export function parse(tokens: Token[], input: string): {
@@ -1802,7 +1854,8 @@ export function parse(tokens: Token[], input: string): {
     pos: 0,
     entities: [],
     tablesByName: new Map(),
-    currentSchema: "",
+    current: NO_SCHEMA,
+    currentAfterCommit: null,
     entityById: new Map(),
     columnByNormName: new Map(),
     columnIndex: new Map(),
@@ -1900,6 +1953,7 @@ export function parse(tokens: Token[], input: string): {
 
     // unknown statement - warn and skip
     const t = advance(state)!;
+    if (skipPsqlCommand(state, t)) continue;
     readCurrentSchema(state, t);
     if (t.type === "KEYWORD" && !["SET", "NO", "ACTION", "CASCADE", "RESTRICT"].includes(t.value.toUpperCase())) {
       state.warnings.push({

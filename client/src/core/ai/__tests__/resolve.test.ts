@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { resolveAISuggestions } from "../resolve";
+import { getRelationFlow } from "../../model/graph";
+import { createSuggestedRelation, resolveAISuggestions } from "../resolve";
 import { createEntity, createColumn } from "../../model/factory";
 import type { AIRelationSuggestion } from "../types";
 import type { Relation } from "../../model/types";
@@ -158,5 +159,22 @@ describe("resolveAISuggestions", () => {
     const result = resolveAISuggestions([suggestion], [ent1, ent2, target], existing);
     expect(result[0].unresolvable).toBe(false);
     expect(result[0].duplicate).toBe(false);
+  });
+});
+
+describe("createSuggestedRelation", () => {
+  it.each(["N:1", "1:N"] as const)("keeps the direction of %s, also after a change to 1:1", (cardinality) => {
+    const { users, userIdCol, orders, orderUserIdCol } = buildEntities();
+    const suggestion = makeSuggestion(cardinality === "N:1" ? {} : {
+      sourceEntityName: users.name, sourceColumnName: userIdCol.name,
+      targetEntityName: orders.name, targetColumnName: orderUserIdCol.name, cardinality,
+    });
+    const relation = createSuggestedRelation(resolveAISuggestions([suggestion], [users, orders], [])[0]);
+    expect(relation.source).toBe("ai");
+    for (const changed of [relation, { ...relation, cardinality: "1:1" as const }]) {
+      expect(getRelationFlow(changed, { entities: [users, orders], relations: [] })).toMatchObject({
+        parentEntityId: users.id, childEntityId: orders.id, childColumnId: orderUserIdCol.id,
+      });
+    }
   });
 });
