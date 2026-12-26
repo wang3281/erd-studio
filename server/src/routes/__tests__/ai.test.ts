@@ -1557,6 +1557,7 @@ test("#47: sanitizeUrlForLog strips embedded credentials and query strings from 
     "https://litellm.internal:4000/v1/chat/completions",
   );
   assert.equal(sanitizeUrlForLog("not a url"), "<invalid-url>");
+  assert.equal(sanitizeUrlForLog("alice:supersecret@litellm.internal:4000/v1"), "<invalid-url>");
 
   const originalFetch = globalThis.fetch;
   const loggedLines: string[] = [];
@@ -1604,5 +1605,45 @@ test("#47: sanitizeUrlForLog strips embedded credentials and query strings from 
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();
+  }
+});
+
+test("a LiteLLM request that cannot be sent logs neither the URL credentials nor the API key", async () => {
+  // The real fetch: its own error messages are what must not reach the log.
+  const cases = [
+    { litellmBaseUrl: "http://alice:supersecret@127.0.0.1:19999/v1", litellmApiKey: "sk-secret-key" },
+    { litellmBaseUrl: "http://127.0.0.1:1/v1", litellmApiKey: "sk-secret-key\nsecond-line" },
+    { litellmBaseUrl: "http://127.0.0.1:1/v1", litellmApiKey: "sk-secret-key" },
+  ];
+  for (const options of cases) {
+    const loggedLines: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _encoding, callback) {
+        loggedLines.push(String(chunk));
+        callback();
+      },
+    });
+    const app = Fastify({ logger: { level: "info", stream: logStream } });
+    registerAuth(app, { editPassword: EDIT_PASSWORD, adminPassword: ADMIN_PASSWORD, editorSessionStore });
+    registerAIRoutes(app, options);
+    try {
+      const res = await app.inject({
+        method: "POST",
+        url: "/ai/chat/completions",
+        headers: {
+          host: "localhost:3001",
+          origin: "http://localhost:3001",
+          cookie: `erd-editor-session=${ADMIN_SESSION_TOKEN}`,
+        },
+        payload: { messages: [{ role: "user", content: "hello" }] },
+      });
+      assert.equal(res.statusCode, 502);
+      const combined = loggedLines.join("\n");
+      assert.match(combined, /LiteLLM upstream error/);
+      assert.match(combined, /"reason":\{"name":"TypeError"/);
+      assert.doesNotMatch(combined, /alice|supersecret|sk-secret-key|second-line/);
+    } finally {
+      await app.close();
+    }
   }
 });

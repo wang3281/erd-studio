@@ -41,6 +41,7 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 | `DB_PATH` | `./erd.db` | SQLite 데이터베이스 경로 |
 | `HOST` | `127.0.0.1` | listen 주소 |
 | `PORT` | `3001` | listen port |
+| `TRUST_PROXY` | `loopback` | `X-Forwarded-*` 헤더를 믿을 리버스 프록시. 주소, `10.0.0.0/8` 같은 범위, `loopback`, `linklocal`, `uniquelocal`을 쉼표로 구분해 적거나, 아무것도 믿지 않으려면 `false` |
 | `AI_PROVIDER` | `litellm` | `litellm` 또는 loopback 전용 `codex` |
 | `LITELLM_BASE_URL` | 미설정 | OpenAI 호환 upstream |
 | `LITELLM_API_KEY` | 미설정 | upstream 인증정보 |
@@ -54,7 +55,17 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 | `GITHUB_OAUTH_CLIENT_SECRET` | 미설정 | GitHub OAuth secret |
 | `LOG_LEVEL` | `info` | Fastify log level |
 
-운영 모드는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다. 비밀번호가 `.env.example`의 `[SET_LOCALLY]` 그대로이면 어떤 모드에서도 시작되지 않습니다.
+운영 모드는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다. 비밀번호가 `.env.example`의 `[SET_LOCALLY]` 그대로이면 어떤 모드에서도 시작되지 않습니다. `AI_PROVIDER=litellm`이면 `LITELLM_BASE_URL`이 `http(s)` 주소가 아니거나 사용자 이름·비밀번호를 포함할 때, `LITELLM_API_KEY`에 공백이나 줄바꿈이 있을 때도 시작되지 않습니다.
+
+### 리버스 프록시 뒤에서 실행하기
+
+로그인 시도는 접속 주소별로 제한하므로 서버가 실제 주소를 알아야 합니다. 기본값은 nginx 템플릿처럼 같은 컴퓨터에 있는 프록시에 맞습니다. 프록시가 다른 컨테이너나 다른 서버에 있으면 `TRUST_PROXY`에 그 주소를 적으세요. 적지 않으면 모든 사람이 한 주소로 세어져서, 누군가 비밀번호를 몇 번 틀리면 모두 1분 동안 로그인하지 못합니다.
+
+### 제한
+
+- 틀린 비밀번호는 IPv4 주소 또는 IPv6 `/64`마다 1분에 10번, IPv6 `/48`마다 1분에 50번까지입니다.
+- `PUT /api/projects/:name`은 8MiB까지, 다른 요청은 훨씬 작은 크기만 받습니다. 본문을 읽기 전에 출처와 세션을 확인합니다.
+- 요청 하나는 120초 안에 모두 도착해야 합니다.
 
 ## 실행과 검증
 

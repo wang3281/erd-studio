@@ -1,4 +1,5 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import rateLimit from "@fastify/rate-limit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
   AuthenticatedUser,
@@ -44,12 +45,61 @@ export function cookieNameFor(baseName: string, secureCookie: boolean | undefine
 }
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_MAX_ATTEMPTS = 10;
+/** Per IPv6 /48, which is what one site often gets and can move around in. */
+const LOGIN_MAX_ATTEMPTS_PER_NETWORK = 50;
+/** Each comparison holds a core for tens of milliseconds, so only a few run at a time. */
+const LOGIN_MAX_CONCURRENT_HASHES = 2;
+const LOGIN_MAX_WAITING_HASHES = 40;
 const DEFAULT_LOGIN_RATE_LIMIT_MAX_ENTRIES = 10_000;
 const COMPARE_KDF_SALT = randomBytes(32);
 const COMPARE_KDF_KEYLEN = 32;
 
 function derivePasswordDigest(value: string): Buffer {
   return scryptSync(Buffer.from(value, "utf8"), COMPARE_KDF_SALT, COMPARE_KDF_KEYLEN);
+}
+
+function derivePasswordDigestAsync(value: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(Buffer.from(value, "utf8"), COMPARE_KDF_SALT, COMPARE_KDF_KEYLEN, (err, digest) => {
+      if (err) reject(err);
+      else resolve(digest);
+    });
+  });
+}
+
+/** Runs a few tasks at a time and keeps the rest waiting. Null when too many wait already. */
+export function createTaskGate(maxRunning: number, maxWaiting: number) {
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async function run<T>(task: () => Promise<T>): Promise<T | null> {
+    if (running < maxRunning) {
+      running += 1;
+    } else {
+      if (waiting.length >= maxWaiting) return null;
+      // The task that ends hands its place over, so `running` stays as it is.
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    }
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
+/**
+ * The key that rate limits count a client under. An IPv6 client can use every
+ * address of its /64, so the whole block counts as one.
+ */
+export function clientAddressKey(ip: string | undefined): string {
+  return rateLimit.normalizeIP(ip || "unknown", 64);
+}
+
+function clientNetworkKey(ip: string | undefined): string | null {
+  const key = rateLimit.normalizeIP(ip || "unknown", 48);
+  return key.includes(":") ? key : null;
 }
 
 // timing-safe 문자열 비교. 프로세스별 랜덤 솔트 기반 scrypt KDF 다이제스트를
@@ -135,7 +185,13 @@ export function createLoginRateLimiter({
     attempts.delete(ip);
   }
 
-  return { check, isBlocked, reset, size: () => attempts.size };
+  /** Takes back one `check`, for an attempt that should not count. */
+  function release(ip: string): void {
+    const entry = attempts.get(ip);
+    if (entry && entry.count > 0) entry.count -= 1;
+  }
+
+  return { check, isBlocked, release, reset, size: () => attempts.size };
 }
 
 export function createSessionToken(): string {
@@ -252,6 +308,22 @@ export function ensureSameOriginRequest(req: FastifyRequest, reply: FastifyReply
   return false;
 }
 
+// Route hooks for `onRequest`, which runs before the request body is read. A
+// request that is refused here never gets its body parsed.
+export function sameOriginOnly(appBaseUrl?: string) {
+  return async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return reply;
+  };
+}
+
+export async function editorsOnly(req: FastifyRequest, reply: FastifyReply) {
+  if (!ensureEditor(req, reply)) return reply;
+}
+
+export async function aiUsersOnly(req: FastifyRequest, reply: FastifyReply) {
+  if (!ensureAIAccess(req, reply)) return reply;
+}
+
 export function registerAuth(
   app: FastifyInstance,
   {
@@ -271,6 +343,11 @@ export function registerAuth(
     windowMs: LOGIN_WINDOW_MS,
     maxAttempts: LOGIN_MAX_ATTEMPTS,
   });
+  const networkRateLimiter = createLoginRateLimiter({
+    windowMs: LOGIN_WINDOW_MS,
+    maxAttempts: LOGIN_MAX_ATTEMPTS_PER_NETWORK,
+  });
+  const hashGate = createTaskGate(LOGIN_MAX_CONCURRENT_HASHES, LOGIN_MAX_WAITING_HASHES);
   const editPasswordDigest = derivePasswordDigest(editPassword);
   const adminPasswordDigest = adminPassword ? derivePasswordDigest(adminPassword) : null;
   app.decorateRequest("isEditor", false);
@@ -278,7 +355,8 @@ export function registerAuth(
   app.decorateRequest("currentUser", null);
   app.decorateRequest("currentAIAccessGrant", null);
 
-  app.addHook("preHandler", async (req) => {
+  // Before the body is read, so that routes can refuse a request without parsing it.
+  app.addHook("onRequest", async (req) => {
     req.isEditor = false;
     req.isAdmin = false;
     req.currentUser = null;
@@ -306,24 +384,39 @@ export function registerAuth(
     req.currentAIAccessGrant = authStore.getAIAccessGrantForUser(user.id);
   });
 
-  app.post("/auth/login", { bodyLimit: 4096 }, async (req, reply) => {
-    if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
+  app.post("/auth/login", { bodyLimit: 4096, onRequest: sameOriginOnly(appBaseUrl) }, async (req, reply) => {
     const body = req.body as { password?: unknown } | null;
     if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.password !== "string") {
       return reply.code(400).send({ ok: false, error: "password required" });
     }
-    if (loginRateLimiter.isBlocked(req.ip)) {
+    const password = body.password;
+    // Counted before the comparison, so that requests sent at the same moment
+    // get no more guesses than ones sent in a row.
+    const address = clientAddressKey(req.ip);
+    const network = clientNetworkKey(req.ip);
+    if (!loginRateLimiter.check(address) || (network !== null && !networkRateLimiter.check(network))) {
       return reply.code(429).send({ ok: false, error: "too many login attempts" });
     }
-    const candidateDigest = derivePasswordDigest(body.password);
+    const releaseAttempt = () => {
+      loginRateLimiter.release(address);
+      if (network !== null) networkRateLimiter.release(network);
+    };
+    const candidateDigest = await hashGate(() => derivePasswordDigestAsync(password));
+    if (!candidateDigest) {
+      releaseAttempt();
+      reply.header("Retry-After", "2");
+      return reply.code(503).send({ ok: false, error: "too many logins at the moment; please retry" });
+    }
     let role: EditorRole | null = null;
     if (adminPasswordDigest && timingSafeEqual(candidateDigest, adminPasswordDigest)) {
-      loginRateLimiter.reset(req.ip);
       role = "admin";
     } else if (timingSafeEqual(candidateDigest, editPasswordDigest)) {
       role = "editor";
     }
     if (role) {
+      releaseAttempt();
+      // Not for an editor, who could otherwise go on guessing the admin password.
+      if (role === "admin") loginRateLimiter.reset(address);
       const previousToken = readCookies(req).get(editorSessionCookieName);
       if (previousToken) {
         editorSessionStore.deleteEditorSessionByHash(hashSessionToken(previousToken));
@@ -339,14 +432,10 @@ export function registerAuth(
       }));
       return { ok: true, role };
     }
-    if (!loginRateLimiter.check(req.ip)) {
-      return reply.code(429).send({ ok: false, error: "too many login attempts" });
-    }
     return reply.code(401).send({ ok: false, error: "invalid password" });
   });
 
-  app.post("/auth/editor/logout", async (req, reply) => {
-    if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
+  app.post("/auth/editor/logout", { onRequest: sameOriginOnly(appBaseUrl) }, async (req, reply) => {
     const token = readCookies(req).get(editorSessionCookieName);
     if (token) editorSessionStore.deleteEditorSessionByHash(hashSessionToken(token));
     reply.header("set-cookie", serializeCookie(editorSessionCookieName, "", {

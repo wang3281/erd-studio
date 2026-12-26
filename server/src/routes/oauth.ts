@@ -7,7 +7,7 @@ import {
   DEFAULT_SESSION_COOKIE_NAME,
   cookieNameFor,
   createSessionToken,
-  ensureSameOriginRequest,
+  sameOriginOnly,
   hashSessionToken,
   hasAIAccess,
   isActiveAIAccessGrant,
@@ -226,10 +226,9 @@ export function registerOAuthRoutes(app: FastifyInstance, opts: OAuthRouteOption
     editorRole: req.isAdmin ? "admin" : req.isEditor ? "editor" : null,
   }));
 
-  app.post("/auth/logout", async (req, reply) => {
+  app.post("/auth/logout", { onRequest: sameOriginOnly(opts.appBaseUrl) }, async (req, reply) => {
     const token = getSessionToken(req, sessionCookieName);
     const editorToken = getSessionToken(req, editorSessionCookieName);
-    if (!ensureSameOriginRequest(req, reply, opts.appBaseUrl)) return;
     if (token) opts.authStore.deleteSessionByHash(hashSessionToken(token));
     if (editorToken) opts.editorSessionStore?.deleteEditorSessionByHash(hashSessionToken(editorToken));
     reply.header("set-cookie", [

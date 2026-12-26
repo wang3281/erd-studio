@@ -47,6 +47,9 @@ function createMemoryDb(): ProjectStore {
     getProject(name: string): ProjectRow | null {
       return rows.get(name) ?? null;
     },
+    hasProject(name: string): boolean {
+      return rows.has(name);
+    },
     upsertProject(
       name: string,
       schemaJson: string,

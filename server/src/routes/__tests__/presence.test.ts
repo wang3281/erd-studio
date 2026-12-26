@@ -30,7 +30,7 @@ async function withApp(
   const app = Fastify({ logger: false });
   const { authStore, ...presence } = options;
   registerAuth(app, { editPassword: "pw", editorSessionStore, authStore });
-  registerPresenceRoutes(app, presence);
+  registerPresenceRoutes(app, { projectExists: () => true, ...presence });
   try {
     await run(app);
   } finally {
@@ -130,6 +130,50 @@ test("a signed-in account name wins over a nickname and its email stays private"
     });
     assert.equal(members[0]?.name, "Real Name");
     assert.equal(raw.includes("private@example.com"), false);
+  });
+});
+
+test("presence is kept for saved projects only", async () => {
+  const saved = new Set(["shop"]);
+  await withApp({ readAccess: "public", projectExists: (name) => saved.has(name) }, async (app) => {
+    assert.equal((await beat(app, { clientId: ALICE }, { headers: ORIGIN })).status, 200);
+    assert.equal((await beat(app, { clientId: ALICE }, { headers: ORIGIN, project: "made-up" })).status, 404);
+    // The room goes with its project.
+    saved.delete("shop");
+    assert.equal((await beat(app, { clientId: BOB }, { headers: ORIGIN })).status, 404);
+    saved.add("shop");
+    assert.equal((await beat(app, { clientId: BOB }, { headers: ORIGIN })).members.length, 1);
+  });
+});
+
+test("viewers cannot keep an editor out of a full project", async () => {
+  let clock = 0;
+  await withApp({ readAccess: "public", maxMembersPerProject: 3, now: () => ++clock }, async (app) => {
+    for (let i = 0; i < 4; i++) await beat(app, { clientId: `viewer-number-000${i}` }, { headers: ORIGIN });
+    const first = await beat(app, { clientId: ALICE });
+    assert.deepEqual(first.members.map(({ role }) => role).sort(), ["editor", "viewer", "viewer"]);
+    assert.equal(first.members.some(({ self }) => self), true);
+    await beat(app, { clientId: BOB });
+    const third = await beat(app, { clientId: "carol-client-0001" });
+    assert.deepEqual(third.members.map(({ role }) => role), ["editor", "editor", "editor"]);
+    // Editors do not push each other out.
+    const fourth = await beat(app, { clientId: "dave-client-00001" });
+    assert.equal(fourth.members.length, 3);
+    assert.equal(fourth.members.some(({ self }) => self), false);
+  });
+});
+
+test("viewers from one address share a limit over all projects", async () => {
+  await withApp({ readAccess: "public", maxViewersPerAddress: 2 }, async (app) => {
+    await beat(app, { clientId: ALICE }, { headers: ORIGIN });
+    await beat(app, { clientId: ALICE }, { headers: ORIGIN, project: "warehouse" });
+    const refused = await beat(app, { clientId: BOB }, { headers: ORIGIN, project: "third" });
+    assert.deepEqual({ status: refused.status, members: refused.members }, { status: 200, members: [] });
+    // A place that is already taken stays, and editors are not counted.
+    assert.equal((await beat(app, { clientId: ALICE }, { headers: ORIGIN })).members.length, 1);
+    assert.equal((await beat(app, { clientId: BOB })).members.length, 2);
+    await beat(app, { clientId: ALICE, leave: true }, { headers: ORIGIN, project: "warehouse" });
+    assert.equal((await beat(app, { clientId: BOB }, { headers: ORIGIN, project: "third" })).members.length, 1);
   });
 });
 

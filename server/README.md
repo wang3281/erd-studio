@@ -39,6 +39,7 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 | `DB_PATH` | `./erd.db` | SQLite database path |
 | `HOST` | `127.0.0.1` | Listen address |
 | `PORT` | `3001` | Listen port |
+| `TRUST_PROXY` | `loopback` | Reverse proxies whose `X-Forwarded-*` headers are believed: addresses, ranges such as `10.0.0.0/8`, `loopback`, `linklocal` or `uniquelocal`, separated by commas, or `false` for none |
 | `AI_PROVIDER` | `litellm` | `litellm` or loopback-only `codex` |
 | `LITELLM_BASE_URL` | unset | OpenAI-compatible upstream |
 | `LITELLM_API_KEY` | unset | Upstream credential |
@@ -52,7 +53,17 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 | `GITHUB_OAUTH_CLIENT_SECRET` | unset | GitHub OAuth secret |
 | `LOG_LEVEL` | `info` | Fastify log level |
 
-Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`.
+Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`. With `AI_PROVIDER=litellm` it also refuses a `LITELLM_BASE_URL` that is not `http(s)` or that contains a user name or password, and a `LITELLM_API_KEY` with spaces or line breaks.
+
+### Behind a reverse proxy
+
+Login attempts are limited per client address, so the server has to know the real one. The default fits a proxy on the same machine, like the nginx template. When the proxy runs in another container or on another host, set `TRUST_PROXY` to its address. Otherwise everybody counts as one client, and a few wrong passwords lock all of them out for a minute.
+
+### Limits
+
+- Ten wrong passwords a minute per IPv4 address or IPv6 `/64`, and fifty per IPv6 `/48`.
+- `PUT /api/projects/:name` takes up to 8 MiB, other requests much less. The origin and the session are checked before a body is read.
+- A request must arrive completely within 120 seconds.
 
 ## Run and verify
 

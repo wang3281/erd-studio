@@ -5,7 +5,7 @@
 ERD Studio가 알파 단계에서 지원하는 배포 구성은 HTTPS reverse proxy 뒤에 정적 Vite 빌드와 Fastify/SQLite 프로세스 1개를 두는 방식입니다.
 
 1. `client/`를 빌드하고 `client/dist/`를 nginx document root로 배포합니다.
-2. `server/`를 빌드하고 loopback에서 비특권 서비스로 실행합니다.
+2. `server/`를 빌드하고 loopback에서 비특권 서비스로 실행합니다. 프록시를 같은 컴퓨터에 둘 수 없다면 `TRUST_PROXY`에 그 주소를 적습니다. [리버스 프록시 뒤에서 실행하기](../server/README.ko.md#리버스-프록시-뒤에서-실행하기)를 참고하세요.
 3. SQLite 데이터베이스는 소스 트리 밖에 저장하고 서비스 계정만 접근할 수 있도록 권한을 설정합니다. systemd unit은 `/var/lib/erd`에만 쓸 수 있으므로 함께 쓸 때는 `DB_PATH=/var/lib/erd/erd.db`를 지정합니다.
 4. `NODE_ENV=production`, HTTPS `APP_BASE_URL`, `COOKIE_SECURE=true`를 설정합니다.
 5. 저장된 모든 스키마를 의도적으로 공개하는 경우가 아니라면 `PROJECT_READ_ACCESS=private`을 유지합니다.
