@@ -3,27 +3,8 @@ import type { Point } from "./routing";
 
 const ROUTE_MARGIN = 24;
 const COLLISION_PADDING = 12;
-/** World units. About the size of a table card, so that a cell holds few of them. */
-const CELL_SIZE = 400;
-/** Tables that cover more cells than this are compared with every line instead. */
-const MAX_CELLS_PER_TABLE = 64;
-/** Cells are numbered up to this in each direction. Coordinates in a project stay far below it. */
-const MAX_CELL = 2 ** 25;
-
-interface Rect {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
-
-/** Cell numbers a span covers, both included. */
-interface CellRange {
-  x0: number;
-  x1: number;
-  y0: number;
-  y1: number;
-}
+/** Neighbouring strips share a first, coarse selection of tables. */
+const EDGES_PER_GROUP = 64;
 
 /**
  * The tables that lines have to go around, prepared once for a whole set of
@@ -35,9 +16,29 @@ export interface Obstacles {
   find(entityId: string): Entity | undefined;
   /** Whether a line runs into a table other than the two it connects. */
   blocks(points: readonly Point[], sourceId: string, targetId: string): boolean;
-  /** Free stretches between tables where a long line could run, in ascending order. */
-  lanes(axis: "x" | "y"): readonly number[];
+  /**
+   * Free stretches between tables where a long line could run, in ascending
+   * order. Only those that can be reached straight from both corners.
+   */
+  lanes(axis: "x" | "y", corners: readonly [Point, Point], sourceId: string, targetId: string): number[];
 }
+
+/** A table as seen by lines in one direction: `low` to `high` across them, `start` to `end` along them. */
+interface Span {
+  id: string;
+  low: number;
+  high: number;
+  start: number;
+  end: number;
+}
+
+/** How far a line can go both ways before it runs into a table. Neither end is part of it. */
+interface Reach {
+  min: number;
+  max: number;
+}
+
+type FindReach = (position: number, from: number, sourceId: string, targetId: string) => Reach;
 
 export function createObstacles(entities: readonly Entity[]): Obstacles {
   const byId = new Map<string, Entity>();
@@ -45,84 +46,118 @@ export function createObstacles(entities: readonly Entity[]): Obstacles {
     if (!byId.has(entity.id)) byId.set(entity.id, entity);
   }
 
-  const rects = entities.map(toExpandedRect);
-  const cells = new Map<number, number[]>();
-  const oversized: number[] = [];
-  rects.forEach((rect, index) => {
-    const range = getCellRange(rect.left, rect.right, rect.top, rect.bottom);
-    if (countCells(range) > MAX_CELLS_PER_TABLE) {
-      oversized.push(index);
-      return;
-    }
-    for (let x = range.x0; x <= range.x1; x++) {
-      for (let y = range.y0; y <= range.y1; y++) {
-        const key = getCellKey(x, y);
-        const cell = cells.get(key);
-        if (cell) cell.push(index);
-        else cells.set(key, [index]);
-      }
-    }
-  });
+  const alongX: Span[] = [];
+  const alongY: Span[] = [];
+  for (const { id, position, width, height } of entities) {
+    const left = position.x - COLLISION_PADDING;
+    const right = position.x + width + COLLISION_PADDING;
+    const top = position.y - COLLISION_PADDING;
+    const bottom = position.y + height + COLLISION_PADDING;
+    // Nothing runs into a table without a usable position and size.
+    if (!(left <= right && top <= bottom)) continue;
+    alongX.push({ id, low: top, high: bottom, start: left, end: right });
+    alongY.push({ id, low: left, high: right, start: top, end: bottom });
+  }
+  const findReachX = createReachFinder(alongX);
+  const findReachY = createReachFinder(alongY);
+  const allLanes = { x: findLanes(entities, "x"), y: findLanes(entities, "y") };
 
-  const isAnyHit = (candidates: Iterable<number>, a: Point, b: Point, sourceId: string, targetId: string): boolean => {
-    for (const index of candidates) {
-      if (!segmentIntersectsRect(a, b, rects[index])) continue;
-      const { id } = entities[index];
-      if (id !== sourceId && id !== targetId) return true;
-    }
-    return false;
-  };
-
-  const isSegmentBlocked = (a: Point, b: Point, sourceId: string, targetId: string): boolean => {
-    const range = getCellRange(Math.min(a.x, b.x), Math.max(a.x, b.x), Math.min(a.y, b.y), Math.max(a.y, b.y));
-    // A line across a very spread out diagram passes more cells than there are tables.
-    if (countCells(range) > entities.length) return isAnyHit(rects.keys(), a, b, sourceId, targetId);
-    for (let x = range.x0; x <= range.x1; x++) {
-      for (let y = range.y0; y <= range.y1; y++) {
-        const cell = cells.get(getCellKey(x, y));
-        if (cell && isAnyHit(cell, a, b, sourceId, targetId)) return true;
-      }
-    }
-    return isAnyHit(oversized, a, b, sourceId, targetId);
-  };
-
-  const lanes = new Map<"x" | "y", number[]>();
   return {
     find: (entityId) => byId.get(entityId),
     blocks(points, sourceId, targetId) {
       for (let i = 0; i < points.length - 1; i++) {
-        if (isSegmentBlocked(points[i], points[i + 1], sourceId, targetId)) return true;
+        const a = points[i];
+        const b = points[i + 1];
+        if (a.y === b.y) {
+          const { min, max } = findReachX(a.y, a.x, sourceId, targetId);
+          if (b.x <= min || b.x >= max) return true;
+        } else if (a.x === b.x) {
+          const { min, max } = findReachY(a.x, a.y, sourceId, targetId);
+          if (b.y <= min || b.y >= max) return true;
+        }
       }
       return false;
     },
-    lanes(axis) {
-      let found = lanes.get(axis);
-      if (!found) {
-        found = findLanes(entities, axis);
-        lanes.set(axis, found);
-      }
-      return found;
+    lanes(axis, corners, sourceId, targetId) {
+      const [first, second] = corners.map(({ x, y }) => axis === "x"
+        ? findReachX(y, x, sourceId, targetId)
+        : findReachY(x, y, sourceId, targetId));
+      const min = Math.max(first.min, second.min);
+      const max = Math.min(first.max, second.max);
+      const lanes = allLanes[axis];
+      return lanes.slice(countWhile(lanes, (lane) => lane <= min), countWhile(lanes, (lane) => lane < max));
     },
   };
 }
 
-function getCellRange(left: number, right: number, top: number, bottom: number): CellRange {
-  return {
-    x0: Math.floor(left / CELL_SIZE),
-    x1: Math.floor(right / CELL_SIZE),
-    y0: Math.floor(top / CELL_SIZE),
-    y1: Math.floor(bottom / CELL_SIZE),
+/** The same tables twice, by where they start and by where they end. */
+interface Crossed {
+  byStart: readonly Span[];
+  byEnd: readonly Span[];
+}
+
+/**
+ * In the strip between two neighbouring table edges every line meets the same
+ * tables. They are looked up once for a strip and kept in order.
+ */
+function createReachFinder(spans: readonly Span[]): FindReach {
+  const edges = [...new Set(spans.flatMap(({ low, high }) => [low, high]))].sort((a, b) => a - b);
+  const all: Crossed = {
+    byStart: [...spans].sort((a, b) => a.start - b.start),
+    byEnd: [...spans].sort((a, b) => a.end - b.end),
+  };
+  const groups = new Map<number, Crossed>();
+  const strips = new Map<number, Crossed>();
+
+  const getStrip = (position: number): Crossed => {
+    const passed = countWhile(edges, (edge) => edge <= position);
+    // A line exactly on an edge also meets the tables that end there.
+    const stripIndex = edges[passed - 1] === position ? passed * 2 - 1 : passed * 2;
+    let strip = strips.get(stripIndex);
+    if (!strip) {
+      const groupIndex = Math.floor(passed / EDGES_PER_GROUP);
+      let group = groups.get(groupIndex);
+      if (!group) {
+        const first = groupIndex * EDGES_PER_GROUP;
+        group = selectCrossed(all, edges[first - 1] ?? -Infinity, edges[first + EDGES_PER_GROUP] ?? Infinity);
+        groups.set(groupIndex, group);
+      }
+      strip = selectCrossed(group, position, position);
+      strips.set(stripIndex, strip);
+    }
+    return strip;
+  };
+
+  return (position, from, sourceId, targetId) => {
+    const { byStart, byEnd } = getStrip(position);
+    const isOther = ({ id }: Span) => id !== sourceId && id !== targetId;
+    let next = countWhile(byStart, ({ start }) => start <= from);
+    let previous = countWhile(byEnd, ({ end }) => end < from) - 1;
+    const isInTables = next > previous + 1;
+    if (isInTables && byStart.some((span) => span.start <= from && span.end >= from && isOther(span))) {
+      return { min: from, max: from };
+    }
+    while (next < byStart.length && !isOther(byStart[next])) next++;
+    while (previous >= 0 && !isOther(byEnd[previous])) previous--;
+    return { min: byEnd[previous]?.end ?? -Infinity, max: byStart[next]?.start ?? Infinity };
   };
 }
 
-/** Infinity for a span that is backwards, too far out, or has no numbers. */
-function countCells({ x0, x1, y0, y1 }: CellRange): number {
-  const isUsable = x0 <= x1 && y0 <= y1 && Math.max(-x0, x1, -y0, y1) < MAX_CELL;
-  return isUsable ? (x1 - x0 + 1) * (y1 - y0 + 1) : Infinity;
+function selectCrossed({ byStart, byEnd }: Crossed, from: number, to: number): Crossed {
+  const isCrossed = ({ low, high }: Span) => low <= to && high >= from;
+  return { byStart: byStart.filter(isCrossed), byEnd: byEnd.filter(isCrossed) };
 }
 
-function getCellKey(x: number, y: number): number {
-  return (x + MAX_CELL) * (MAX_CELL * 2) + y + MAX_CELL;
+/** How many items at the start of a list fit, when all that fit come first. */
+function countWhile<T>(items: readonly T[], fits: (item: T) => boolean): number {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (fits(items[middle])) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 function findLanes(entities: readonly Entity[], axis: "x" | "y"): number[] {
@@ -145,30 +180,4 @@ function findLanes(entities: readonly Entity[], axis: "x" | "y"): number[] {
 
   return candidates.filter((candidate, index) =>
     index === 0 || candidate !== candidates[index - 1]);
-}
-
-function toExpandedRect(entity: Entity): Rect {
-  return {
-    left: entity.position.x - COLLISION_PADDING,
-    right: entity.position.x + entity.width + COLLISION_PADDING,
-    top: entity.position.y - COLLISION_PADDING,
-    bottom: entity.position.y + entity.height + COLLISION_PADDING,
-  };
-}
-
-function segmentIntersectsRect(a: Point, b: Point, rect: Rect): boolean {
-  const minX = Math.min(a.x, b.x);
-  const maxX = Math.max(a.x, b.x);
-  const minY = Math.min(a.y, b.y);
-  const maxY = Math.max(a.y, b.y);
-
-  if (a.y === b.y) {
-    return a.y >= rect.top && a.y <= rect.bottom && maxX >= rect.left && minX <= rect.right;
-  }
-
-  if (a.x === b.x) {
-    return a.x >= rect.left && a.x <= rect.right && maxY >= rect.top && minY <= rect.bottom;
-  }
-
-  return false;
 }

@@ -5,7 +5,7 @@ import { createInitialState } from "../../state/reducer";
 import type { AppState } from "../../state/types";
 import { useDiagram } from "../../diagram/useDiagram";
 import { CanvasView } from "../CanvasView";
-import { createColumn, createEntity } from "../../core/model/factory";
+import { createColumn, createEntity, createRelation } from "../../core/model/factory";
 
 function Canvas({ state }: { state: AppState }) {
   const diagram = useDiagram(state);
@@ -64,5 +64,26 @@ describe("CanvasView 빈 상태 버튼 권한", () => {
     expect(html).toMatch(/<canvas[^>]*tabindex="0"/);
     expect(html).not.toContain('tabindex="-1"');
     expect(html).not.toMatch(/<button[^>]*>Table users<\/button>/);
+  });
+
+  it("puts each table of a large schema in one piece of text, with its columns and relations", () => {
+    const state = createInitialState();
+    const entities = Array.from({ length: 201 }, (_, i) => createEntity({
+      name: `t${i}`,
+      columns: [createColumn({ name: "id", type: "INT" }), createColumn({ name: "parent_id", type: "INT" })],
+    }));
+    const relations = [0, 1, 1].map((target) => createRelation({
+      sourceEntityId: entities[2].id,
+      sourceColumnId: entities[2].columns[1].id,
+      targetEntityId: entities[target].id,
+      targetColumnId: entities[target].columns[0].id,
+      cardinality: "N:1",
+    }));
+    const html = renderCanvas({ ...state, schema: { ...state.schema, entities, relations } });
+    const outline = html.slice(html.indexOf('aria-label="ER diagram schema contents"')).split("</nav>")[0];
+
+    expect(outline.match(/<li>/g)).toHaveLength(201);
+    expect(outline).toContain("<li>Table t1, 2 columns: id INT, parent_id INT</li>");
+    expect(outline).toContain("<li>Table t2, 2 columns: id INT, parent_id INT. Relations to t0, t1</li>");
   });
 });

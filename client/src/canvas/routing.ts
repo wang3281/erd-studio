@@ -285,15 +285,19 @@ function tryRouteWithSides(
   }
 
   const isHorizontal = srcSide === "left" || srcSide === "right";
-  const detours = obstacles.lanes(isHorizontal ? "y" : "x").map((lane) => {
+  let best: { points: Point[]; cost: number } | null = null;
+  // A detour leaves and arrives like the direct route, so it has the same first and last corner.
+  const corners: [Point, Point] = [direct[1], direct[direct.length - 2]];
+  for (const lane of obstacles.lanes(isHorizontal ? "y" : "x", corners, srcEntity.id, tgtEntity.id)) {
     const points = isHorizontal
       ? buildHorizontalDetour(srcPt, tgtPt, srcSide, tgtSide, lane)
       : buildVerticalDetour(srcPt, tgtPt, srcSide, tgtSide, lane);
-    return { points, cost: routeCost(points, occupiedLanes) };
-  });
-  // Cheapest first, because looking for tables in the way is what takes time.
-  detours.sort((a, b) => a.cost - b.cost);
-  return detours.find(({ points }) => !obstacles.blocks(points, srcEntity.id, tgtEntity.id))?.points ?? null;
+    const cost = routeCost(points, occupiedLanes);
+    // The first of several that cost the same is kept.
+    if (best && best.cost <= cost) continue;
+    if (!obstacles.blocks(points, srcEntity.id, tgtEntity.id)) best = { points, cost };
+  }
+  return best?.points ?? null;
 }
 
 function routeCost(points: Point[], occupiedLanes: OccupiedLanes): number {

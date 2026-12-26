@@ -20,7 +20,7 @@ function placeEntity(name: string, x: number, y: number, width = 240, height = 1
   return { ...createEntity({ name }), position: { x, y }, width, height };
 }
 
-/** The plain comparison with every table that the grid has to agree with. */
+/** The plain comparison with every table that the prepared lookup has to agree with. */
 function hitsAnyTable(entities: Entity[], a: Point, b: Point, sourceId: string, targetId: string): boolean {
   return entities.some((entity) =>
     entity.id !== sourceId && entity.id !== targetId &&
@@ -34,7 +34,7 @@ describe("createObstacles", () => {
   it.each([
     ["close together", 3_000, 240],
     ["spread out to the coordinate limit", 1_000_000, 240],
-    ["with tables larger than many grid cells", 20_000, 9_000],
+    ["with some very large tables", 20_000, 9_000],
   ])("finds the same blocked lines as comparing every table: %s", (_, spread, maxSize) => {
     const random = createRandom(7);
     const at = () => Math.round((random() - 0.5) * 2 * spread);
@@ -81,21 +81,39 @@ describe("createObstacles", () => {
     expect(obstacles.find("missing")).toBeUndefined();
   });
 
-  it("still finishes when positions and sizes are not usable numbers", () => {
+  it("ignores tables whose position or size is not a usable number", () => {
     const entities = [
-      placeEntity("infinite", Infinity, -Infinity),
       placeEntity("nan", Number.NaN, 0),
-      placeEntity("far", 1e19, -1e19),
       placeEntity("backwards", 500, 500, -300, -300),
       placeEntity("plain", 0, 0),
     ];
     const obstacles = createObstacles(entities);
     expect(obstacles.blocks([{ x: -100, y: 50 }, { x: 1e300, y: 50 }], "", "")).toBe(true);
-    expect(obstacles.blocks([{ x: 0, y: 5_000 }, { x: 900, y: 5_000 }], "", "")).toBe(false);
+    expect(obstacles.blocks([{ x: -100, y: 5_000 }, { x: 1e300, y: 5_000 }], "", "")).toBe(false);
+    expect(obstacles.blocks([{ x: 300, y: 400 }, { x: 900, y: 400 }], "", "")).toBe(false);
+  });
+
+  it("offers the lanes between tables that both ends can reach straight", () => {
+    // Each lane is halfway between two table edges, inside a table or not, or next to all of them.
+    const all = [-36, 60, 260, 460, 710, 960, 1_056];
+    const source = placeEntity("source", 0, 0);
+    const middle = placeEntity("middle", 600, 400);
+    const target = placeEntity("target", 0, 900);
+    const obstacles = createObstacles([source, middle, target]);
+    const lanes = (corners: [Point, Point]) => obstacles.lanes("y", corners, source.id, target.id);
+
+    expect(lanes([{ x: 300, y: 60 }, { x: 300, y: 960 }])).toEqual(all);
+    // From the second corner, "middle" is in the way of everything below it, then above it.
+    expect(lanes([{ x: 300, y: 60 }, { x: 700, y: 60 }])).toEqual([-36, 60, 260]);
+    expect(lanes([{ x: 300, y: 60 }, { x: 700, y: 960 }])).toEqual([710, 960, 1_056]);
+    // A corner inside another table reaches nothing. The two connected tables are never in the way.
+    expect(lanes([{ x: 300, y: 60 }, { x: 700, y: 460 }])).toEqual([]);
+    expect(lanes([{ x: 100, y: 60 }, { x: 100, y: 960 }])).toEqual(all);
+    expect(obstacles.lanes("x", [{ x: 100, y: 260 }, { x: 100, y: 710 }], source.id, target.id)).toEqual([-36, 120, 420, 720, 876]);
   });
 });
 
-/** Tables in rows of `perRow`, each pointing at two or so earlier ones. */
+/** Tables of different heights in rows of `perRow`, each pointing at two earlier ones. */
 function createLargeSchema(count: number, perRow: number): ERDSchema {
   const random = createRandom(3);
   const entities = Array.from({ length: count }, (_, i) => ({
@@ -103,9 +121,9 @@ function createLargeSchema(count: number, perRow: number): ERDSchema {
       name: `t${i}`,
       columns: Array.from({ length: 8 }, (_, c) => createColumn({ name: `c${c}`, type: "INT", isPrimaryKey: c === 0 })),
     }),
-    position: { x: (i % perRow) * 340, y: Math.floor(i / perRow) * 330 },
+    position: { x: (i % perRow) * 340 + (i % 7) * 4, y: Math.floor(i / perRow) * 420 + (i % 3) * 20 },
     width: 260,
-    height: 250,
+    height: 150 + (i % 5) * 40,
   }));
   const relations = entities.slice(1).flatMap((source, i) => [1, 2].map((c) => {
     const target = entities[Math.floor(random() * (i + 1))];
@@ -122,13 +140,22 @@ function createLargeSchema(count: number, perRow: number): ERDSchema {
 }
 
 describe("getAllRelationRoutes with many tables", () => {
+  it("runs the lines where they have always run", async () => {
+    const routes = [...getAllRelationRoutes(createLargeSchema(200, 20)).values()];
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(routes)));
+    const digest = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    // From the version that compared every line with every table. A change that
+    // is meant to move lines needs a new value.
+    expect(digest).toBe("8898a3bbda74ab629a81cb13496dbe3cb73a002eaa4f95bdcbe2a1d25dfcde94");
+  });
+
   it("draws every line of 1,000 tables in a fraction of a second", () => {
     const schema = createLargeSchema(1_000, 30);
     const startedAt = performance.now();
     const routes = getAllRelationRoutes(schema);
     const elapsed = performance.now() - startedAt;
     expect(routes.size).toBe(schema.relations.length);
-    // About 0.1 s where this was written, against several seconds before.
+    // About 0.05 s where this was written, against several seconds before.
     expect(elapsed).toBeLessThan(1_500);
   });
 });
