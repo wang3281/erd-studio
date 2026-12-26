@@ -431,7 +431,8 @@ function drawFlowBadge(
       const anchor = getPolylinePoint(points, position);
       if (!anchor) return null;
       const bounds = { x: anchor.x - width / 2, y: anchor.y - height / 2, width, height };
-      if (occupied.some((other) => rectsOverlap(expandBounds(bounds, 3), other))) continue;
+      const claimed = expandBounds(bounds, 3);
+      if (occupied.some((other) => rectsOverlap(claimed, other))) continue;
       ctx.beginPath();
       ctx.roundRect(bounds.x, bounds.y, width, height, height / 2);
       // Opaque even when the badge is faint, or the line would run through the text.

@@ -1,5 +1,6 @@
 import type { ERDSchema, Entity, Relation } from "../core/model/types";
 import { ROW_HEIGHT, getHeaderHeight } from "./constants";
+import { createObstacles, type Obstacles } from "./obstacles";
 
 /** The parts of a schema that geometry needs; also satisfied by a display projection. */
 type DiagramSchema = Pick<ERDSchema, "entities" | "relations">;
@@ -9,8 +10,6 @@ export const ENDPOINT_OFFSET_STEP = 8;
 export const EDGE_LANE_GAP = 8;
 export const LANE_OCCUPANCY_PENALTY = 60;
 
-const ROUTE_MARGIN = 24;
-const COLLISION_PADDING = 12;
 const SELF_LOOP_SIZE = 48;
 const MAX_ENDPOINT_SPREAD = ROW_HEIGHT - 8;
 
@@ -27,14 +26,12 @@ export interface RouteResult {
   points: Point[];
 }
 
-interface Rect {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-}
+/** How many lines already run in each lane, by lane number. */
+type OccupiedLanes = Record<MiddleSegment["orientation"], Map<number, number>>;
 
-type OccupiedLanes = Map<string, number>;
+function createOccupiedLanes(): OccupiedLanes {
+  return { horizontal: new Map(), vertical: new Map() };
+}
 
 export function chooseSides(srcEntity: Entity, tgtEntity: Entity): { srcSide: Side; tgtSide: Side } {
   const srcCx = srcEntity.position.x + srcEntity.width / 2;
@@ -75,16 +72,17 @@ export function getConnectionPoint(entity: Entity, colIdx: number, side: Side): 
 
 export function getAllRelationRoutes(schema: DiagramSchema): Map<string, RouteResult> {
   const routes = new Map<string, RouteResult>();
-  const occupiedLanes: OccupiedLanes = new Map();
+  const occupiedLanes = createOccupiedLanes();
+  const obstacles = createObstacles(schema.entities);
   for (const rel of schema.relations) {
-    const r = getRelationRoute(rel, schema, occupiedLanes);
+    const r = getRelationRoute(rel, schema, occupiedLanes, obstacles);
     if (r) {
       routes.set(rel.id, r);
       recordRouteLanes(r.points, occupiedLanes);
     }
   }
-  applyEndpointOffsets(routes, schema);
-  nudgeOverlappingMidSegments(routes, schema);
+  applyEndpointOffsets(routes, schema, obstacles);
+  nudgeOverlappingMidSegments(routes, schema, obstacles);
   return routes;
 }
 
@@ -97,14 +95,15 @@ interface EndpointRef {
 export function applyEndpointOffsets(
   routes: Map<string, RouteResult>,
   schema: DiagramSchema,
+  obstacles: Obstacles = createObstacles(schema.entities),
 ): void {
   const groups = new Map<string, EndpointRef[]>();
 
   for (const rel of schema.relations) {
     const route = routes.get(rel.id);
     if (!route) continue;
-    const srcEntity = schema.entities.find((e) => e.id === rel.sourceEntityId);
-    const tgtEntity = schema.entities.find((e) => e.id === rel.targetEntityId);
+    const srcEntity = obstacles.find(rel.sourceEntityId);
+    const tgtEntity = obstacles.find(rel.targetEntityId);
     if (!srcEntity || !tgtEntity) continue;
     const srcColIdx = srcEntity.columns.findIndex((c) => c.id === rel.sourceColumnId);
     const tgtColIdx = tgtEntity.columns.findIndex((c) => c.id === rel.targetColumnId);
@@ -143,6 +142,7 @@ export function applyEndpointOffsets(
 export function nudgeOverlappingMidSegments(
   routes: Map<string, RouteResult>,
   schema: DiagramSchema,
+  obstacles: Obstacles = createObstacles(schema.entities),
 ): void {
   const groups = new Map<string, Array<{ rel: Relation; route: RouteResult; segment: MiddleSegment }>>();
 
@@ -171,9 +171,7 @@ export function nudgeOverlappingMidSegments(
 
       const candidate = route.points.map((point) => ({ ...point }));
       shiftMiddleSegment(candidate, segment, offset);
-      const blockers = schema.entities.filter((entity) =>
-        entity.id !== rel.sourceEntityId && entity.id !== rel.targetEntityId);
-      if (polylineHitsEntities(candidate, blockers)) continue;
+      if (obstacles.blocks(candidate, rel.sourceEntityId, rel.targetEntityId)) continue;
       route.points = candidate;
     }
   }
@@ -216,15 +214,15 @@ function shiftEndpoint(route: RouteResult, which: "src" | "tgt", side: Side, off
 export function getRelationRoute(
   rel: Relation,
   schema: DiagramSchema,
-  occupiedLanes: OccupiedLanes = new Map(),
+  occupiedLanes: OccupiedLanes = createOccupiedLanes(),
+  obstacles: Obstacles = createObstacles(schema.entities),
 ): RouteResult | null {
-  const srcEntity = schema.entities.find((e) => e.id === rel.sourceEntityId);
-  const tgtEntity = schema.entities.find((e) => e.id === rel.targetEntityId);
+  const srcEntity = obstacles.find(rel.sourceEntityId);
+  const tgtEntity = obstacles.find(rel.targetEntityId);
   if (!srcEntity || !tgtEntity) return null;
 
   const srcColIdx = srcEntity.columns.findIndex((c) => c.id === rel.sourceColumnId);
   const tgtColIdx = tgtEntity.columns.findIndex((c) => c.id === rel.targetColumnId);
-  const blockers = schema.entities.filter((e) => e.id !== srcEntity.id && e.id !== tgtEntity.id);
 
   if (srcEntity.id === tgtEntity.id) {
     return buildSelfRelationRoute(srcEntity, srcColIdx, tgtColIdx);
@@ -236,8 +234,7 @@ export function getRelationRoute(
     tgtEntity,
     srcColIdx,
     tgtColIdx,
-    blockers,
-    schema.entities,
+    obstacles,
     primarySides.srcSide,
     primarySides.tgtSide,
     occupiedLanes,
@@ -252,8 +249,7 @@ export function getRelationRoute(
     tgtEntity,
     srcColIdx,
     tgtColIdx,
-    blockers,
-    schema.entities,
+    obstacles,
     secondarySides.srcSide,
     secondarySides.tgtSide,
     occupiedLanes,
@@ -275,8 +271,7 @@ function tryRouteWithSides(
   tgtEntity: Entity,
   srcColIdx: number,
   tgtColIdx: number,
-  blockers: Entity[],
-  entities: Entity[],
+  obstacles: Obstacles,
   srcSide: Side,
   tgtSide: Side,
   occupiedLanes: OccupiedLanes,
@@ -285,27 +280,35 @@ function tryRouteWithSides(
   const tgtPt = getConnectionPoint(tgtEntity, tgtColIdx, tgtSide);
   const direct = buildDirectRoute(srcPt, tgtPt, srcSide, tgtSide);
 
-  if (!polylineHitsEntities(direct, blockers)) {
+  if (!obstacles.blocks(direct, srcEntity.id, tgtEntity.id)) {
     return direct;
   }
 
-  const isHorizontal = srcSide === "left" || srcSide === "right";
-  const detours = findLaneCandidates(entities, isHorizontal ? "y" : "x").map((lane) =>
-    isHorizontal
-      ? buildHorizontalDetour(srcPt, tgtPt, srcSide, tgtSide, lane)
-      : buildVerticalDetour(srcPt, tgtPt, srcSide, tgtSide, lane),
-  );
-  const validDetours = detours.filter((points) => !polylineHitsEntities(points, blockers));
-  if (validDetours.length === 0) {
+  // A detour leaves and arrives like the direct route, so it has the same first and last corner.
+  const corners: [Point, Point] = [direct[1], direct[direct.length - 2]];
+  if (
+    obstacles.blocks([srcPt, corners[0]], srcEntity.id, tgtEntity.id) ||
+    obstacles.blocks([corners[1], tgtPt], srcEntity.id, tgtEntity.id)
+  ) {
     return null;
   }
 
-  validDetours.sort((a, b) => routeCost(a, occupiedLanes) - routeCost(b, occupiedLanes));
-  return validDetours[0];
-}
-
-function routeCost(points: Point[], occupiedLanes: OccupiedLanes): number {
-  return polylineLength(points) + LANE_OCCUPANCY_PENALTY * occupiedNeighborCount(points, occupiedLanes);
+  const isHorizontal = srcSide === "left" || srcSide === "right";
+  let best: { points: Point[]; cost: number; lane: number } | null = null;
+  for (const lane of obstacles.lanes(isHorizontal ? "y" : "x", corners, srcEntity.id, tgtEntity.id)) {
+    const points = isHorizontal
+      ? buildHorizontalDetour(srcPt, tgtPt, srcSide, tgtSide, lane)
+      : buildVerticalDetour(srcPt, tgtPt, srcSide, tgtSide, lane);
+    const length = polylineLength(points);
+    // The lanes that follow are at least as long, apart from rounding.
+    if (best && length > best.cost + 1) break;
+    const cost = length + LANE_OCCUPANCY_PENALTY * occupiedNeighborCount(points, occupiedLanes);
+    // Of several that cost the same, the topmost or leftmost lane is used.
+    if (best && (cost > best.cost || (cost === best.cost && lane > best.lane))) continue;
+    // Both corners reach every lane, so only the part along the lane can be blocked.
+    if (!obstacles.blocks([points[2], points[3]], srcEntity.id, tgtEntity.id)) best = { points, cost, lane };
+  }
+  return best?.points ?? null;
 }
 
 function occupiedNeighborCount(points: Point[], occupiedLanes: OccupiedLanes): number {
@@ -316,7 +319,7 @@ function occupiedNeighborCount(points: Point[], occupiedLanes: OccupiedLanes): n
     : Math.round(segment.start.x / EDGE_LANE_GAP);
   let count = 0;
   for (const neighbor of [lane - 1, lane, lane + 1]) {
-    count += occupiedLanes.get(`${segment.orientation}:${neighbor}`) ?? 0;
+    count += occupiedLanes[segment.orientation].get(neighbor) ?? 0;
   }
   return count;
 }
@@ -327,8 +330,8 @@ function recordRouteLanes(points: Point[], occupiedLanes: OccupiedLanes): void {
   const lane = segment.orientation === "horizontal"
     ? Math.round(segment.start.y / EDGE_LANE_GAP)
     : Math.round(segment.start.x / EDGE_LANE_GAP);
-  const key = `${segment.orientation}:${lane}`;
-  occupiedLanes.set(key, (occupiedLanes.get(key) ?? 0) + 1);
+  const lanes = occupiedLanes[segment.orientation];
+  lanes.set(lane, (lanes.get(lane) ?? 0) + 1);
 }
 
 interface MiddleSegment {
@@ -368,28 +371,6 @@ function shiftMiddleSegment(points: Point[], segment: MiddleSegment, offset: num
     points[segment.index] = { x: start.x + offset, y: start.y };
     points[segment.index + 1] = { x: end.x + offset, y: end.y };
   }
-}
-
-function findLaneCandidates(entities: Entity[], axis: "x" | "y"): number[] {
-  if (entities.length === 0) {
-    return [];
-  }
-
-  const edges = entities.flatMap((entity) => axis === "y"
-    ? [entity.position.y - COLLISION_PADDING, entity.position.y + entity.height + COLLISION_PADDING]
-    : [entity.position.x - COLLISION_PADDING, entity.position.x + entity.width + COLLISION_PADDING]);
-  edges.sort((a, b) => a - b);
-
-  const candidates = [edges[0] - ROUTE_MARGIN];
-  for (let i = 0; i < edges.length - 1; i++) {
-    if (edges[i + 1] - edges[i] > ROUTE_MARGIN * 2) {
-      candidates.push((edges[i] + edges[i + 1]) / 2);
-    }
-  }
-  candidates.push(edges[edges.length - 1] + ROUTE_MARGIN);
-
-  return candidates.filter((candidate, index) =>
-    index === 0 || candidate !== candidates[index - 1]);
 }
 
 function flipSides(srcEntity: Entity, tgtEntity: Entity, srcSide: Side): { srcSide: Side; tgtSide: Side } {
@@ -518,46 +499,6 @@ function buildVerticalDetour(srcPt: Point, tgtPt: Point, srcSide: Side, tgtSide:
     { x: tgtPt.x, y: ty },
     tgtPt,
   ];
-}
-
-function polylineHitsEntities(points: Point[], entities: Entity[]): boolean {
-  const rects = entities.map(toExpandedRect);
-
-  for (let i = 0; i < points.length - 1; i++) {
-    for (const rect of rects) {
-      if (segmentIntersectsRect(points[i], points[i + 1], rect)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-function toExpandedRect(entity: Entity): Rect {
-  return {
-    left: entity.position.x - COLLISION_PADDING,
-    right: entity.position.x + entity.width + COLLISION_PADDING,
-    top: entity.position.y - COLLISION_PADDING,
-    bottom: entity.position.y + entity.height + COLLISION_PADDING,
-  };
-}
-
-function segmentIntersectsRect(a: Point, b: Point, rect: Rect): boolean {
-  const minX = Math.min(a.x, b.x);
-  const maxX = Math.max(a.x, b.x);
-  const minY = Math.min(a.y, b.y);
-  const maxY = Math.max(a.y, b.y);
-
-  if (a.y === b.y) {
-    return a.y >= rect.top && a.y <= rect.bottom && maxX >= rect.left && minX <= rect.right;
-  }
-
-  if (a.x === b.x) {
-    return a.x >= rect.left && a.x <= rect.right && maxY >= rect.top && minY <= rect.bottom;
-  }
-
-  return false;
 }
 
 function polylineLength(points: Point[]): number {

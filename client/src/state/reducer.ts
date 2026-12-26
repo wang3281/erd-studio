@@ -4,7 +4,7 @@ import { createSchema } from "../core/model/factory";
 import { recalcEntityDimensions } from "../canvas/measure";
 import { layoutByDomain } from "../core/layout/domain";
 import { loadThemePreference } from "./preferences";
-import { DEFAULT_VIEW, pruneView, resetView } from "./view";
+import { changeView, DEFAULT_VIEW, pruneView, resetView } from "./view";
 
 /** Recalc width+height for all entities in a schema. */
 function recalcAllEntities(schema: ERDSchema): ERDSchema {
@@ -284,7 +284,7 @@ function reduceCore(state: AppState, action: Action): AppState {
     }
 
     case "SET_VIEW":
-      return { ...state, view: { ...state.view, ...action.changes } };
+      return { ...state, view: changeView(state.view, action.changes) };
 
     case "SET_SELECTION":
       return { ...state, selection: action.selection };

@@ -62,7 +62,7 @@ Login attempts are limited per client address, so the server has to know the rea
 ### Limits
 
 - Ten wrong passwords a minute per IPv4 address or IPv6 `/64`, and fifty per IPv6 `/48`.
-- `PUT /api/projects/:name` takes a body of up to 8 MiB. The project in it can have up to 5,000,000 bytes as JSON without spaces. Other requests take much less. The origin and the session are checked before a body is read.
+- `PUT /api/projects/:name` takes a body of up to 17 MB. The project in it can have up to 16,000,000 bytes as JSON without spaces. Other requests take much less. The origin and the session are checked before a body is read.
 - A request must arrive completely within 120 seconds.
 
 ## Run and verify

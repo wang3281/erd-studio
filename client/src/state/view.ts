@@ -17,6 +17,19 @@ export function resetView(view: ViewState): ViewState {
 }
 
 /**
+ * Keeps the list of hidden tables when a new one has the same content, such as
+ * another empty one from resetting the view. All lines are drawn up again
+ * whenever that list changes.
+ */
+export function changeView(view: ViewState, changes: Partial<ViewState>): ViewState {
+  const { hiddenEntityIds } = view;
+  const next = { ...view, ...changes };
+  const isSame = next.hiddenEntityIds.length === hiddenEntityIds.length &&
+    next.hiddenEntityIds.every((id, index) => id === hiddenEntityIds[index]);
+  return isSame ? { ...next, hiddenEntityIds } : next;
+}
+
+/**
  * Drop what refers to tables or domains that are gone, for example after undoing
  * an import. Otherwise a filter that matches nothing keeps the explorer empty.
  * Returns the same object when there is nothing to drop.

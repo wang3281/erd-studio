@@ -14,9 +14,9 @@ interface PutBody {
   expectedUpdatedAt?: unknown;
 }
 
-const DEFAULT_MAX_SCHEMA_BYTES = 5_000_000;
-/** Room for the rest of the request and for the white space of indented JSON. */
-const MIN_PROJECT_BODY_LIMIT = 8 * 1024 * 1024;
+/** Room for 2,000 tables with 40,000 columns and a short comment on each. */
+const DEFAULT_MAX_SCHEMA_BYTES = 16_000_000;
+/** Room for the rest of the request. Its JSON should be compact, as the client sends it. */
 const PROJECT_BODY_HEADROOM = 1024 * 1024;
 
 export const NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
@@ -198,7 +198,7 @@ export function registerProjectRoutes(
     "/projects/:name",
     {
       // A body this large is only taken from a signed-in editor.
-      bodyLimit: Math.max(MIN_PROJECT_BODY_LIMIT, maxSchemaBytes + PROJECT_BODY_HEADROOM),
+      bodyLimit: maxSchemaBytes + PROJECT_BODY_HEADROOM,
       onRequest: [sameOriginOnly(appBaseUrl), editorsOnly],
     },
     async (req, reply) => {

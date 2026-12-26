@@ -4,7 +4,11 @@ import type {
   Cardinality, Column, ERDSchema, Entity, EntityStatus, ReferentialAction, Relation,
 } from "../model/types";
 
-export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+/**
+ * What the server saves (16 MB) has to come back from its own JSON export, whose
+ * line breaks and indentation add up to about 7 MB at the limits below.
+ */
+export const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
 
 const MAX_COORDINATE = 1_000_000;
 const MAX_ENTITY_DIMENSION = 100_000;
@@ -14,10 +18,10 @@ const MAX_VIEWPORT_ZOOM = 1_000;
 // What can be added to a diagram: by import, or in the editor. Work that the app
 // stored itself is opened whatever its size, because versions before
 // 0.1.0-alpha.3 had no such limits.
-const MAX_ENTITIES = 1_000;
+const MAX_ENTITIES = 2_000;
 export const MAX_COLUMNS_PER_ENTITY = 500;
-const MAX_TOTAL_COLUMNS = 20_000;
-const MAX_RELATIONS = 5_000;
+const MAX_TOTAL_COLUMNS = 40_000;
+const MAX_RELATIONS = 10_000;
 
 const HEADER_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ENTITY_STATUS_VALUES = new Set<EntityStatus>(["new", "existing", "modified", "deprecated"]);
@@ -38,6 +42,13 @@ export class StorageAuthError extends Error {
   constructor(message = "editor permission required") {
     super(message);
     this.name = "StorageAuthError";
+  }
+}
+
+export class StorageSizeError extends Error {
+  constructor(message = "project is too large for the server") {
+    super(message);
+    this.name = "StorageSizeError";
   }
 }
 
@@ -213,6 +224,7 @@ export async function saveProject(schema: ERDSchema, options?: SaveProjectOption
     const message = typeof data?.error === "string" && data.error.length > 0 ? data.error : undefined;
     throw new StorageConflictError(currentUpdatedAt, message);
   }
+  if (res.status === 413) throw new StorageSizeError();
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`Failed to save project (${res.status}): ${text}`);
@@ -268,7 +280,9 @@ export async function deleteProject(name: string): Promise<void> {
 }
 
 export function exportToJSON(schema: ERDSchema): string {
-  return JSON.stringify(schema, null, 2);
+  const readable = JSON.stringify(schema, null, 2);
+  // Without the spaces a very large project is about a quarter smaller, and can be imported again.
+  return new Blob([readable]).size > MAX_IMPORT_FILE_BYTES ? JSON.stringify(schema) : readable;
 }
 
 export function importFromJSON(
@@ -292,7 +306,7 @@ export function importFromJSON(
 
 function fileSizeLimitError(limitBytes: number): string {
   return limitBytes === MAX_IMPORT_FILE_BYTES
-    ? "File exceeds the 5 MB size limit"
+    ? "File exceeds the 25 MB size limit"
     : `File exceeds the ${limitBytes} byte size limit`;
 }
 

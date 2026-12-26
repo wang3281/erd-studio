@@ -74,26 +74,30 @@ test("a request without a session is refused before its body is read", { timeout
   });
 });
 
-test("the rest of a refused body can still be sent, as a proxy does", { timeout: 10_000 }, async () => {
+test("the rest of a refused body can still be sent, as a proxy does", { timeout: 20_000 }, async () => {
   await withServer({}, async ({ app }) => {
+    const cookie = String((await login(app, "203.0.113.1", "edit-password")).headers["set-cookie"]).split(";")[0];
     await app.listen({ port: 0, host: "127.0.0.1" });
     const { port } = app.server.address() as AddressInfo;
-    const body = Buffer.alloc(4_000_000, " ");
-    const socket = connect(port, "127.0.0.1");
-    await new Promise<void>((resolve, reject) => {
-      socket.on("error", reject);
-      socket.once("close", () => reject(new Error("the server hung up before the body was sent")));
-      socket.once("data", (answer) => {
-        assert.match(answer.toString(), /^HTTP\/1\.1 401 /);
-        setTimeout(() => socket.write(body.subarray(1_000), (error) => (error ? reject(error) : resolve())), 50);
+    // Over the 17 MB that saving a project takes, so that an editor is refused too.
+    const body = Buffer.alloc(18_000_000, " ");
+    for (const { session, status } of [{ session: [], status: 401 }, { session: [`Cookie: ${cookie}`], status: 413 }]) {
+      const socket = connect(port, "127.0.0.1");
+      await new Promise<void>((resolve, reject) => {
+        socket.on("error", reject);
+        socket.once("close", () => reject(new Error(`the server hung up before the body was sent (${status})`)));
+        socket.once("data", (answer) => {
+          assert.match(answer.toString(), new RegExp(`^HTTP/1\\.1 ${status} `));
+          setTimeout(() => socket.write(body.subarray(1_000), (error) => (error ? reject(error) : resolve())), 50);
+        });
+        socket.write([
+          "PUT /api/projects/shop HTTP/1.1", "Host: localhost:3001", `Origin: ${ORIGIN}`, "Connection: close", ...session,
+          "Content-Type: application/json", `Content-Length: ${body.length}`, "", "",
+        ].join("\r\n"));
+        socket.write(body.subarray(0, 1_000));
       });
-      socket.write([
-        "PUT /api/projects/shop HTTP/1.1", "Host: localhost:3001", `Origin: ${ORIGIN}`, "Connection: close",
-        "Content-Type: application/json", `Content-Length: ${body.length}`, "", "",
-      ].join("\r\n"));
-      socket.write(body.subarray(0, 1_000));
-    });
-    socket.destroy();
+      socket.destroy();
+    }
   });
 });
 
@@ -102,6 +106,9 @@ test("the connection ends after the answer when the client asks for it", { timeo
     await app.listen({ port: 0, host: "127.0.0.1" });
     const { port } = app.server.address() as AddressInfo;
     const put = `PUT /api/projects/shop HTTP/1.1\r\nHost: localhost:3001\r\nOrigin: ${ORIGIN}\r\nContent-Type: application/json\r\nConnection: close`;
+    // Over the limit of every request but two.
+    const logout = put.replace("PUT /api/projects/shop", "POST /api/auth/editor/logout");
+    const large = "x".repeat(70_000);
     for (const [status, head, ...body] of [
       [404, "GET /nope HTTP/1.1\r\nHost: localhost\r\nConnection: close"],
       [404, "POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0"],
@@ -109,6 +116,8 @@ test("the connection ends after the answer when the client asks for it", { timeo
       [401, `${put}\r\nContent-Length: 2`, "{}"],
       [401, `${put.replace("HTTP/1.1", "HTTP/1.0")}\r\nContent-Length: 2`, "{", "}"],
       [401, `${put}\r\nTransfer-Encoding: chunked`, "2\r\n{}\r\n", "0\r\n\r\n"],
+      [413, `${logout}\r\nContent-Length: 70001`, large, "x"],
+      [413, `${logout}\r\nTransfer-Encoding: chunked`, `${large.length.toString(16)}\r\n${large}\r\n`, "0\r\n\r\n"],
     ] as const) {
       const answer = await new Promise<string>((resolve, reject) => {
         const socket = connect(port, "127.0.0.1");
@@ -122,6 +131,30 @@ test("the connection ends after the answer when the client asks for it", { timeo
       assert.match(answer, new RegExp(`^HTTP/1\\.1 ${status} `), head);
       if (body.length === 0) assert.match(answer, /^connection: close\r$/im, head);
     }
+  });
+});
+
+test("a connection goes on after a body that was too large", { timeout: 10_000 }, async () => {
+  await withServer({}, async ({ app }) => {
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    const answers = await new Promise<string>((resolve, reject) => {
+      const socket = connect(port, "127.0.0.1");
+      let received = "";
+      const send = (head: string) => socket.write(`${head}\r\nHost: localhost:3001\r\n\r\n`);
+      socket.on("error", reject);
+      socket.on("close", () => resolve(received));
+      socket.on("data", (chunk) => {
+        const isFirst = received === "";
+        received += chunk.toString();
+        if (!isFirst) return;
+        socket.write("x".repeat(69_000));
+        send("GET /healthz HTTP/1.1\r\nConnection: close");
+      });
+      send(`POST /api/auth/editor/logout HTTP/1.1\r\nOrigin: ${ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: 70000`);
+      socket.write("x".repeat(1_000));
+    });
+    assert.deepEqual(answers.match(/HTTP\/1\.1 \d+/g), ["HTTP/1.1 413", "HTTP/1.1 200"]);
   });
 });
 

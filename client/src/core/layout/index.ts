@@ -8,6 +8,9 @@ export interface LayoutOptions {
   maxColumnsPerRow: number;
 }
 
+/** Leaves room for the box and the label of another domain, with the same gap as between two domains. */
+const GAP_BELOW_DIAGRAM = 176;
+
 const DEFAULT_OPTIONS: LayoutOptions = {
   startX: 80,
   startY: 80,
@@ -72,16 +75,24 @@ export function findEmptyPosition(entities: Entity[], candidate?: Pick<Entity, "
     entity.position.x < position.x + width && entity.position.x + entity.width > position.x &&
     entity.position.y < position.y + height && entity.position.y + entity.height > position.y
   );
-  if (Number.isFinite(preferred.x) && Number.isFinite(preferred.y) && isFree(preferred)) {
-    return preferred;
-  }
-
   let maxBottom = -Infinity;
+  let maxRight = -Infinity;
+  let minLeft = Infinity;
   for (const entity of entities) {
     const bottom = entity.position.y + entity.height;
-    if (Number.isFinite(bottom) && bottom > maxBottom) {
-      maxBottom = bottom;
+    const right = entity.position.x + entity.width;
+    if (Number.isFinite(bottom) && bottom > maxBottom) maxBottom = bottom;
+    if (Number.isFinite(right) && right > maxRight) maxRight = right;
+    if (Number.isFinite(entity.position.x) && entity.position.x < minLeft) minLeft = entity.position.x;
+  }
+
+  if (Number.isFinite(preferred.x) && Number.isFinite(preferred.y)) {
+    // The next place in a grid is never lower than the first row below it. Where
+    // tables are arranged in another way, as by domain, it can be far below them all.
+    if (preferred.y > maxBottom + opts.gapY) {
+      return continueLastRow(entities, width, maxRight, isFree) ?? { x: minLeft, y: maxBottom + GAP_BELOW_DIAGRAM };
     }
+    if (isFree(preferred)) return preferred;
   }
   if (!Number.isFinite(maxBottom)) {
     return { x: opts.startX, y: opts.startY };
@@ -110,6 +121,23 @@ export function findEmptyPosition(entities: Entity[], candidate?: Pick<Entity, "
   }
   const fallbackY = maxBottom + opts.gapY;
   return { x: opts.startX, y: Number.isFinite(fallbackY) ? fallbackY : opts.startY };
+}
+
+/**
+ * The place to the right of the last table, if that table is in a row of its own
+ * below all others and there is room up to the right edge of the diagram.
+ */
+function continueLastRow(
+  entities: Entity[],
+  width: number,
+  maxRight: number,
+  isFree: (position: { x: number; y: number }) => boolean,
+): { x: number; y: number } | null {
+  const last = entities[entities.length - 1];
+  const { y } = last.position;
+  const x = last.position.x + last.width + DEFAULT_OPTIONS.gapX;
+  const isLastRow = entities.every((entity) => entity.position.y === y || entity.position.y + entity.height < y);
+  return isLastRow && x + width <= maxRight && isFree({ x, y }) ? { x, y } : null;
 }
 
 function computeColumnWidths(entities: Entity[], maxColumnsPerRow: number): number[] {

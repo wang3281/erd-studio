@@ -277,7 +277,7 @@ test("T2-F15-05: proxy-stripped ETag fallback updates validator to v2 and still 
   }
 });
 
-test("T2-F15-06 (Headless Chrome UI): Toolbar Import rejects >5 MB JSON file and catches file.text() errors cleanly", async () => {
+test("T2-F15-06 (Headless Chrome UI): Toolbar Import rejects >25 MB JSON file and catches file.text() errors cleanly", async () => {
   const app = await startBrowserApp();
   try {
     await app.gotoApp();
@@ -289,12 +289,12 @@ test("T2-F15-06 (Headless Chrome UI): Toolbar Import rejects >5 MB JSON file and
       await dialog.dismiss();
     });
 
-    // 1. > 5 MB VALID ERDSchema JSON file must be rejected by the 5 MB size guard (unpatched imports Entities: 1)
+    // 1. > 25 MB VALID ERDSchema JSON file must be rejected by the 25 MB size guard (unpatched imports Entities: 1)
     const oversizedSchema = createSchema({ name: "too-big-valid" });
     oversizedSchema.entities.push(
       createEntity({
         name: "oversized_entity",
-        comment: "X".repeat(5 * 1024 * 1024 + 100_000),
+        comment: "X".repeat(25 * 1024 * 1024 + 100_000),
         columns: [createColumn({ name: "id", type: "INT", isPrimaryKey: true, nullable: false })],
       }),
     );
@@ -310,7 +310,7 @@ test("T2-F15-06 (Headless Chrome UI): Toolbar Import rejects >5 MB JSON file and
 
     await app.page.waitForTimeout(400);
     const statusText1 = await app.page.locator(".statusbar").textContent();
-    assert.match(statusText1 ?? "", /Entities:\s*0/, `>5 MB valid JSON must NOT be imported (got: ${statusText1})`);
+    assert.match(statusText1 ?? "", /Entities:\s*0/, `>25 MB valid JSON must NOT be imported (got: ${statusText1})`);
     const alertLoc1 = app.page.locator('[role="alert"]');
     const alertText1 = (await alertLoc1.first().isVisible().catch(() => false))
       ? ((await alertLoc1.first().textContent()) ?? "")
@@ -318,11 +318,11 @@ test("T2-F15-06 (Headless Chrome UI): Toolbar Import rejects >5 MB JSON file and
     const feedback1 = [...dialogs, ...(alertText1 ? [alertText1] : [])];
     assert.ok(
       feedback1.length >= 1,
-      "Expected user-visible error (dialog or [role=\"alert\"]) when importing >5 MB JSON file",
+      "Expected user-visible error (dialog or [role=\"alert\"]) when importing >25 MB JSON file",
     );
     assert.ok(
-      feedback1.some((m) => /5\s*MB|too large|size|limit/i.test(m)),
-      `Expected 5 MB size-limit message, saw: ${JSON.stringify(feedback1)}`,
+      feedback1.some((m) => /25\s*MB|too large|size|limit/i.test(m)),
+      `Expected 25 MB size-limit message, saw: ${JSON.stringify(feedback1)}`,
     );
 
     // 2. Failing file.text() must be caught gracefully with zero unhandled pageerror

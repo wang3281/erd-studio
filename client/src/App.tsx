@@ -26,7 +26,7 @@ import { useBrowserDraft, type DraftOffer } from "./hooks/useBrowserDraft";
 import { useElementSize } from "./hooks/useElementSize";
 import { usePresence } from "./hooks/usePresence";
 import { useViewUrl } from "./hooks/useViewUrl";
-import { saveProject, StorageAuthError, StorageConflictError } from "./core/storage/index";
+import { saveProject, StorageAuthError, StorageConflictError, StorageSizeError } from "./core/storage/index";
 import { getSessionGeneration, getSessionInfo } from "./core/auth/index";
 import type { SQLDialect } from "./core/generator/ddl";
 import { generateSelectTemplate } from "./core/generator/select";
@@ -53,6 +53,7 @@ import "./App.css";
 /** On screens this narrow the explorer floats over the canvas. Same breakpoint as in App.css. */
 const NARROW_SCREEN = "(max-width: 960px)";
 const WELCOME_STORAGE_KEY = "erd-tool:welcome-dismissed";
+const tooLargeToSaveMessage = "Too large for the server — use Export > JSON to keep it";
 
 function isWelcomeDismissed(): boolean {
   if (typeof window === "undefined") return true;
@@ -387,6 +388,8 @@ function AppInner() {
           showToast("Editor permission expired — unlock again", "info");
         } else if (err instanceof StorageConflictError) {
           showToast("Save conflict — reload the project before saving again", "info");
+        } else if (err instanceof StorageSizeError) {
+          showToast(tooLargeToSaveMessage, "danger");
         } else {
           showToast("Save failed", "info");
         }
@@ -437,6 +440,8 @@ function AppInner() {
           showToast("Editor permission expired — unlock again", "info");
         } else if (err instanceof StorageConflictError) {
           showToast(`A project named "${name}" already exists`, "danger");
+        } else if (err instanceof StorageSizeError) {
+          showToast(tooLargeToSaveMessage, "danger");
         } else {
           showToast("Save failed", "info");
         }
@@ -586,6 +591,8 @@ function AppInner() {
             dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
             if (documentGenerationRef.current === docGen && err instanceof StorageConflictError) {
               showToast("Save conflict — reload the project before saving again", "info");
+            } else if (documentGenerationRef.current === docGen && err instanceof StorageSizeError) {
+              showToast(tooLargeToSaveMessage, "danger");
             }
             // Other failures stay silent — auth-fail event handles re-lock.
           },

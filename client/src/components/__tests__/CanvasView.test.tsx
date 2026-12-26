@@ -5,7 +5,7 @@ import { createInitialState } from "../../state/reducer";
 import type { AppState } from "../../state/types";
 import { useDiagram } from "../../diagram/useDiagram";
 import { CanvasView } from "../CanvasView";
-import { createColumn, createEntity } from "../../core/model/factory";
+import { createColumn, createEntity, createRelation } from "../../core/model/factory";
 
 function Canvas({ state }: { state: AppState }) {
   const diagram = useDiagram(state);
@@ -64,5 +64,29 @@ describe("CanvasView 빈 상태 버튼 권한", () => {
     expect(html).toMatch(/<canvas[^>]*tabindex="0"/);
     expect(html).not.toContain('tabindex="-1"');
     expect(html).not.toMatch(/<button[^>]*>Table users<\/button>/);
+  });
+
+  it("puts each table of a large schema in one piece of text, with its columns and relations", () => {
+    const state = createInitialState();
+    const entities = Array.from({ length: 201 }, (_, i) => createEntity({
+      name: `t${i}`,
+      columns: [createColumn({ name: "id", type: "INT" }), createColumn({ name: "parent_id", type: "INT" })],
+    }));
+    const relate = (source: number, target: number, cardinality: "N:1" | "1:N") => createRelation({
+      sourceEntityId: entities[source].id,
+      sourceColumnId: entities[source].columns[cardinality === "N:1" ? 1 : 0].id,
+      targetEntityId: entities[target].id,
+      targetColumnId: entities[target].columns[cardinality === "N:1" ? 0 : 1].id,
+      cardinality,
+    });
+    // Drawn as 1:N, the table at the far end is the one that refers.
+    const relations = [relate(2, 0, "N:1"), relate(2, 1, "N:1"), relate(2, 1, "N:1"), relate(2, 3, "1:N")];
+    const html = renderCanvas({ ...state, schema: { ...state.schema, entities, relations } });
+    const outline = html.slice(html.indexOf('aria-label="ER diagram schema contents"')).split("</nav>")[0];
+
+    expect(outline.match(/<li>/g)).toHaveLength(201);
+    expect(outline).toContain("<li>Table t1, 2 columns: id INT, parent_id INT</li>");
+    expect(outline).toContain("<li>Table t2, 2 columns: id INT, parent_id INT. Refers to t0, t1</li>");
+    expect(outline).toContain("<li>Table t3, 2 columns: id INT, parent_id INT. Refers to t2</li>");
   });
 });

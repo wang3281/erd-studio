@@ -290,7 +290,10 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
   app.addHook("onSend", async ({ raw }, reply) => {
     // A request without a body can also count as incomplete when the answer is quick.
     const hasBody = raw.headers["transfer-encoding"] !== undefined || Number(raw.headers["content-length"]) > 0;
-    if (!hasBody || raw.complete || reply.raw.shouldKeepAlive) return;
+    if (!hasBody || raw.complete) return;
+    // Fastify asks to close it at once when a body is over the limit.
+    reply.removeHeader("connection");
+    if (reply.raw.shouldKeepAlive) return;
     reply.raw.shouldKeepAlive = true;
     const { socket } = raw;
     reply.raw.once("finish", () => {
