@@ -10,6 +10,9 @@ import type {
  */
 export const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
 
+// Numbers beyond these limits are brought back into range instead of refused. The
+// app can write such numbers itself, for example after a link that points far away
+// or with a very long comment, and a project or draft must not be lost over them.
 const MAX_COORDINATE = 1_000_000;
 const MAX_ENTITY_DIMENSION = 100_000;
 const MIN_VIEWPORT_ZOOM = 1e-6;
@@ -382,15 +385,7 @@ function validateSchemaStructure(value: unknown, { limitSize }: { limitSize: boo
   if (value.viewport !== undefined) {
     if (!isPlainObject(value.viewport)) return "Invalid viewport geometry";
     const { x, y, zoom } = value.viewport;
-    if (
-      typeof x !== "number" || !Number.isFinite(x) || Math.abs(x) > MAX_COORDINATE ||
-      typeof y !== "number" || !Number.isFinite(y) || Math.abs(y) > MAX_COORDINATE ||
-      typeof zoom !== "number" ||
-      !Number.isFinite(zoom) ||
-      zoom < MIN_VIEWPORT_ZOOM ||
-      zoom > MAX_VIEWPORT_ZOOM ||
-      !Number.isFinite(1 / zoom)
-    ) {
+    if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(zoom) || zoom <= 0) {
       return "Invalid viewport geometry";
     }
   }
@@ -406,11 +401,9 @@ function validateSchemaStructure(value: unknown, { limitSize }: { limitSize: boo
     entityIds.add(valueEntity.id);
     const pos = valueEntity.position;
     if (
-      !isPlainObject(pos) ||
-      typeof pos.x !== "number" || !Number.isFinite(pos.x) || Math.abs(pos.x) > MAX_COORDINATE ||
-      typeof pos.y !== "number" || !Number.isFinite(pos.y) || Math.abs(pos.y) > MAX_COORDINATE ||
-      typeof valueEntity.width !== "number" || !Number.isFinite(valueEntity.width) || valueEntity.width <= 0 || valueEntity.width > MAX_ENTITY_DIMENSION ||
-      typeof valueEntity.height !== "number" || !Number.isFinite(valueEntity.height) || valueEntity.height <= 0 || valueEntity.height > MAX_ENTITY_DIMENSION
+      !isPlainObject(pos) || !isFiniteNumber(pos.x) || !isFiniteNumber(pos.y) ||
+      !isFiniteNumber(valueEntity.width) || valueEntity.width <= 0 ||
+      !isFiniteNumber(valueEntity.height) || valueEntity.height <= 0
     ) {
       return `Invalid entity geometry: ${valueEntity.name}`;
     }
@@ -460,21 +453,32 @@ function sanitizeSchema(schema: ERDSchema): ERDSchema {
     }
   }
 
-  const viewport = isPlainObject(schema.viewport)
-    ? {
-        x: schema.viewport.x as number,
-        y: schema.viewport.y as number,
-        zoom: schema.viewport.zoom as number,
-      }
-    : { x: 0, y: 0, zoom: 1 };
-
   return {
     version: 1,
     name: schema.name,
     entities,
     relations,
-    viewport,
+    viewport: sanitizeViewport(schema.viewport),
   };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function clampCoordinate(value: number): number {
+  return Math.min(MAX_COORDINATE, Math.max(-MAX_COORDINATE, value));
+}
+
+function sanitizeViewport(viewport: ERDSchema["viewport"] | undefined): ERDSchema["viewport"] {
+  if (
+    !viewport ||
+    Math.abs(viewport.x) > MAX_COORDINATE || Math.abs(viewport.y) > MAX_COORDINATE ||
+    viewport.zoom < MIN_VIEWPORT_ZOOM || viewport.zoom > MAX_VIEWPORT_ZOOM
+  ) {
+    return { x: 0, y: 0, zoom: 1 };
+  }
+  return { x: viewport.x, y: viewport.y, zoom: viewport.zoom };
 }
 
 function isRelation(value: unknown): value is Relation {
@@ -527,11 +531,11 @@ function sanitizeEntity(entity: Entity): Entity {
     name: entity.name,
     columns: Array.isArray(entity.columns) ? entity.columns.map(sanitizeColumn) : [],
     position: {
-      x: entity.position.x,
-      y: entity.position.y,
+      x: clampCoordinate(entity.position.x),
+      y: clampCoordinate(entity.position.y),
     },
-    width: entity.width,
-    height: entity.height,
+    width: Math.min(entity.width, MAX_ENTITY_DIMENSION),
+    height: Math.min(entity.height, MAX_ENTITY_DIMENSION),
   };
   if (entity.unquotedName === entity.name) {
     sanitized.unquotedName = entity.name;
