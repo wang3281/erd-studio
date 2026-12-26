@@ -197,7 +197,7 @@ export function registerProjectRoutes(
   app.put<{ Params: { name: string }; Body: PutBody }>(
     "/projects/:name",
     {
-      // The one route that takes a large body, and only from a signed-in editor.
+      // A body this large is only taken from a signed-in editor.
       bodyLimit: maxSchemaBytes + PROJECT_BODY_HEADROOM,
       onRequest: [sameOriginOnly(appBaseUrl), editorsOnly],
     },

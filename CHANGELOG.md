@@ -6,15 +6,17 @@ All notable changes will be documented in this file. The project follows Semanti
 
 ### Upgrading from 0.1.0-alpha.3
 
-- PostgreSQL exports now quote names with capitals, such as `"userId"`. Projects saved by older versions do not know whether the imported SQL had quotes. If it had none, import it again with Replace to get names without quotes.
+- PostgreSQL exports now quote names with capitals, such as `"userId"`. Projects saved by older versions do not know whether the imported SQL had quotes. If it had none, import it again with Replace to get names without quotes. Smart Merge leaves the quotes of names that are already there as they are.
 - Older versions did not keep `ON DELETE`, `ON UPDATE`, array types and the order of a primary key. Import the SQL again with Smart Merge to add them to an existing project.
 - If the reverse proxy is not on the same machine as the server, set `TRUST_PROXY` to its address. Until now such a server counted everybody as one client.
-- Saving and reading requests is limited to 120 seconds, and only saving a project takes a body over 64 KB.
+- Receiving a request is limited to 120 seconds. Only saving a project (17 MB) and AI requests (1 MiB) take a body over 64 KB.
+- With `AI_PROVIDER=litellm` the server no longer starts if `LITELLM_BASE_URL` is not an `http(s)` address or contains a user name or password, or if `LITELLM_API_KEY` contains a line break. A `[SET_LOCALLY]` from an older `.env.example` counts as not set.
 - If you copied the nginx example, add its new `location /api/projects` block and the `large_client_header_buffers` line. Without them nginx still refuses to save projects over 8 MB, and to open links that name hundreds of hidden tables.
 
 ### Added
 
-- DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`.
+- DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`. Files with data work too.
+- DDL import tells tables of the same name in several schemas apart when it reads their keys.
 - Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
 - The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
 - `TRUST_PROXY` for the server.
@@ -36,8 +38,9 @@ All notable changes will be documented in this file. The project follows Semanti
 - PostgreSQL exports and copied SELECT queries keep names with capitals.
 - Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables.
 - DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
-- PostgreSQL exports with a backslash in a comment or default value set `standard_conforming_strings`, so that every server reads them the same way.
-- The server log no longer contains the address or key of the LiteLLM server when a request to it fails.
+- PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings.
+- MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment.
+- The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails.
 - Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.
 - A new table, from the toolbar or Smart Merge, no longer lands far below a large diagram that is arranged by domain. It is placed right below it.

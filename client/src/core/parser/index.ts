@@ -1,3 +1,4 @@
+import { blankCopyData } from "./copyData";
 import { tokenize } from "./tokenizer";
 import { parse } from "./parser";
 import { inferRelations } from "./inferRelations";
@@ -7,8 +8,9 @@ import { createSchema } from "../model/factory";
 export { tokenize } from "./tokenizer";
 
 export function parseDDL(ddl: string): ParseResult {
-  const tokens = tokenize(ddl);
-  const { entities, relations, alters, foreignKeys, unreadKeys, errors, warnings } = parse(tokens, ddl);
+  const sql = blankCopyData(ddl);
+  const tokens = tokenize(sql);
+  const { entities, relations, alters, foreignKeys, unreadKeys, errors, warnings } = parse(tokens, sql);
 
   const inferred = inferRelations(entities, relations);
 

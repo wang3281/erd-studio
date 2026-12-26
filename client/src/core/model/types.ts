@@ -57,6 +57,8 @@ export interface ReferentialActions {
 export interface Relation extends ReferentialActions {
   id: string;
   name?: string;
+  /** As in WrittenName, for the name of the constraint. */
+  unquotedName?: string;
   sourceEntityId: string;
   sourceColumnId: string;
   targetEntityId: string;
@@ -108,12 +110,15 @@ export interface UnreadKey {
 
 export interface ParsedForeignKey extends ReferentialActions {
   sourceTable: string;
+  /** Set if the same text creates the table, which can share its name with others in the text. */
+  sourceEntityId?: string;
   sourceColumn: string;
   targetTable: string;
   /** Absent in `REFERENCES users`, which means the primary key of that table. */
   targetColumn?: string;
   cardinality: "N:1";
   name?: string;
+  unquotedName?: string;
   line: number;
 }
 

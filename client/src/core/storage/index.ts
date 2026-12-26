@@ -563,6 +563,7 @@ function sanitizeRelation(relation: Relation): Relation {
   };
   if (typeof relation.name === "string") {
     sanitized.name = relation.name;
+    if (relation.unquotedName === relation.name) sanitized.unquotedName = relation.name;
   }
   if (isReferentialAction(relation.onDelete)) sanitized.onDelete = relation.onDelete;
   if (isReferentialAction(relation.onUpdate)) sanitized.onUpdate = relation.onUpdate;

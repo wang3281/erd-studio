@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { generateDDL } from "../ddl";
 import { parseDDL } from "../../parser";
 import { createSchema, createEntity, createColumn, createRelation } from "../../model/factory";
+import { getPrimaryKeyColumns } from "../../model/keys";
 
 function schemaWith(
   entities: ReturnType<typeof createEntity>[] = [],
@@ -472,7 +473,7 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
     expect(mysqlDdl).toContain("status ENUM('a\\\\',') DROP TABLE users')");
 
     const pgDdl = generateDDL(schemaWith([entity]), { dialect: "postgresql" });
-    expect(pgDdl).toContain("status TEXT CHECK (status IN ('a\\',') DROP TABLE users'))");
+    expect(pgDdl).toContain("status TEXT CHECK (status IN (E'a\\\\',') DROP TABLE users'))");
   });
 
   it("preserves valid complex SQL types across both dialects", () => {
@@ -589,7 +590,7 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
     });
 
     const pgDdl = generateDDL(schemaWith([entity]), { dialect: "postgresql" });
-    expect(pgDdl).toContain("trailing TEXT DEFAULT 'a\\'");
+    expect(pgDdl).toContain("trailing TEXT DEFAULT E'a\\\\'");
     expect(pgDdl).toContain("mysql_escaped TEXT DEFAULT 'it''s'");
 
     const mysqlDdl = generateDDL(schemaWith([entity]), { dialect: "mysql" });
@@ -648,8 +649,8 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
     const pgDdl = generateDDL(schemaWith([entity]), { dialect: "postgresql" });
     expect(pgDdl).not.toContain("\0");
     expect(pgDdl).not.toContain("\x07");
-    expect(pgDdl).toContain("COMMENT ON TABLE notes IS 'line1 line2 line3 ''q'' \\';");
-    expect(pgDdl).toContain("COMMENT ON COLUMN notes.body IS 'line1 line2 line3 ''q'' \\';");
+    expect(pgDdl).toContain("COMMENT ON TABLE notes IS E'line1 line2 line3 ''q'' \\\\';");
+    expect(pgDdl).toContain("COMMENT ON COLUMN notes.body IS E'line1 line2 line3 ''q'' \\\\';");
 
     const mysqlDdl = generateDDL(schemaWith([entity]), { dialect: "mysql" });
     expect(mysqlDdl).not.toContain("\0");
@@ -1061,17 +1062,17 @@ describe("generateDDL security hardening (SEC-01) and reserved identifiers (BUG-
       expect(parsed.schema.entities[0].columns, `PG round ${round + 1}`).toHaveLength(6);
       pgSchema = parsed.schema;
     }
-    expect(pgDdls[0]).toContain("root TEXT DEFAULT 'C:\\'");
-    expect(pgDdls[0]).toContain("unc TEXT DEFAULT '\\\\server\\share'");
-    expect(pgDdls[0]).toContain("quote_bs TEXT DEFAULT 'a\\''b'");
-    expect(pgDdls[0]).toContain("casted TEXT DEFAULT 'a\\'::text");
+    expect(pgDdls[0]).toContain("root TEXT DEFAULT E'C:\\\\'");
+    expect(pgDdls[0]).toContain("unc TEXT DEFAULT E'\\\\\\\\server\\\\share'");
+    expect(pgDdls[0]).toContain("quote_bs TEXT DEFAULT E'a\\\\''b'");
+    expect(pgDdls[0]).toContain("casted TEXT DEFAULT E'a\\\\'::text");
     expect(pgDdls[0]).toContain("my_quote TEXT DEFAULT 'it''s'");
     expect(pgDdls[0]).toContain("e TEXT CHECK (e IN ('it''s','ok'))");
     for (const ddl of pgDdls) {
-      expect(ddl).toContain("root TEXT DEFAULT 'C:\\'");
-      expect(ddl).toContain("unc TEXT DEFAULT '\\\\server\\share'");
-      expect(ddl).toContain("quote_bs TEXT DEFAULT 'a\\''b'");
-      expect(ddl).toContain("casted TEXT DEFAULT 'a\\'::text");
+      expect(ddl).toContain("root TEXT DEFAULT E'C:\\\\'");
+      expect(ddl).toContain("unc TEXT DEFAULT E'\\\\\\\\server\\\\share'");
+      expect(ddl).toContain("quote_bs TEXT DEFAULT E'a\\\\''b'");
+      expect(ddl).toContain("casted TEXT DEFAULT E'a\\\\'::text");
       expect(ddl).toContain("my_quote TEXT DEFAULT 'it''s'");
     }
     expect(pgDdls[2]).toBe(pgDdls[1]);
@@ -1144,7 +1145,7 @@ describe("generateDDL keys, names and actions", () => {
     expect(generateDDL(parseDDL(postgresql).schema)).toBe(postgresql);
 
     const mysql = generateDDL(parseDDL(ddl).schema, { dialect: "mysql" });
-    expect(mysql).toContain("-- SET DEFAULT left out: InnoDB does not support it\n");
+    expect(mysql).toContain("-- ON DELETE SET DEFAULT left out: InnoDB does not support it\n");
     expect(mysql).toContain(`${FOREIGN_KEY} ON UPDATE CASCADE;`);
   });
 
@@ -1160,16 +1161,65 @@ describe("generateDDL keys, names and actions", () => {
     expect(generateDDL(renamed)).toContain('CREATE TABLE "Accounts" (');
   });
 
-  it("says how PostgreSQL has to read a backslash", () => {
+  it("writes a backslash so that PostgreSQL reads it the same with every setting", () => {
     const entity = users();
-    expect(generateDDL(schemaWith([entity]))).not.toContain("standard_conforming_strings");
-    entity.comment = "a\\'b";
+    entity.comment = "a\\'; DROP TABLE users; --";
+    entity.columns.push(createColumn({ name: "path", type: "TEXT", defaultValue: "'C:\\temp'", comment: "C:\\new" }));
     const ddl = generateDDL(schemaWith([entity]));
-    expect(ddl.startsWith("SET standard_conforming_strings = on;\n\nCREATE TABLE users (")).toBe(true);
-    expect(generateDDL(schemaWith([entity]), { dialect: "mysql" })).not.toContain("standard_conforming_strings");
+    expect(ddl).toContain("path TEXT DEFAULT E'C:\\\\temp'");
+    expect(ddl).toContain("COMMENT ON TABLE users IS E'a\\\\''; DROP TABLE users; --';");
     const again = parseDDL(ddl);
     expect(again.errors).toEqual([]);
-    expect(again.schema.entities[0].comment).toBe("a\\'b");
+    expect(again.warnings).toEqual([]);
+    expect(again.schema.entities[0].comment).toBe(entity.comment);
+    expect(again.schema.entities[0].columns[1]).toMatchObject({ defaultValue: "'C:\\temp'", comment: "C:\\new" });
+    expect(generateDDL(again.schema)).toBe(ddl);
+  });
+
+  it("gives InnoDB an index for a column that needs one", () => {
+    const { schema } = parseDDL(`
+      CREATE TABLE items (id BIGINT NOT NULL AUTO_INCREMENT, tenant_id BIGINT NOT NULL, code VARCHAR(20), note TEXT, PRIMARY KEY (tenant_id, id));
+      CREATE TABLE notes (id INT PRIMARY KEY, item_id BIGINT REFERENCES items (id), code VARCHAR(20) REFERENCES items (code), note TEXT REFERENCES items (note));`);
+    const mysql = generateDDL(schema, { dialect: "mysql" });
+    expect(mysql).toContain("  PRIMARY KEY (tenant_id, id),\n  KEY (id),\n  KEY (code)\n);");
+    expect(mysql.match(/^ {2}KEY \(/gm)).toHaveLength(2);
+    expect(generateDDL(schema)).not.toContain(" KEY (id)");
+    const again = parseDDL(mysql).schema.entities[0];
+    expect(getPrimaryKeyColumns(again.columns).map((column) => column.name)).toEqual(["tenant_id", "id"]);
+  });
+
+  it("leaves out SET NULL for MySQL where the column cannot be NULL", () => {
+    const { schema } = parseDDL(`CREATE TABLE p (id INT PRIMARY KEY);
+      CREATE TABLE c (id INT PRIMARY KEY, a INT NOT NULL REFERENCES p ON DELETE SET NULL ON UPDATE CASCADE, b INT REFERENCES p ON DELETE SET NULL);`);
+    const mysql = generateDDL(schema, { dialect: "mysql" });
+    expect(mysql).toContain("-- ON DELETE SET NULL left out: the column cannot be NULL\nALTER TABLE c ADD CONSTRAINT fk_c_a FOREIGN KEY (a) REFERENCES p (id) ON UPDATE CASCADE;");
+    expect(mysql).toContain("FOREIGN KEY (b) REFERENCES p (id) ON DELETE SET NULL;");
+    expect(generateDDL(schema)).toContain("FOREIGN KEY (a) REFERENCES p (id) ON DELETE SET NULL ON UPDATE CASCADE;");
+  });
+
+  it("keeps the names that PostgreSQL gave to things written without quotes", () => {
+    const { schema } = parseDDL(`CREATE TABLE Users (Id INT PRIMARY KEY);
+      CREATE TABLE Events (EventId INT PRIMARY KEY, Type VARCHAR(10), 고객ID INT, UserId INT,
+        CONSTRAINT FK_Events_Users FOREIGN KEY (UserId) REFERENCES Users (Id));`);
+    const ddl = generateDDL(schema);
+    expect(ddl).toContain('  "type" VARCHAR(10),\n  "고객id" INT,\n  UserId INT');
+    expect(ddl).toContain("ALTER TABLE Events ADD CONSTRAINT FK_Events_Users FOREIGN KEY");
+    schema.relations[0].name = "FK_Other";
+    expect(generateDDL(schema)).toContain('ADD CONSTRAINT "FK_Other"');
+    expect(generateDDL(parseDDL('CREATE TABLE t ("Type" INT);').schema)).toContain('"Type" INT');
+  });
+
+  it("numbers many constraints on one column in linear time", () => {
+    const parent = users();
+    const child = createEntity({ name: "c".repeat(1000), columns: [createColumn({ name: "a", type: "INT" })] });
+    const relations = Array.from({ length: 5000 }, () => createRelation({
+      sourceEntityId: child.id, sourceColumnId: child.columns[0].id,
+      targetEntityId: parent.id, targetColumnId: parent.columns[0].id, cardinality: "N:1",
+    }));
+    const start = performance.now();
+    const ddl = generateDDL(schemaWith([parent, child], relations));
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(ddl).toContain("_a_5000 FOREIGN KEY");
   });
 
   it("writes MySQL's ON UPDATE CURRENT_TIMESTAMP for MySQL only", () => {

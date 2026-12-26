@@ -151,6 +151,167 @@ describe("keys that follow the tables", () => {
   });
 });
 
+describe("tables of the same name in several schemas", () => {
+  const links = (ddl: string) => {
+    const result = read(ddl);
+    const end = (entityId: string, columnId: string) => {
+      const index = result.schema.entities.findIndex((candidate) => candidate.id === entityId);
+      return `${index}.${result.schema.entities[index].columns.find((candidate) => candidate.id === columnId)?.name}`;
+    };
+    return {
+      ...result,
+      links: result.schema.relations.map((rel) =>
+        `${end(rel.sourceEntityId, rel.sourceColumnId)}->${end(rel.targetEntityId, rel.targetColumnId)}`),
+      marks: result.schema.entities.map(({ columns }) => ({
+        primary: getPrimaryKeyColumns(columns).map(({ name }) => name).join(),
+        unique: columns.filter(({ isUnique }) => isUnique).map(({ name }) => name).join(),
+        foreign: columns.filter(({ isForeignKey }) => isForeignKey).map(({ name }) => name).join(),
+      })),
+    };
+  };
+
+  it("draws the foreign keys of the table that declares them", () => {
+    const { links: found, marks, warnings } = links(`
+      CREATE TABLE a.users (id INT PRIMARY KEY);
+      CREATE TABLE a.logs (id INT PRIMARY KEY, user_id INT);
+      CREATE TABLE b.users (id INT PRIMARY KEY, boss_id INT REFERENCES b.users (id));
+      CREATE TABLE b.logs (id INT PRIMARY KEY, user_id INT, FOREIGN KEY (user_id) REFERENCES b.users (id), owner INT REFERENCES users);`);
+    expect(warnings).toEqual([]);
+    expect(found.sort()).toEqual(["2.boss_id->2.id", "3.owner->2.id", "3.user_id->2.id"]);
+    expect(marks.map(({ foreign }) => foreign)).toEqual(["", "", "boss_id", "user_id,owner"]);
+  });
+
+  it("puts keys that follow the tables on the right one", () => {
+    const { links: found, marks, warnings } = links(`
+      CREATE TABLE archive.orders (id INT NOT NULL, user_id INT);
+      CREATE TABLE auth.users (id INT NOT NULL, email TEXT);
+      CREATE TABLE public.orders (id INT NOT NULL, user_id INT);
+      CREATE TABLE public.users (id INT NOT NULL, email TEXT);
+      ALTER TABLE ONLY auth.users ADD CONSTRAINT k PRIMARY KEY (id);
+      ALTER TABLE ONLY public.orders ADD CONSTRAINT k PRIMARY KEY (id, user_id);
+      ALTER TABLE ONLY public.users ADD CONSTRAINT k PRIMARY KEY (id);
+      CREATE UNIQUE INDEX i ON public.users USING btree (email);
+      ALTER TABLE ONLY public.orders ADD CONSTRAINT f FOREIGN KEY (user_id) REFERENCES public.users(id);
+      COMMENT ON TABLE public.users IS 'people';`);
+    expect(warnings).toEqual([]);
+    expect(found).toEqual(["2.user_id->3.id"]);
+    expect(marks).toEqual([
+      { primary: "", unique: "", foreign: "" },
+      { primary: "id", unique: "", foreign: "" },
+      { primary: "id,user_id", unique: "", foreign: "user_id" },
+      { primary: "id", unique: "email", foreign: "" },
+    ]);
+  });
+
+  it("finds a table that only one of the statements names with its schema", () => {
+    expect(read("CREATE TABLE users (id INT); ALTER TABLE public.users ADD PRIMARY KEY (id);").keyOf("users")).toEqual(["id"]);
+    expect(read("CREATE TABLE public.users (id INT); ALTER TABLE users ADD PRIMARY KEY (id);").keyOf("users")).toEqual(["id"]);
+    const { marks } = links("CREATE TABLE auth.users (id INT); CREATE TABLE users (id INT); ALTER TABLE public.users ADD PRIMARY KEY (id);");
+    expect(marks.map(({ primary }) => primary)).toEqual(["", "id"]);
+  });
+
+  it("skips a statement that could mean several tables, and says so", () => {
+    const { marks, messages, unreadKeys } = links(
+      "CREATE TABLE a.users (id INT); CREATE TABLE b.users (id INT); ALTER TABLE users ADD PRIMARY KEY (id), ADD x INT;",
+    );
+    expect(marks.map(({ primary }) => primary)).toEqual(["", ""]);
+    expect(messages).toEqual(["ALTER TABLE users: tables in several schemas have this name - skipped"]);
+    expect(unreadKeys.map(({ key }) => key)).toEqual(["primary", "unique", "foreign"]);
+  });
+});
+
+describe("other statements around the keys", () => {
+  it("skips the rows in a dump with data", () => {
+    const { keyOf, column, errors, warnings, schema } = read([
+      "CREATE TABLE public.routes (id integer NOT NULL, path text);",
+      "CREATE TABLE public.hits (id integer NOT NULL, route_id integer);",
+      "COPY public.routes (id, path) FROM stdin;",
+      "1\t/api/*",
+      "2\t27\" monitor; it's \\N",
+      "\\.",
+      "",
+      "COPY public.hits (id, route_id) FROM stdin;",
+      "\\.",
+      "ALTER TABLE ONLY public.hits ADD CONSTRAINT hits_pkey PRIMARY KEY (id);",
+      "ALTER TABLE ONLY public.routes ADD CONSTRAINT routes_pkey PRIMARY KEY (id);",
+      "ALTER TABLE ONLY public.routes ADD CONSTRAINT routes_path_key UNIQUE (path);",
+      "ALTER TABLE ONLY public.hits ADD CONSTRAINT f FOREIGN KEY (route_id) REFERENCES public.routes(id);",
+      "ALTER TABLE ONLY public.hits ADD CONSTRAINT p PRIMARY KEY USING INDEX i;",
+    ].join("\n"));
+    expect(errors).toEqual([]);
+    expect(keyOf("routes")).toEqual(["id"]);
+    expect(keyOf("hits")).toEqual(["id"]);
+    expect(column("routes", "path").isUnique).toBe(true);
+    expect(schema.relations).toHaveLength(1);
+    expect(warnings.map(({ line }) => line)).toEqual([14]);
+  });
+
+  it("reads keys in the list of ADD (...)", () => {
+    const { entity, keyOf, column, schema, messages } = read(`
+      CREATE TABLE p (id INT PRIMARY KEY);
+      CREATE TABLE t (x INT);
+      ALTER TABLE t ADD (id INT NOT NULL, p_id INT, PRIMARY KEY (id), UNIQUE KEY u (p_id), KEY k (x),
+        CONSTRAINT fk FOREIGN KEY (p_id) REFERENCES p (id) ON DELETE CASCADE), ADD y INT;
+      ALTER TABLE t ADD ( CONSTRAINT c CHECK (x > 0) );`);
+    expect(entity("t").columns.map(({ name }) => name)).toEqual(["x", "id", "p_id", "y"]);
+    expect(keyOf("t")).toEqual(["id"]);
+    expect(column("t", "p_id")).toMatchObject({ isUnique: true, isForeignKey: true });
+    expect(schema.relations[0]).toMatchObject({ name: "fk", onDelete: "CASCADE" });
+    expect(messages).toEqual(["ALTER TABLE t: unsupported ADD KEY skipped", "ALTER TABLE t: unsupported ADD CONSTRAINT skipped"]);
+  });
+
+  it("ends ALTER TABLE at the end of a SQL Server batch", () => {
+    const { messages, keyOf, column } = read(`CREATE TABLE [dbo].[Orders] ([Id] int NOT NULL)
+GO
+ALTER TABLE [dbo].[Orders] ADD CONSTRAINT [PK] PRIMARY KEY CLUSTERED ([Id])
+GO
+ALTER TABLE [dbo].[Orders] ADD
+  go int, Paid bit
+GO
+EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'x', @level0type=N'SCHEMA'
+GO`);
+    expect(keyOf("Orders")).toEqual(["Id"]);
+    // "go int" is a column. The second one of the list is not read, and that gives the only warning.
+    expect(column("Orders", "go").type).toBe("int");
+    expect(messages).toEqual(["ALTER TABLE Orders: unsupported operation skipped"]);
+  });
+
+  it.each([
+    ["DROP key", ["id", "index"]],
+    ["DROP index CASCADE", ["id", "key"]],
+    ["DROP KEY k", ["id", "key", "index"]],
+    ["DROP INDEX k, DROP key", ["id", "index"]],
+  ])("ALTER TABLE t %s", (action, expected) => {
+    const { entity } = read(`CREATE TABLE t (id INT, "key" TEXT, "index" TEXT); ALTER TABLE t ${action};`);
+    expect(entity("t").columns.map(({ name }) => name)).toEqual(expected);
+  });
+
+  it("keeps the place of a renamed column in the primary key", () => {
+    const { keyOf } = read(`CREATE TABLE t (a INT, b INT, c INT, PRIMARY KEY (a, b, c));
+      ALTER TABLE t CHANGE b b2 BIGINT; ALTER TABLE t CHANGE a a2 BIGINT;`);
+    expect(keyOf("t")).toEqual(["a2", "b2", "c"]);
+  });
+
+  it("reads PostgreSQL strings with escapes", () => {
+    const { column, entity, warnings } = read(String.raw`
+      CREATE TABLE t (a TEXT DEFAULT E'C:\\temp\'s', b TEXT DEFAULT e'x'::text);
+      COMMENT ON TABLE t IS E'one\\two\n''three\x41';`);
+    expect(column("t", "a").defaultValue).toBe(String.raw`'C:\temp''s'`);
+    expect(column("t", "b").defaultValue).toBe("'x'::text");
+    expect(entity("t").comment).toBe("one\\two\n'threeA");
+    expect(warnings).toEqual([]);
+  });
+
+  it("reads many keys on one wide table in reasonable time", () => {
+    const columns = Array.from({ length: 10_000 }, (_, index) => `c${index} INT`).join(", ");
+    const started = performance.now();
+    parseDDL(`CREATE TABLE w (z INT PRIMARY KEY, ${columns});
+      ${"ALTER TABLE w ADD PRIMARY KEY (z);".repeat(10_000)}
+      CREATE TABLE r (${Array.from({ length: 10_000 }, (_, index) => `c${index} INT REFERENCES w`).join(", ")});`);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+});
+
 describe("REFERENCES without a column", () => {
   it.each([
     "CREATE TABLE users (id INT PRIMARY KEY); CREATE TABLE orders (user_id INT REFERENCES users ON DELETE CASCADE);",

@@ -75,10 +75,12 @@ export function createRelation(params: {
   cardinality: Cardinality;
   source?: "ddl" | "manual" | "inferred" | "ai";
   name?: string;
+  unquotedName?: string;
 } & ReferentialActions): Relation {
   return {
     id: generateId(),
     name: params.name,
+    ...(params.unquotedName ? { unquotedName: params.unquotedName } : {}),
     sourceEntityId: params.sourceEntityId,
     sourceColumnId: params.sourceColumnId,
     targetEntityId: params.targetEntityId,

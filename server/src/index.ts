@@ -56,8 +56,18 @@ export function validateAppBaseUrl(
 }
 
 /**
- * fetch() refuses both of these only when a request is made, and its message
- * then repeats the value, so they are checked before the server starts.
+ * An optional setting. Older copies of .env.example had LITELLM_* placeholders
+ * that were not commented out, so one that is still there counts as not set. A
+ * value from a secret file often ends in a line break.
+ */
+export function readOptionalSetting(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  return value && value !== PASSWORD_PLACEHOLDER ? value : undefined;
+}
+
+/**
+ * fetch() refuses these only when a request is made, and its message then
+ * repeats the value, so they are checked before the server starts.
  */
 export function validateLitellmSettings(baseUrl: string | undefined, apiKey: string | undefined): void {
   if (baseUrl) {
@@ -74,8 +84,8 @@ export function validateLitellmSettings(baseUrl: string | undefined, apiKey: str
       throw new Error("LITELLM_BASE_URL must not contain credentials. Use LITELLM_API_KEY.");
     }
   }
-  if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) {
-    throw new Error("LITELLM_API_KEY must not contain spaces, line breaks or non-ASCII characters");
+  if (apiKey && !/^[\t\x20-\x7e\x80-\xff]+$/.test(apiKey)) {
+    throw new Error("LITELLM_API_KEY must not contain line breaks or other characters that a header cannot hold");
   }
 }
 
@@ -278,8 +288,10 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
   // report 502 instead of that answer. Kept open, Node throws the rest of the body
   // away, and the proxy closes the connection itself. Fastify also asks to close it
   // when a body is over the limit.
-  app.addHook("onSend", async (request, reply) => {
-    if (request.raw.complete) return;
+  app.addHook("onSend", async ({ raw }, reply) => {
+    // A request without a body can also count as incomplete when the answer is quick.
+    const hasBody = raw.headers["transfer-encoding"] !== undefined || Number(raw.headers["content-length"]) > 0;
+    if (!hasBody || raw.complete) return;
     reply.raw.shouldKeepAlive = true;
     reply.removeHeader("connection");
   });
@@ -366,9 +378,9 @@ async function startServerFromEnv(): Promise<void> {
   const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || undefined;
   const AI_PROVIDER = parseAIProvider(process.env.AI_PROVIDER);
   const CODEX_MODEL = process.env.CODEX_MODEL || undefined;
-  const LITELLM_BASE_URL = process.env.LITELLM_BASE_URL;
-  const LITELLM_API_KEY = process.env.LITELLM_API_KEY;
-  const LITELLM_MODEL = process.env.LITELLM_MODEL || undefined;
+  const LITELLM_BASE_URL = readOptionalSetting(process.env.LITELLM_BASE_URL);
+  const LITELLM_API_KEY = readOptionalSetting(process.env.LITELLM_API_KEY);
+  const LITELLM_MODEL = readOptionalSetting(process.env.LITELLM_MODEL);
   const GITHUB_OAUTH_CLIENT_ID = process.env.GITHUB_OAUTH_CLIENT_ID;
   const GITHUB_OAUTH_CLIENT_SECRET = process.env.GITHUB_OAUTH_CLIENT_SECRET;
   const COOKIE_SECURE = process.env.COOKIE_SECURE === "1" || process.env.COOKIE_SECURE === "true";
