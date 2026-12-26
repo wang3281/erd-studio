@@ -273,6 +273,14 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
     trustProxy: opts.trustProxy ?? "loopback",
   });
 
+  // A proxy such as nginx asks to close the connection after every answer. When a
+  // request is refused before its body has arrived, closing at once makes the proxy
+  // report 502 instead of that answer. Kept open, Node throws the rest of the body
+  // away, and the proxy closes the connection itself.
+  app.addHook("onSend", async (request, reply) => {
+    if (!request.raw.complete) reply.raw.shouldKeepAlive = true;
+  });
+
   app.get("/healthz", async () => ({ ok: true }));
 
   await app.register(
