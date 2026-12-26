@@ -35,11 +35,11 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 | `PROJECT_READ_ACCESS` | `private` | `private` or explicit anonymous `public` reads |
 | `EDITOR_SESSION_TTL_HOURS` | `8` | Editor/admin session lifetime; greater than 0 and at most 168 |
 | `APP_BASE_URL` | request origin in development | Public origin; HTTPS is required in production |
-| `COOKIE_SECURE` | `false` | Must be `true` in production |
+| `COOKIE_SECURE` | `true` if `APP_BASE_URL` uses HTTPS, otherwise `false` | Must be set to `true` in production. `false` has no effect with an HTTPS `APP_BASE_URL` |
 | `DB_PATH` | `./erd.db` | SQLite database path |
 | `HOST` | `127.0.0.1` | Listen address |
 | `PORT` | `3001` | Listen port |
-| `TRUST_PROXY` | `loopback` | Reverse proxies whose `X-Forwarded-*` headers are believed: addresses, ranges such as `10.0.0.0/8`, `loopback`, `linklocal` or `uniquelocal`, separated by commas, or `false` for none |
+| `TRUST_PROXY` | `loopback` | Addresses of the reverse proxies whose `X-Forwarded-*` headers are believed, separated by commas, or `false` for none. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | `AI_PROVIDER` | `litellm` | `litellm` or loopback-only `codex` |
 | `LITELLM_BASE_URL` | unset | OpenAI-compatible upstream |
 | `LITELLM_API_KEY` | unset | Upstream credential |
@@ -55,15 +55,18 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 
 A blank line such as `HOST=` or `DB_PATH=` counts as not set and gives the default. `DB_PATH=:memory:` keeps projects only until the server stops, which it says at startup.
 
-Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`. With `AI_PROVIDER=litellm` it also refuses a `LITELLM_BASE_URL` that is not `http(s)` or that contains a user name or password, and a `LITELLM_API_KEY` that a header cannot hold, such as one with a line break inside. A `LITELLM_*` value that is still `[SET_LOCALLY]` counts as not set.
+Production mode, `NODE_ENV=production`, refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`. With `AI_PROVIDER=litellm` it also refuses a `LITELLM_BASE_URL` that is not `http(s)` or that contains a user name or password, and a `LITELLM_API_KEY` that a header cannot hold, such as one with a line break inside. A `LITELLM_*` value that is still `[SET_LOCALLY]` counts as not set.
 
 ### Behind a reverse proxy
 
 Login attempts are limited per client address, so the server has to know the real one. The default fits a proxy on the same machine, like the nginx template. When the proxy runs in another container or on another host, set `TRUST_PROXY` to its address. Otherwise everybody counts as one client, and a few wrong passwords lock all of them out for a minute.
 
+Name only the proxy. Ranges with a prefix length, `linklocal` and `uniquelocal` work too, for a proxy whose address changes, but every machine in them can send a made-up `X-Forwarded-For` and so guess passwords without the limit. The server says so at startup. For the same reason, let only the proxy reach the port of the server.
+
 ### Limits
 
 - Ten wrong passwords a minute per IPv4 address or IPv6 `/64`, and fifty per IPv6 `/48`.
+- With `PROJECT_READ_ACCESS=public`, 120 opened projects a minute per IPv4 address or IPv6 `/64` for people who are not signed in as editors.
 - `PUT /api/projects/:name` takes a body of up to 17 MB. The project in it can have up to 16,000,000 bytes as JSON without spaces. Other requests take much less. The origin and the session are checked before a body is read.
 - A request must arrive completely within 120 seconds.
 
@@ -91,4 +94,4 @@ Use SQLite's online backup mechanism for live backups, for example:
 sqlite3 /var/lib/erd/erd.db ".backup '/secure-backups/erd.db'"
 ```
 
-Restrict the database and environment file to the service account.
+Restrict the database and environment file to the service account. The server creates a new database so that only its own account can read it. An existing one keeps its permissions, and the server warns at startup if every user of the machine can read it.

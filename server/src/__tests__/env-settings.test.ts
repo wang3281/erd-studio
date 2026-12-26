@@ -1,19 +1,20 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initDb } from "../db.js";
-import { readOptionalSetting } from "../index.js";
+import { findTrustedNetworks, readOptionalSetting } from "../index.js";
 
 const INDEX_TS_PATH = fileURLToPath(new URL("../index.ts", import.meta.url));
 
 /** Runs the server with only a .env file, as somebody who has copied .env.example does. */
-async function startWithEnvFile(t: TestContext, lines: string[]) {
+async function startWithEnvFile(t: TestContext, lines: string[], prepare: (cwd: string) => void = () => {}) {
   const cwd = mkdtempSync(join(tmpdir(), "erd-env-test-"));
+  prepare(cwd);
   // The last of several lines with one name counts.
   writeFileSync(join(cwd, ".env"), ["EDIT_PASSWORD=edit-password", "PORT=0", ...lines].join("\n"));
   const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), INDEX_TS_PATH], {
@@ -87,4 +88,51 @@ test("a database that is kept in memory only is announced at startup", { timeout
 test("initDb refuses a blank path, which SQLite takes as a temporary database", () => {
   assert.throws(() => initDb(""), /must not be blank/);
   assert.throws(() => initDb("  "), /must not be blank/);
+});
+
+test("cookies need HTTPS as soon as APP_BASE_URL has it", { timeout: 20_000 }, async (t) => {
+  const { port } = await startWithEnvFile(t, ["APP_BASE_URL=https://erd.example.com"]);
+  const login = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://erd.example.com" },
+    body: JSON.stringify({ password: "edit-password" }),
+  });
+  assert.equal(login.status, 200);
+  assert.match(login.headers.get("set-cookie") ?? "", /^__Host-erd-editor-session=.*; Secure/);
+});
+
+test("NODE_ENV=production works in any spelling", { timeout: 20_000 }, async (t) => {
+  await assert.rejects(startWithEnvFile(t, ['NODE_ENV=" Production"']), /APP_BASE_URL with https:\/\/ is required in production/);
+});
+
+test("only the account of the server can read a new database", { timeout: 20_000, skip: process.platform === "win32" }, async (t) => {
+  const { cwd, output } = await startWithEnvFile(t, []);
+  for (const file of ["erd.db", "erd.db-wal", "erd.db-shm"]) {
+    assert.equal(statSync(join(cwd, file)).mode & 0o777, 0o600, file);
+  }
+  assert.doesNotMatch(output(), /chmod/);
+});
+
+test("a database that others can read is announced at startup", { timeout: 20_000, skip: process.platform === "win32" }, async (t) => {
+  const { cwd, output } = await startWithEnvFile(t, [], (dir) => {
+    initDb(join(dir, "erd.db")).close();
+    chmodSync(join(dir, "erd.db"), 0o644);
+  });
+  assert.match(output(), /may be able to read the database \.\/erd\.db\. To stop that, run chmod 600/);
+  assert.equal(statSync(join(cwd, "erd.db")).mode & 0o777, 0o644);
+});
+
+test("a TRUST_PROXY that trusts whole networks is announced at startup", { timeout: 20_000 }, async (t) => {
+  assert.deepEqual(findTrustedNetworks(undefined), []);
+  assert.deepEqual(findTrustedNetworks(false), []);
+  assert.deepEqual(findTrustedNetworks("loopback,10.0.0.5,10.0.0.6/32,fd00::5,fd00::6/128"), []);
+  assert.deepEqual(findTrustedNetworks("loopback,10.0.0.0/8,uniquelocal,linklocal,fd00::/64"), [
+    "10.0.0.0/8",
+    "uniquelocal",
+    "linklocal",
+    "fd00::/64",
+  ]);
+
+  const { output } = await startWithEnvFile(t, ["TRUST_PROXY=10.0.0.5, 172.16.0.0/12"]);
+  assert.match(output(), /TRUST_PROXY names whole networks \(172\.16\.0\.0\/12\)/);
 });

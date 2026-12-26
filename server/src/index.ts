@@ -1,5 +1,5 @@
 import { scryptSync } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -110,11 +110,21 @@ export function parseTrustProxy(raw: string | undefined): string | false | undef
       (/^\d{1,3}$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (family === 4 ? 32 : 128));
     if (family === 0 || !validPrefix || rest.length > 0) {
       throw new Error(
-        "TRUST_PROXY must be false or a comma-separated list of proxy addresses, ranges such as 10.0.0.0/8, loopback, linklocal or uniquelocal",
+        "TRUST_PROXY must be false or a comma-separated list of proxy addresses, ranges with a prefix length, loopback, linklocal or uniquelocal",
       );
     }
   }
   return proxies.join(",");
+}
+
+/** The parts of a TRUST_PROXY that stand for whole networks, not for one address or this machine. */
+export function findTrustedNetworks(trustProxy: string | false | undefined): string[] {
+  if (!trustProxy) return [];
+  return trustProxy.split(",").filter((proxy) => {
+    const [address = "", prefix] = proxy.split("/");
+    if (isIP(address) === 0) return proxy !== "loopback";
+    return prefix !== undefined && Number(prefix) < (isIP(address) === 4 ? 32 : 128);
+  });
 }
 
 export function hashPasswordFingerprint(role: EditorRole, password: string): string {
@@ -379,6 +389,11 @@ async function startServerFromEnv(): Promise<void> {
 
   await import("dotenv/config");
 
+  // Projects and session hashes are for this account only. A database that is
+  // already there keeps its permissions, and so do the files SQLite puts next to it.
+  process.umask(0o077);
+
+  const NODE_ENV = readOptionalSetting(process.env.NODE_ENV)?.toLowerCase();
   const PORT = Number(readOptionalSetting(process.env.PORT) ?? 3001);
   const HOST = readOptionalSetting(process.env.HOST) ?? "127.0.0.1";
   const DB_PATH = readOptionalSetting(process.env.DB_PATH) ?? "./erd.db";
@@ -431,17 +446,19 @@ async function startServerFromEnv(): Promise<void> {
 
   if (DB_PATH === ":memory:") {
     console.warn("DB_PATH=:memory: keeps projects in memory only. All of them are gone when the server stops.");
+  } else if (process.platform !== "win32" && ((statSync(DB_PATH, { throwIfNoEntry: false })?.mode ?? 0) & 0o004) !== 0) {
+    console.warn(`Every user of this machine may be able to read the database ${DB_PATH}. To stop that, run chmod 600 on it and on the -wal and -shm files next to it.`);
   }
 
   let appBaseUrl: string | undefined;
   try {
-    appBaseUrl = validateAppBaseUrl(process.env.APP_BASE_URL, { nodeEnv: process.env.NODE_ENV });
+    appBaseUrl = validateAppBaseUrl(process.env.APP_BASE_URL, { nodeEnv: NODE_ENV });
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 
-  if (process.env.NODE_ENV === "production") {
+  if (NODE_ENV === "production") {
     if (!COOKIE_SECURE) {
       console.error("COOKIE_SECURE=true is required in production");
       process.exit(1);
@@ -469,6 +486,11 @@ async function startServerFromEnv(): Promise<void> {
     process.exit(1);
   }
 
+  const trustedNetworks = findTrustedNetworks(trustProxy);
+  if (trustedNetworks.length > 0) {
+    console.warn(`TRUST_PROXY names whole networks (${trustedNetworks.join(", ")}). Any machine in them can pretend to be another address and so avoid the login limit. Name only the address of the proxy if you can.`);
+  }
+
   const { app, db, aiShutdownController } = await createServerApp({
     dbPath: DB_PATH,
     editPassword: EDIT_PASSWORD,
@@ -481,7 +503,9 @@ async function startServerFromEnv(): Promise<void> {
     githubOAuthClientId: GITHUB_OAUTH_CLIENT_ID,
     githubOAuthClientSecret: GITHUB_OAUTH_CLIENT_SECRET,
     appBaseUrl,
-    cookieSecure: COOKIE_SECURE,
+    // Requests that change something must come from appBaseUrl, so with https a
+    // browser has no use for cookies that also work without it.
+    cookieSecure: COOKIE_SECURE || appBaseUrl?.startsWith("https:"),
     projectReadAccess: PROJECT_READ_ACCESS,
     editorSessionTtlMs: EDITOR_SESSION_TTL_MS,
     aiRateLimitMax,

@@ -37,11 +37,11 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 | `PROJECT_READ_ACCESS` | `private` | `private` 또는 명시적인 익명 `public` 읽기 |
 | `EDITOR_SESSION_TTL_HOURS` | `8` | 편집자·관리자 세션 수명. 0보다 크고 최대 168 |
 | `APP_BASE_URL` | 개발 환경에서는 요청 origin | 공개 origin. 운영 환경에서는 HTTPS 필수 |
-| `COOKIE_SECURE` | `false` | 운영 환경에서는 `true` 필수 |
+| `COOKIE_SECURE` | `APP_BASE_URL`이 HTTPS이면 `true`, 아니면 `false` | 운영 환경에서는 `true`로 적어야 합니다. `APP_BASE_URL`이 HTTPS이면 `false`로 적어도 적용되지 않습니다 |
 | `DB_PATH` | `./erd.db` | SQLite 데이터베이스 경로 |
 | `HOST` | `127.0.0.1` | listen 주소 |
 | `PORT` | `3001` | listen port |
-| `TRUST_PROXY` | `loopback` | `X-Forwarded-*` 헤더를 믿을 리버스 프록시. 주소, `10.0.0.0/8` 같은 범위, `loopback`, `linklocal`, `uniquelocal`을 쉼표로 구분해 적거나, 아무것도 믿지 않으려면 `false` |
+| `TRUST_PROXY` | `loopback` | `X-Forwarded-*` 헤더를 믿을 리버스 프록시의 주소. 쉼표로 구분해 적고, 아무것도 믿지 않으려면 `false`를 적습니다. [리버스 프록시 뒤에서 실행하기](#리버스-프록시-뒤에서-실행하기) 참고 |
 | `AI_PROVIDER` | `litellm` | `litellm` 또는 loopback 전용 `codex` |
 | `LITELLM_BASE_URL` | 미설정 | OpenAI 호환 upstream |
 | `LITELLM_API_KEY` | 미설정 | upstream 인증정보 |
@@ -57,15 +57,18 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 
 `HOST=`나 `DB_PATH=`처럼 값을 비워 두면 설정하지 않은 것으로 보고 기본값을 씁니다. `DB_PATH=:memory:`이면 프로젝트가 서버가 멈출 때까지만 남으며, 시작할 때 이를 알립니다.
 
-운영 모드는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다. 비밀번호가 `.env.example`의 `[SET_LOCALLY]` 그대로이면 어떤 모드에서도 시작되지 않습니다. `AI_PROVIDER=litellm`이면 `LITELLM_BASE_URL`이 `http(s)` 주소가 아니거나 사용자 이름·비밀번호를 포함할 때, `LITELLM_API_KEY` 안에 줄바꿈처럼 헤더에 넣을 수 없는 문자가 있을 때도 시작되지 않습니다. `LITELLM_*` 값이 `[SET_LOCALLY]` 그대로이면 설정하지 않은 것으로 봅니다.
+운영 모드(`NODE_ENV=production`)는 `APP_BASE_URL`이 HTTPS를 사용하지 않거나 `COOKIE_SECURE=true`가 아니면 시작되지 않습니다. 비밀번호가 `.env.example`의 `[SET_LOCALLY]` 그대로이면 어떤 모드에서도 시작되지 않습니다. `AI_PROVIDER=litellm`이면 `LITELLM_BASE_URL`이 `http(s)` 주소가 아니거나 사용자 이름·비밀번호를 포함할 때, `LITELLM_API_KEY` 안에 줄바꿈처럼 헤더에 넣을 수 없는 문자가 있을 때도 시작되지 않습니다. `LITELLM_*` 값이 `[SET_LOCALLY]` 그대로이면 설정하지 않은 것으로 봅니다.
 
 ### 리버스 프록시 뒤에서 실행하기
 
 로그인 시도는 접속 주소별로 제한하므로 서버가 실제 주소를 알아야 합니다. 기본값은 nginx 템플릿처럼 같은 컴퓨터에 있는 프록시에 맞습니다. 프록시가 다른 컨테이너나 다른 서버에 있으면 `TRUST_PROXY`에 그 주소를 적으세요. 적지 않으면 모든 사람이 한 주소로 세어져서, 누군가 비밀번호를 몇 번 틀리면 모두 1분 동안 로그인하지 못합니다.
 
+프록시의 주소만 적으세요. 프록시 주소가 바뀌는 환경을 위해 `/`가 붙은 주소 범위, `linklocal`, `uniquelocal`도 쓸 수 있지만, 그 범위의 모든 컴퓨터가 `X-Forwarded-For`를 꾸며 내어 제한 없이 비밀번호를 추측할 수 있습니다. 이때는 서버가 시작할 때 경고합니다. 같은 이유로 서버 포트에는 프록시만 접속할 수 있게 하세요.
+
 ### 제한
 
 - 틀린 비밀번호는 IPv4 주소 또는 IPv6 `/64`마다 1분에 10번, IPv6 `/48`마다 1분에 50번까지입니다.
+- `PROJECT_READ_ACCESS=public`이면 편집자로 로그인하지 않은 사람은 IPv4 주소 또는 IPv6 `/64`마다 1분에 프로젝트를 120번까지 열 수 있습니다.
 - `PUT /api/projects/:name`은 본문을 17MB까지 받고, 그 안의 프로젝트는 공백을 뺀 JSON으로 16,000,000바이트까지 저장합니다. 다른 요청은 훨씬 작은 크기만 받습니다. 본문을 읽기 전에 출처와 세션을 확인합니다.
 - 요청 하나는 120초 안에 모두 도착해야 합니다.
 
@@ -93,4 +96,4 @@ npm run build
 sqlite3 /var/lib/erd/erd.db ".backup '/secure-backups/erd.db'"
 ```
 
-데이터베이스와 환경 파일은 서비스 계정만 접근할 수 있도록 제한하세요.
+데이터베이스와 환경 파일은 서비스 계정만 접근할 수 있도록 제한하세요. 서버가 새로 만드는 데이터베이스는 서버를 실행한 계정만 읽을 수 있습니다. 이미 있는 데이터베이스의 권한은 바꾸지 않으며, 그 컴퓨터의 모든 사용자가 읽을 수 있으면 시작할 때 경고합니다.
