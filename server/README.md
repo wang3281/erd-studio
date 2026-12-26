@@ -53,7 +53,7 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 | `GITHUB_OAUTH_CLIENT_SECRET` | unset | GitHub OAuth secret |
 | `LOG_LEVEL` | `info` | Fastify log level |
 
-Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`. With `AI_PROVIDER=litellm` it also refuses a `LITELLM_BASE_URL` that is not `http(s)` or that contains a user name or password, and a `LITELLM_API_KEY` with spaces or line breaks.
+Production mode refuses to start unless `APP_BASE_URL` uses HTTPS and `COOKIE_SECURE=true`. The server never starts while a password is still the `[SET_LOCALLY]` of `.env.example`. With `AI_PROVIDER=litellm` it also refuses a `LITELLM_BASE_URL` that is not `http(s)` or that contains a user name or password, and a `LITELLM_API_KEY` that a header cannot hold, such as one with a line break inside. A `LITELLM_*` value that is still `[SET_LOCALLY]` counts as not set.
 
 ### Behind a reverse proxy
 
