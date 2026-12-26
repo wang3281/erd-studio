@@ -97,7 +97,11 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
       setImportNotice(problem);
       return;
     }
-    dispatch({ type: "APPLY_SCHEMA_DIFF", schema: mergedSchema });
+    // Nothing is there yet that a new table has to fit in with.
+    const schema = state.schema.entities.length === 0
+      ? { ...mergedSchema, entities: layoutByDomain(mergedSchema.entities, mergedSchema.relations) }
+      : mergedSchema;
+    dispatch({ type: "APPLY_SCHEMA_DIFF", schema });
     onImported();
     closeAll();
   };

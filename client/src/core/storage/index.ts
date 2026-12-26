@@ -4,8 +4,11 @@ import type {
   Cardinality, Column, ERDSchema, Entity, EntityStatus, ReferentialAction, Relation,
 } from "../model/types";
 
-/** Room for the indented JSON export of a project with every limit below reached. */
-export const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024;
+/**
+ * What the server saves (16 MB) has to come back from its own JSON export, whose
+ * line breaks and indentation add up to about 7 MB at the limits below.
+ */
+export const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
 
 const MAX_COORDINATE = 1_000_000;
 const MAX_ENTITY_DIMENSION = 100_000;
@@ -39,6 +42,13 @@ export class StorageAuthError extends Error {
   constructor(message = "editor permission required") {
     super(message);
     this.name = "StorageAuthError";
+  }
+}
+
+export class StorageSizeError extends Error {
+  constructor(message = "project is too large for the server") {
+    super(message);
+    this.name = "StorageSizeError";
   }
 }
 
@@ -214,6 +224,7 @@ export async function saveProject(schema: ERDSchema, options?: SaveProjectOption
     const message = typeof data?.error === "string" && data.error.length > 0 ? data.error : undefined;
     throw new StorageConflictError(currentUpdatedAt, message);
   }
+  if (res.status === 413) throw new StorageSizeError();
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`Failed to save project (${res.status}): ${text}`);
@@ -293,7 +304,7 @@ export function importFromJSON(
 
 function fileSizeLimitError(limitBytes: number): string {
   return limitBytes === MAX_IMPORT_FILE_BYTES
-    ? "File exceeds the 20 MB size limit"
+    ? "File exceeds the 25 MB size limit"
     : `File exceeds the ${limitBytes} byte size limit`;
 }
 

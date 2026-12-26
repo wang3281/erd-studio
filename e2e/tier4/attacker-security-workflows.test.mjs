@@ -279,7 +279,7 @@ test("T4-08 (Attacker Persona): multi-vector network CSRF, proxy spoofing, AI ab
   }
 });
 
-test("T4-09 (Attacker Persona): client-side DoS gauntlet (DDL parser, layout, PNG export, and >20 MB browser upload)", async () => {
+test("T4-09 (Attacker Persona): client-side DoS gauntlet (DDL parser, layout, PNG export, and >25 MB browser upload)", async () => {
   const dom = installMockCanvasEnv();
   try {
     // 1. Parser infinite-loop payloads (<250ms in bounded worker)
@@ -378,7 +378,7 @@ test("T4-09 (Attacker Persona): client-side DoS gauntlet (DDL parser, layout, PN
     dom.restore();
   }
 
-  // 5. Headless Chrome Toolbar >20 MB JSON upload rejected cleanly without crash/OOM
+  // 5. Headless Chrome Toolbar >25 MB JSON upload rejected cleanly without crash/OOM
   const app = await startBrowserApp();
   try {
     await app.gotoApp();
@@ -390,12 +390,12 @@ test("T4-09 (Attacker Persona): client-side DoS gauntlet (DDL parser, layout, PN
       await d.dismiss();
     });
 
-    // 5. Headless Chrome Toolbar >20 MB VALID ERDSchema JSON upload rejected by 20 MB guard (not "Invalid JSON")
-    const oversizedSchema = createSchema({ name: "dos-valid-21mb" });
+    // 5. Headless Chrome Toolbar >25 MB VALID ERDSchema JSON upload rejected by 25 MB guard (not "Invalid JSON")
+    const oversizedSchema = createSchema({ name: "dos-valid-26mb" });
     oversizedSchema.entities.push(
       createEntity({
         name: "huge_table",
-        comment: "A".repeat(20 * 1024 * 1024 + 100_000),
+        comment: "A".repeat(25 * 1024 * 1024 + 100_000),
         columns: [createColumn({ name: "id", type: "INT", isPrimaryKey: true, nullable: false })],
       }),
     );
@@ -404,22 +404,22 @@ test("T4-09 (Attacker Persona): client-side DoS gauntlet (DDL parser, layout, PN
     await app.page.getByRole("button", { name: "Import", exact: true }).click();
     const chooser = await chooserP;
     await chooser.setFiles({
-      name: "dos-valid-21mb.json",
+      name: "dos-valid-26mb.json",
       mimeType: "application/json",
       buffer: Buffer.from(JSON.stringify(oversizedSchema)),
     });
     await app.page.waitForTimeout(400);
 
     const status = await app.page.locator(".statusbar").textContent();
-    assert.match(status ?? "", /Entities:\s*0/, `Oversized >20 MB valid JSON must NOT be imported (got: ${status})`);
+    assert.match(status ?? "", /Entities:\s*0/, `Oversized >25 MB valid JSON must NOT be imported (got: ${status})`);
     const alertLoc = app.page.locator('[role="alert"]');
     const alertText = (await alertLoc.first().isVisible().catch(() => false))
       ? ((await alertLoc.first().textContent()) ?? "")
       : "";
     const feedbackTexts = [...alerts, ...(alertText ? [alertText] : [])];
     assert.ok(
-      feedbackTexts.some((m) => /20\s*MB|too large|size|limit/i.test(m)),
-      `Oversized >20 MB file upload must surface size-limit error, saw: ${JSON.stringify(feedbackTexts)}`,
+      feedbackTexts.some((m) => /25\s*MB|too large|size|limit/i.test(m)),
+      `Oversized >25 MB file upload must surface size-limit error, saw: ${JSON.stringify(feedbackTexts)}`,
     );
     assert.deepEqual(app.pageErrors, []);
   } finally {

@@ -8,6 +8,9 @@ export interface LayoutOptions {
   maxColumnsPerRow: number;
 }
 
+/** Leaves room for the box and the label of another domain, with the same gap as between two domains. */
+const GAP_BELOW_DIAGRAM = 176;
+
 const DEFAULT_OPTIONS: LayoutOptions = {
   startX: 80,
   startY: 80,
@@ -87,7 +90,7 @@ export function findEmptyPosition(entities: Entity[], candidate?: Pick<Entity, "
     // The next place in a grid is never lower than the first row below it. Where
     // tables are arranged in another way, as by domain, it can be far below them all.
     if (preferred.y > maxBottom + opts.gapY) {
-      return continueLastRow(entities, width, maxRight, isFree) ?? { x: minLeft, y: maxBottom + opts.gapY };
+      return continueLastRow(entities, width, maxRight, isFree) ?? { x: minLeft, y: maxBottom + GAP_BELOW_DIAGRAM };
     }
     if (isFree(preferred)) return preferred;
   }

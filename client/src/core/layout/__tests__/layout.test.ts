@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { layoutGrid, findEmptyPosition, autoLayout } from "../index";
-import { layoutByDomain } from "../domain";
+import { DOMAIN_BOX_PADDING, DOMAIN_LABEL_HEIGHT, layoutByDomain } from "../domain";
 import type { Entity } from "../../model/types";
 import { createEntity, createRelation } from "../../model/factory";
 
@@ -58,7 +58,9 @@ describe("findEmptyPosition", () => {
   it("도메인별로 배치된 다이어그램에서는 바로 아래에 새 테이블을 놓음", () => {
     const entities = createDomainLayout();
     const pos = findEmptyPosition(entities);
-    expect(pos.y).toBe(getBottom(entities) + 80);
+    // The box of its own domain stays clear of the box above.
+    expect(pos.y - DOMAIN_BOX_PADDING - DOMAIN_LABEL_HEIGHT).toBeGreaterThan(getBottom(entities) + DOMAIN_BOX_PADDING);
+    expect(pos.y).toBeLessThan(getBottom(entities) + 200);
     expect(pos.x).toBe(Math.min(...entities.map((entity) => entity.position.x)));
   });
 
@@ -74,7 +76,7 @@ describe("findEmptyPosition", () => {
     const rows = new Set(added.map((entity) => entity.position.y));
     expect(rows.size).toBeGreaterThan(1);
     expect(rows.size).toBeLessThan(20);
-    expect(Math.min(...rows)).toBe(getBottom(existing) + 80);
+    expect(Math.min(...rows)).toBe(findEmptyPosition(existing).y);
     for (const [i, entity] of added.entries()) {
       expect(entity.position.x + entity.width).toBeLessThanOrEqual(right);
       for (const other of added.slice(i + 1)) {

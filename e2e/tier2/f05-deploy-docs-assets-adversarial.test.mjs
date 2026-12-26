@@ -59,8 +59,12 @@ test("T2-F05-02: deploy/nginx/erd.conf retains defense-in-depth browser headers 
   assert.match(conf, /client_max_body_size\s+8m\s*;/);
   // Only saving a project may send more. It has to fit the 16 MB schema limit of the server.
   // Without a slash at the end: nginx would redirect the project list, /api/projects, to /api/projects/.
-  assert.match(conf, /location\s+\/api\/projects\s*\{[^}]*client_max_body_size\s+18m\s*;[^}]*\}/);
+  const projects = conf.match(/location\s+\/api\/projects\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(projects, /client_max_body_size\s+18m\s*;/);
+  assert.match(projects, /proxy_pass\s+http:\/\/127\.0\.0\.1:3001\s*;/, "A nested location does not inherit proxy_pass");
   assert.equal(conf.match(/client_max_body_size/g).length, 2);
+  // The address can name 1,000 hidden tables. nginx refuses more than 8 KB by default.
+  assert.match(conf, /large_client_header_buffers\s+4\s+64k\s*;/);
 });
 
 test("T2-F05-03: deploy/systemd/erd-api.service avoids ProtectSystem=full, User=root, MemoryDenyWriteExecute=true, and inline secrets", () => {
