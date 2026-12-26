@@ -97,25 +97,30 @@ test("the rest of a refused body can still be sent, as a proxy does", { timeout:
   });
 });
 
-test("an answer to a request without a body still ends the connection when asked to", { timeout: 10_000 }, async () => {
+test("the connection ends after the answer when the client asks for it", { timeout: 10_000 }, async () => {
   await withServer({}, async ({ app }) => {
     await app.listen({ port: 0, host: "127.0.0.1" });
     const { port } = app.server.address() as AddressInfo;
-    for (const head of [
-      "GET /nope HTTP/1.1\r\nHost: localhost\r\nConnection: close",
-      "POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0",
-      "GET / HTTP/1.0",
-    ]) {
+    const put = `PUT /api/projects/shop HTTP/1.1\r\nHost: localhost:3001\r\nOrigin: ${ORIGIN}\r\nContent-Type: application/json\r\nConnection: close`;
+    for (const [status, head, ...body] of [
+      [404, "GET /nope HTTP/1.1\r\nHost: localhost\r\nConnection: close"],
+      [404, "POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0"],
+      [404, "GET / HTTP/1.0"],
+      [401, `${put}\r\nContent-Length: 2`, "{}"],
+      [401, `${put.replace("HTTP/1.1", "HTTP/1.0")}\r\nContent-Length: 2`, "{", "}"],
+      [401, `${put}\r\nTransfer-Encoding: chunked`, "2\r\n{}\r\n", "0\r\n\r\n"],
+    ] as const) {
       const answer = await new Promise<string>((resolve, reject) => {
         const socket = connect(port, "127.0.0.1");
         let received = "";
         socket.on("error", reject);
         socket.on("data", (chunk) => { received += chunk.toString(); });
         socket.on("close", () => resolve(received));
-        socket.write(`${head}\r\n\r\n`);
+        socket.write(`${head}\r\n\r\n${body[0] ?? ""}`);
+        if (body[1]) setTimeout(() => socket.write(body[1]), 100);
       });
-      assert.match(answer, /^HTTP\/1\.1 404 /);
-      assert.match(answer, /^connection: close\r$/im, head);
+      assert.match(answer, new RegExp(`^HTTP/1\\.1 ${status} `), head);
+      if (body.length === 0) assert.match(answer, /^connection: close\r$/im, head);
     }
   });
 });
