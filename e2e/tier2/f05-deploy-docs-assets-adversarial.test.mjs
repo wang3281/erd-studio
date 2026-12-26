@@ -57,6 +57,10 @@ test("T2-F05-02: deploy/nginx/erd.conf retains defense-in-depth browser headers 
   assert.match(conf, /X-Content-Type-Options\s+"nosniff"\s+always\s*;/);
   assert.match(conf, /X-Frame-Options\s+"DENY"\s+always\s*;/);
   assert.match(conf, /client_max_body_size\s+8m\s*;/);
+  // Only saving a project may send more. It has to fit the 16 MB schema limit of the server.
+  // Without a slash at the end: nginx would redirect the project list, /api/projects, to /api/projects/.
+  assert.match(conf, /location\s+\/api\/projects\s*\{[^}]*client_max_body_size\s+18m\s*;[^}]*\}/);
+  assert.equal(conf.match(/client_max_body_size/g).length, 2);
 });
 
 test("T2-F05-03: deploy/systemd/erd-api.service avoids ProtectSystem=full, User=root, MemoryDenyWriteExecute=true, and inline secrets", () => {

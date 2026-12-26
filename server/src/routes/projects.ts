@@ -14,7 +14,8 @@ interface PutBody {
   expectedUpdatedAt?: unknown;
 }
 
-const DEFAULT_MAX_SCHEMA_BYTES = 5_000_000;
+/** Room for the largest project the client imports: 2,000 tables with 40,000 columns. */
+const DEFAULT_MAX_SCHEMA_BYTES = 16_000_000;
 /** Room for the rest of the request and for the white space of indented JSON. */
 const MIN_PROJECT_BODY_LIMIT = 8 * 1024 * 1024;
 const PROJECT_BODY_HEADROOM = 1024 * 1024;

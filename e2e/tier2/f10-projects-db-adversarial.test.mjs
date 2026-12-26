@@ -131,23 +131,33 @@ test("T2-F10-03: invalid project names rejected with 400 on PUT and DELETE", asy
   }
 });
 
-test("T2-F10-04: UTF-8 byte size limit (>5,000,000 bytes via multi-byte chars) returns 413", async () => {
+test("T2-F10-04: UTF-8 byte size limit (>16,000,000 bytes via multi-byte chars) returns 413", async () => {
   const srv = await startTestServer();
   try {
     const auth = await srv.loginAs(srv.editPassword);
-    // 2,000,000 Korean chars = 6,000,000 UTF-8 bytes (>5 MB schema cap, <8 MB Fastify bodyLimit)
+    // 5,500,000 Korean chars = 16,500,000 UTF-8 bytes (>16 MB schema cap, <17 MB route bodyLimit)
     const oversized = makeSchema("utf8-big");
-    oversized.entities[0].comment = "가".repeat(2_000_000);
+    oversized.entities[0].comment = "가".repeat(5_500_000);
 
     const res = await fetch(`${srv.url}/api/projects/utf8-big`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Origin: srv.url, Cookie: auth.cookieHeader },
       body: JSON.stringify({ schema: oversized }),
     });
-    assert.equal(res.status, 413, `Expected 413 for 6 MB UTF-8 schema, got ${res.status}`);
+    assert.equal(res.status, 413, `Expected 413 for 16.5 MB UTF-8 schema, got ${res.status}`);
 
     const getRes = await fetch(`${srv.url}/api/projects/utf8-big`, { headers: { Cookie: auth.cookieHeader } });
     assert.equal(getRes.status, 404);
+
+    // 15 MB is room for 2,000 tables with 40,000 commented columns, and must be saved
+    const large = makeSchema("utf8-large");
+    large.entities[0].comment = "가".repeat(5_000_000);
+    const largeRes = await fetch(`${srv.url}/api/projects/utf8-large`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Origin: srv.url, Cookie: auth.cookieHeader },
+      body: JSON.stringify({ schema: large }),
+    });
+    assert.equal(largeRes.status, 200, `Expected 200 for 15 MB UTF-8 schema, got ${largeRes.status}`);
   } finally {
     await srv.stop();
   }

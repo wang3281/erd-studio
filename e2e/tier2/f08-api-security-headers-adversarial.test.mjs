@@ -71,7 +71,7 @@ test("T2-F08-03: 413 payload-too-large response on PUT /api/projects/:name carri
     const bigSchema = {
       version: 1,
       name: "big-hdr",
-      entities: [{ id: "e1", name: "t", comment: "A".repeat(5_100_000), position: { x: 0, y: 0 }, width: 220, height: 60, columns: [] }],
+      entities: [{ id: "e1", name: "t", comment: "A".repeat(16_100_000), position: { x: 0, y: 0 }, width: 220, height: 60, columns: [] }],
     };
     const r413 = await fetch(`${srv.url}/api/projects/big-hdr`, {
       method: "PUT",

@@ -2,6 +2,22 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
+## Unreleased
+
+### Upgrading from 0.1.0-alpha.3
+
+- If you copied the nginx example, add its new `location /api/projects` block. Without it nginx still refuses to save projects over 8 MB.
+
+### Changed
+
+- Imports take up to 2,000 tables, 40,000 columns and 10,000 relations, and JSON files up to 20 MB. The server saves schemas up to 16 MB instead of 5 MB. Up to 500 columns per table, as before.
+
+### Fixed
+
+- Large diagrams no longer freeze for seconds. Moving a table or typing in the editor redrew every line by comparing it with every table, which took about 5 seconds with 1,000 tables and now takes about 0.2. The lines run where they did before.
+- Resetting the view, opening a shared link and restoring a draft no longer draw up all lines a second time.
+- A new table, from the toolbar or Smart Merge, is placed right below the diagram. In diagrams arranged by domain it used to land far below, out of sight.
+
 ## 0.1.0-alpha.3 — 2026-12-25
 
 ### Upgrading from 0.1.0-alpha.2
