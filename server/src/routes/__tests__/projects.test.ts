@@ -7,6 +7,7 @@ import {
   initDb,
   type DeleteProjectResult,
   type EditorSessionStore,
+  type ProjectContentRow,
   type ProjectStore,
   type ProjectMetaRow,
   type ProjectRow,
@@ -46,6 +47,13 @@ function createMemoryDb(): ProjectStore {
     },
     getProject(name: string): ProjectRow | null {
       return rows.get(name) ?? null;
+    },
+    getProjectMeta(name: string): ProjectMetaRow | null {
+      return rows.get(name) ?? null;
+    },
+    getProjectContent(name: string): ProjectContentRow | null {
+      const row = rows.get(name);
+      return row ? { ...row, schemaJson: Buffer.from(row.schemaJson), isValidJson: true } : null;
     },
     hasProject(name: string): boolean {
       return rows.has(name);
@@ -129,6 +137,7 @@ async function makeApp(
   maxSchemaBytes = 5_000_000,
   readAccess: "private" | "public" = "public",
   db: ProjectStore = createMemoryDb(),
+  options: { maxAnonymousReads?: number } = {},
 ) {
   const app = Fastify();
   registerAuth(app, {
@@ -136,7 +145,7 @@ async function makeApp(
     adminPassword: "admin",
     editorSessionStore,
   });
-  registerProjectRoutes(app, { db, maxSchemaBytes, readAccess });
+  registerProjectRoutes(app, { db, maxSchemaBytes, readAccess, ...options });
   await app.ready();
   return app;
 }
@@ -765,5 +774,78 @@ test("SRV-GAP-05: GET /projects/:name enforces private readAccess (401/200) and 
     } finally {
       db.close();
     }
+  }
+});
+
+test("GET /projects/:name reads the stored schema once until the project changes", async () => {
+  const db = initDb(":memory:");
+  let contentReads = 0;
+  const app = await makeApp(5_000_000, "public", {
+    ...db,
+    getProjectContent(name) {
+      contentReads += 1;
+      return db.getProjectContent(name);
+    },
+  });
+  const read = async (name: string) => {
+    const res = await app.inject({ method: "GET", url: `/projects/${encodeURIComponent(name)}` });
+    return { status: res.statusCode, etag: res.headers.etag, type: res.headers["content-type"], body: res.json() };
+  };
+  try {
+    const schema = validSchema("주문", { note: 'quote " and \\ and \u2028 and \ud83d\ude00' });
+    assert.ok(db.upsertProject("주문", JSON.stringify(schema)).ok);
+    assert.ok(db.upsertProject("other", JSON.stringify(validSchema("other"))).ok);
+
+    const first = await read("주문");
+    const row = db.getProject("주문");
+    assert.equal(first.status, 200);
+    assert.equal(first.type, "application/json; charset=utf-8");
+    assert.equal(first.etag, `"${row?.updatedAt}:${row?.version}"`);
+    assert.deepEqual(first.body, { schema, updatedAt: row?.updatedAt, version: row?.version });
+    assert.deepEqual(await read("주문"), first);
+    assert.equal(contentReads, 1);
+
+    assert.equal((await read("other")).body.schema.name, "other");
+    assert.deepEqual(await read("주문"), first);
+    assert.equal(contentReads, 3);
+
+    assert.ok(db.upsertProject("주문", JSON.stringify({ ...schema, note: "changed" })).ok);
+    const changed = await read("주문");
+    assert.equal(changed.body.schema.note, "changed");
+    assert.equal(changed.body.version, (row?.version ?? 0) + 1);
+    assert.notEqual(changed.etag, first.etag);
+
+    assert.ok(db.deleteProject("주문").ok);
+    assert.equal((await read("주문")).status, 404);
+  } finally {
+    await app.close();
+    db.close();
+  }
+});
+
+test("GET /projects/:name is limited per address for readers, not for editors", async () => {
+  const app = await makeApp(5_000_000, "public", createMemoryDb(), { maxAnonymousReads: 2 });
+  const read = (remoteAddress: string, headers: Record<string, string> = {}) =>
+    app.inject({ method: "GET", url: "/projects/shop", remoteAddress, headers });
+  try {
+    const put = await app.inject({
+      method: "PUT",
+      url: "/projects/shop",
+      headers: EDITOR_HEADERS,
+      payload: { schema: validSchema("shop") },
+    });
+    assert.equal(put.statusCode, 200);
+
+    assert.equal((await read("203.0.113.5")).statusCode, 200);
+    assert.equal((await read("203.0.113.5")).statusCode, 200);
+    const refused = await read("203.0.113.5");
+    assert.equal(refused.statusCode, 429);
+    assert.equal(refused.headers["retry-after"], "60");
+    assert.equal((await read("203.0.113.6")).statusCode, 200);
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await read("203.0.113.5", { cookie: EDITOR_HEADERS.cookie })).statusCode, 200);
+    }
+  } finally {
+    await app.close();
   }
 });
