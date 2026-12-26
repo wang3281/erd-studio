@@ -110,6 +110,7 @@ export interface AuthStore {
 export interface ProjectStore {
   listProjects(): ProjectMetaRow[];
   getProject(name: string): ProjectRow | null;
+  hasProject(name: string): boolean;
   upsertProject(
     name: string,
     schemaJson: string,
@@ -339,6 +340,7 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
     `SELECT name, schema_json AS schemaJson, updated_at AS updatedAt, version
        FROM projects WHERE name = ?`,
   );
+  const existsStmt = db.prepare(`SELECT 1 FROM projects WHERE name = ?`);
   const upsertStmt = db.prepare(`
     INSERT INTO projects (name, schema_json, updated_at, version)
     VALUES (@name, @schemaJson, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1)
@@ -631,6 +633,9 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
     getProject(name) {
       const row = getStmt.get(name) as ProjectRow | undefined;
       return row ?? null;
+    },
+    hasProject(name) {
+      return existsStmt.get(name) !== undefined;
     },
     upsertProject(name, schemaJson, expectedOrOptions) {
       const upsertOpts: UpsertProjectOptions = typeof expectedOrOptions === "string"

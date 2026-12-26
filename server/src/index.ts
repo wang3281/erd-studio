@@ -1,5 +1,6 @@
 import { scryptSync } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
@@ -52,6 +53,66 @@ export function validateAppBaseUrl(
 
   const basePath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
   return `${parsed.origin}${basePath}`;
+}
+
+/**
+ * An optional setting. Older copies of .env.example had LITELLM_* placeholders
+ * that were not commented out, so one that is still there counts as not set. A
+ * value from a secret file often ends in a line break.
+ */
+export function readOptionalSetting(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  return value && value !== PASSWORD_PLACEHOLDER ? value : undefined;
+}
+
+/**
+ * fetch() refuses these only when a request is made, and its message then
+ * repeats the value, so they are checked before the server starts.
+ */
+export function validateLitellmSettings(baseUrl: string | undefined, apiKey: string | undefined): void {
+  if (baseUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(baseUrl);
+    } catch {
+      throw new Error("LITELLM_BASE_URL must be a valid URL");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("LITELLM_BASE_URL must use http:// or https://");
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error("LITELLM_BASE_URL must not contain credentials. Use LITELLM_API_KEY.");
+    }
+  }
+  if (apiKey && !/^[\t\x20-\x7e\x80-\xff]+$/.test(apiKey)) {
+    throw new Error("LITELLM_API_KEY must not contain line breaks or other characters that a header cannot hold");
+  }
+}
+
+const TRUSTED_PROXY_NAMES = new Set(["loopback", "linklocal", "uniquelocal"]);
+
+/**
+ * The proxies whose X-Forwarded-* headers are believed. "true" and /0 are
+ * refused: any client could then choose the address it is rate limited by.
+ */
+export function parseTrustProxy(raw: string | undefined): string | false | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (value.toLowerCase() === "false") return false;
+  const proxies = value.split(",").map((part) => part.trim());
+  for (const proxy of proxies) {
+    if (TRUSTED_PROXY_NAMES.has(proxy)) continue;
+    const [address = "", prefix, ...rest] = proxy.split("/");
+    const family = isIP(address);
+    const validPrefix = prefix === undefined ||
+      (/^\d{1,3}$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (family === 4 ? 32 : 128));
+    if (family === 0 || !validPrefix || rest.length > 0) {
+      throw new Error(
+        "TRUST_PROXY must be false or a comma-separated list of proxy addresses, ranges such as 10.0.0.0/8, loopback, linklocal or uniquelocal",
+      );
+    }
+  }
+  return proxies.join(",");
 }
 
 export function hashPasswordFingerprint(role: EditorRole, password: string): string {
@@ -130,6 +191,10 @@ export function registerApiErrorHandler(app: FastifyInstance): void {
   });
 }
 
+const DEFAULT_BODY_LIMIT = 64 * 1024;
+/** For receiving a whole request. Long enough for the largest project over a slow line. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+
 export interface ServerAppOptions {
   db?: DB;
   dbPath?: string;
@@ -158,6 +223,7 @@ export interface ServerAppOptions {
   logLevel?: string;
   logger?: boolean;
   trustProxy?: boolean | string;
+  requestTimeoutMs?: number;
 }
 
 export async function createServerApp(opts: ServerAppOptions): Promise<{
@@ -187,7 +253,9 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
           level: opts.logLevel ?? "info",
           serializers: { req: serializeRequestForLog },
         },
-    bodyLimit: 8 * 1024 * 1024,
+    // Routes that need more ask for it. See PUT /projects/:name and the AI route.
+    bodyLimit: DEFAULT_BODY_LIMIT,
+    requestTimeout: opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
     routerOptions: { maxParamLength: 256 },
     frameworkErrors: (error, req, reply: FastifyReply) => {
       const rawUrl = req.raw.url ?? req.url ?? "";
@@ -209,9 +277,26 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
         statusCode,
       });
     },
-    // nginx 가 loopback 으로 forward 하므로 loopback 발 X-Forwarded-For 만 신뢰한다.
+    // nginx 가 loopback 으로 forward 하므로 기본값은 loopback 발 X-Forwarded-For 만 신뢰한다.
+    // proxy 가 다른 주소(컨테이너, 다른 서버)에 있으면 TRUST_PROXY 로 지정한다.
     // 그래야 auth.ts 의 rate limiter 가 실제 client IP 로 카운트한다.
     trustProxy: opts.trustProxy ?? "loopback",
+  });
+
+  // A proxy such as nginx asks to close the connection after every answer. When a
+  // request is refused before its body has arrived, closing at once makes the proxy
+  // report 502 instead of that answer. So Node first throws the rest of the body
+  // away, and then the connection is closed.
+  app.addHook("onSend", async ({ raw }, reply) => {
+    // A request without a body can also count as incomplete when the answer is quick.
+    const hasBody = raw.headers["transfer-encoding"] !== undefined || Number(raw.headers["content-length"]) > 0;
+    if (!hasBody || raw.complete || reply.raw.shouldKeepAlive) return;
+    reply.raw.shouldKeepAlive = true;
+    const { socket } = raw;
+    reply.raw.once("finish", () => {
+      if (raw.complete) socket.end();
+      else raw.once("end", () => socket.end());
+    });
   });
 
   app.get("/healthz", async () => ({ ok: true }));
@@ -245,6 +330,7 @@ export async function createServerApp(opts: ServerAppOptions): Promise<{
         appBaseUrl: opts.appBaseUrl,
       });
       registerPresenceRoutes(instance, {
+        projectExists: (name) => db.hasProject(name),
         readAccess: opts.projectReadAccess ?? "private",
         appBaseUrl: opts.appBaseUrl,
       });
@@ -295,9 +381,9 @@ async function startServerFromEnv(): Promise<void> {
   const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || undefined;
   const AI_PROVIDER = parseAIProvider(process.env.AI_PROVIDER);
   const CODEX_MODEL = process.env.CODEX_MODEL || undefined;
-  const LITELLM_BASE_URL = process.env.LITELLM_BASE_URL;
-  const LITELLM_API_KEY = process.env.LITELLM_API_KEY;
-  const LITELLM_MODEL = process.env.LITELLM_MODEL || undefined;
+  const LITELLM_BASE_URL = readOptionalSetting(process.env.LITELLM_BASE_URL);
+  const LITELLM_API_KEY = readOptionalSetting(process.env.LITELLM_API_KEY);
+  const LITELLM_MODEL = readOptionalSetting(process.env.LITELLM_MODEL);
   const GITHUB_OAUTH_CLIENT_ID = process.env.GITHUB_OAUTH_CLIENT_ID;
   const GITHUB_OAUTH_CLIENT_SECRET = process.env.GITHUB_OAUTH_CLIENT_SECRET;
   const COOKIE_SECURE = process.env.COOKIE_SECURE === "1" || process.env.COOKIE_SECURE === "true";
@@ -360,7 +446,10 @@ async function startServerFromEnv(): Promise<void> {
   let aiRateLimitWindowMs: number | undefined;
   let aiMaxConcurrentRequests: number | undefined;
   let aiMaxTokens: number | undefined;
+  let trustProxy: string | false | undefined;
   try {
+    trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+    if (AI_PROVIDER === "litellm") validateLitellmSettings(LITELLM_BASE_URL, LITELLM_API_KEY);
     aiRateLimitMax = parseOptionalPositiveIntEnv("AI_RATE_LIMIT_MAX", process.env.AI_RATE_LIMIT_MAX);
     aiRateLimitWindowMs = parseOptionalPositiveIntEnv("AI_RATE_LIMIT_WINDOW_MS", process.env.AI_RATE_LIMIT_WINDOW_MS);
     aiMaxConcurrentRequests = parseOptionalPositiveIntEnv("AI_MAX_CONCURRENT_REQUESTS", process.env.AI_MAX_CONCURRENT_REQUESTS);
@@ -390,6 +479,7 @@ async function startServerFromEnv(): Promise<void> {
     aiMaxConcurrentRequests,
     aiMaxTokens,
     logLevel: process.env.LOG_LEVEL ?? "info",
+    trustProxy,
   });
 
   // systemd(SIGTERM)/로컬 Ctrl+C(SIGINT) 시 in-flight 요청을 마무리하고 종료한다.

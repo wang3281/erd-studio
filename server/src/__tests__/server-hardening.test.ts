@@ -48,6 +48,7 @@ function buildIsolatedServerEnv(overrides: Record<string, string>): NodeJS.Proce
     AI_MAX_CONCURRENT_REQUESTS: "",
     AI_MAX_TOKENS: "",
     APP_BASE_URL: "",
+    TRUST_PROXY: "",
     ...overrides,
   };
 }

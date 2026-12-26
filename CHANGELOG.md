@@ -2,6 +2,42 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
+## Unreleased
+
+### Upgrading from 0.1.0-alpha.3
+
+- PostgreSQL exports now quote names with capitals, such as `"userId"`. Projects saved by older versions do not know whether the imported SQL had quotes. If it had none, import it again with Replace to get names without quotes. Smart Merge leaves the quotes of names that are already there as they are.
+- Older versions did not keep `ON DELETE`, `ON UPDATE`, array types and the order of a primary key. Import the SQL again with Smart Merge to add them to an existing project.
+- If the reverse proxy is not on the same machine as the server, set `TRUST_PROXY` to its address. Until now such a server counted everybody as one client.
+- Receiving a request is limited to 120 seconds. Only saving a project (8 MiB) and AI requests (1 MiB) take a body over 64 KB.
+- With `AI_PROVIDER=litellm` the server no longer starts if `LITELLM_BASE_URL` is not an `http(s)` address or contains a user name or password, or if `LITELLM_API_KEY` contains a line break. A `[SET_LOCALLY]` from an older `.env.example` counts as not set.
+
+### Added
+
+- DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`. Files with data work too.
+- DDL import tells tables of the same name in several schemas apart when it reads their keys, also when `SET search_path` or `USE` names the schema. A foreign key to a table of another schema that is not in the SQL, such as `auth.users`, is not drawn to a table of the same name.
+- Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
+- The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
+- `TRUST_PROXY` for the server.
+
+### Changed
+
+- The server checks origin and sign-in, and the limit on AI requests, before it reads the body of a request.
+- Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests.
+- Presence is only kept for projects that exist, with a limit per client address.
+- A notice about a shared link shows the project or table name from the link only if it can be a name.
+- Smart Merge no longer says that the diagram matches when it had to skip parts of the SQL.
+
+### Fixed
+
+- SQL exports put the foreign key of a relation drawn as 1:N on the child table. It used to be on the parent. An N:M relation is written as a comment instead of a foreign key.
+- PostgreSQL exports and copied SELECT queries keep names with capitals.
+- Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables.
+- DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
+- PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings.
+- MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment.
+- The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails.
+
 ## 0.1.0-alpha.3 — 2026-12-25
 
 ### Upgrading from 0.1.0-alpha.2

@@ -26,6 +26,21 @@ describe("generateDBML", () => {
     expect(out).toContain("Note: '사용자'");
   });
 
+  it("leaves MySQL's ON UPDATE out of the default value", () => {
+    const schema = createSchema({ name: "s" });
+    schema.entities = [createEntity({
+      name: "t",
+      columns: [
+        createColumn({ name: "a", type: "datetime", nullable: false, defaultValue: "CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)" }),
+        createColumn({ name: "b", type: "datetime", defaultValue: "NULL ON UPDATE NOW()" }),
+        createColumn({ name: "c", type: "text", defaultValue: "'set ON UPDATE NOW()'" }),
+      ],
+    })];
+    const out = generateDBML(schema);
+    expect(out).toContain("  a datetime [not null, default: `CURRENT_TIMESTAMP(3)`]\n  b datetime\n");
+    expect(out).toContain("c text [default: `'set ON UPDATE NOW()'`]");
+  });
+
   it("auto-increment 컬럼은 increment 설정을 갖는다", () => {
     const schema = createSchema({ name: "s" });
     schema.entities = [
@@ -82,6 +97,9 @@ describe("generateDBML", () => {
     ];
     const out = generateDBML(schema);
     expect(out).toContain("Ref: child.pid > parent.id");
+    schema.relations[0].onDelete = "SET NULL";
+    schema.relations[0].onUpdate = "CASCADE";
+    expect(generateDBML(schema)).toContain("Ref: child.pid > parent.id [delete: set null, update: cascade]");
   });
 
   it("컬럼이 해석되지 않는 관계는 Ref를 만들지 않는다", () => {

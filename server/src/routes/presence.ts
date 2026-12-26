@@ -1,15 +1,19 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { createLoginRateLimiter, ensureEditor, ensureSameOriginRequest } from "../auth.js";
+import { clientAddressKey, createLoginRateLimiter, editorsOnly, sameOriginOnly } from "../auth.js";
 import { NAME_RE } from "./projects.js";
 
 interface RouteOptions {
+  /** Presence is kept for saved projects only, or anyone could make up names to fill the memory. */
+  projectExists: (name: string) => boolean;
   readAccess?: "private" | "public";
   appBaseUrl?: string;
   /** A member that stops sending heartbeats disappears after this long. */
   memberTtlMs?: number;
   maxProjects?: number;
   maxMembersPerProject?: number;
+  /** Over all projects, so that one visitor cannot take every place. */
+  maxViewersPerAddress?: number;
   rateLimitMax?: number;
   now?: () => number;
 }
@@ -23,6 +27,7 @@ interface PresenceBody {
 interface Member {
   name: string | null;
   role: "editor" | "viewer";
+  address: string;
   joinedAt: number;
   seenAt: number;
 }
@@ -30,6 +35,7 @@ interface Member {
 const DEFAULT_MEMBER_TTL_MS = 45_000;
 const DEFAULT_MAX_PROJECTS = 500;
 const DEFAULT_MAX_MEMBERS_PER_PROJECT = 50;
+const DEFAULT_MAX_VIEWERS_PER_ADDRESS = 25;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 /** Per IP. A heartbeat every 15 seconds leaves room for a whole office behind one address. */
 const DEFAULT_RATE_LIMIT_MAX = 600;
@@ -55,11 +61,13 @@ function cleanName(value: unknown): string | null {
 export function registerPresenceRoutes(
   app: FastifyInstance,
   {
+    projectExists,
     readAccess = "private",
     appBaseUrl,
     memberTtlMs = DEFAULT_MEMBER_TTL_MS,
     maxProjects = DEFAULT_MAX_PROJECTS,
     maxMembersPerProject = DEFAULT_MAX_MEMBERS_PER_PROJECT,
+    maxViewersPerAddress = DEFAULT_MAX_VIEWERS_PER_ADDRESS,
     rateLimitMax = DEFAULT_RATE_LIMIT_MAX,
     now = Date.now,
   }: RouteOptions,
@@ -79,13 +87,40 @@ export function registerPresenceRoutes(
     if (members.size === 0) projects.delete(project);
   }
 
+  function countViewersFrom(address: string): number {
+    const oldest = now() - memberTtlMs;
+    let count = 0;
+    for (const members of projects.values()) {
+      for (const member of members.values()) {
+        if (member.address === address && member.role === "viewer" && member.seenAt >= oldest) count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** Whether a newcomer gets a place. An editor may take that of a viewer. */
+  function makeRoom(members: Map<string, Member>, isEditor: boolean, address: string): boolean {
+    if (!isEditor && countViewersFrom(address) >= maxViewersPerAddress) return false;
+    if (members.size < maxMembersPerProject) return true;
+    if (!isEditor) return false;
+    let quietest: [string, Member] | undefined;
+    for (const entry of members) {
+      if (entry[1].role === "viewer" && (!quietest || entry[1].seenAt < quietest[1].seenAt)) quietest = entry;
+    }
+    return quietest !== undefined && members.delete(quietest[0]);
+  }
+
   app.post<{ Params: { name: string }; Body: PresenceBody | null }>(
     "/presence/:name",
-    { bodyLimit: 1024 },
+    {
+      bodyLimit: 1024,
+      onRequest: readAccess === "private"
+        ? [sameOriginOnly(appBaseUrl), editorsOnly]
+        : [sameOriginOnly(appBaseUrl)],
+    },
     async (req, reply) => {
-      if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
-      if (readAccess === "private" && !ensureEditor(req, reply)) return;
-      if (!rateLimiter.check(req.ip)) {
+      const address = clientAddressKey(req.ip);
+      if (!rateLimiter.check(address)) {
         return reply.code(429).send({ ok: false, error: "too many presence requests" });
       }
 
@@ -108,6 +143,11 @@ export function registerPresenceRoutes(
         return { members: [] };
       }
 
+      if (!projectExists(project)) {
+        projects.delete(project);
+        return reply.code(404).send({ ok: false, error: "not found" });
+      }
+
       if (!members || !projects.has(project)) {
         if (projects.size >= maxProjects) {
           for (const [name, others] of projects) dropExpired(name, others);
@@ -116,19 +156,20 @@ export function registerPresenceRoutes(
           return reply.code(503).send({ ok: false, error: "presence is at capacity" });
         }
         members = new Map();
-        projects.set(project, members);
       }
 
       const existing = members.get(id);
-      if (existing || members.size < maxMembersPerProject) {
+      if (existing || makeRoom(members, req.isEditor, address)) {
         const seenAt = now();
         members.set(id, {
           // A signed-in account name wins, so it cannot be hidden behind a nickname.
           name: cleanName(req.currentUser?.displayName) ?? cleanName(body.name),
           role: req.isEditor ? "editor" : "viewer",
+          address,
           joinedAt: existing?.joinedAt ?? seenAt,
           seenAt,
         });
+        projects.set(project, members);
       }
 
       return {

@@ -1,4 +1,5 @@
-import type { Cardinality, Column, Entity, ERDSchema } from "../model/types";
+import { getDefaultWithoutOnUpdate } from "./ddl";
+import type { Cardinality, Column, Entity, ERDSchema, ReferentialActions } from "../model/types";
 
 function normalizeDbmlSingleLine(text: string): string {
   return text
@@ -51,8 +52,10 @@ function columnLine(col: Column): string {
   if (col.isAutoIncrement) settings.push("increment");
   if (!col.nullable && !col.isPrimaryKey) settings.push("not null");
   if (col.isUnique && !col.isPrimaryKey) settings.push("unique");
-  if (col.defaultValue !== undefined && col.defaultValue !== "") {
-    const safeDefault = sanitizeDbmlDefault(col.defaultValue);
+  // DBML has no ON UPDATE for a column.
+  const defaultValue = getDefaultWithoutOnUpdate(col);
+  if (defaultValue !== undefined && defaultValue !== "") {
+    const safeDefault = sanitizeDbmlDefault(defaultValue);
     if (safeDefault !== null) {
       settings.push(`default: \`${safeDefault}\``);
     }
@@ -74,6 +77,14 @@ function refOperator(cardinality: Cardinality): string {
     case "N:M":
       return "<>";
   }
+}
+
+function refSettings({ onDelete, onUpdate }: ReferentialActions): string {
+  const settings = [
+    ...(onDelete ? [`delete: ${onDelete.toLowerCase()}`] : []),
+    ...(onUpdate ? [`update: ${onUpdate.toLowerCase()}`] : []),
+  ];
+  return settings.length > 0 ? ` [${settings.join(", ")}]` : "";
 }
 
 export function generateDBML(schema: ERDSchema): string {
@@ -101,7 +112,7 @@ export function generateDBML(schema: ERDSchema): string {
     const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
     if (!srcCol || !tgtCol) continue;
     refs.push(
-      `Ref: ${dbmlIdentifier(src.name)}.${dbmlIdentifier(srcCol.name)} ${refOperator(rel.cardinality)} ${dbmlIdentifier(tgt.name)}.${dbmlIdentifier(tgtCol.name)}`,
+      `Ref: ${dbmlIdentifier(src.name)}.${dbmlIdentifier(srcCol.name)} ${refOperator(rel.cardinality)} ${dbmlIdentifier(tgt.name)}.${dbmlIdentifier(tgtCol.name)}${refSettings(rel)}`,
     );
   }
 

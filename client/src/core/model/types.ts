@@ -1,11 +1,23 @@
 export type ColumnType = string;
 
-export interface Column {
-  id: string;
+/** A table or column name, and how an import wrote it. */
+export interface WrittenName {
   name: string;
+  /**
+   * The name again, if it has capitals and stood in the DDL without quotes.
+   * PostgreSQL reads such a name in lower case, so an export must not quote it
+   * either. Renaming ends that, because the two names then differ.
+   */
+  unquotedName?: string;
+}
+
+export interface Column extends WrittenName {
+  id: string;
   type: ColumnType;
   nullable: boolean;
   isPrimaryKey: boolean;
+  /** Place in a composite primary key, from 1. Only set where the key does not follow the column order. */
+  primaryKeyPosition?: number;
   isForeignKey: boolean;
   isUnique?: boolean;
   isAutoIncrement?: boolean;
@@ -13,9 +25,8 @@ export interface Column {
   comment?: string;
 }
 
-export interface Entity {
+export interface Entity extends WrittenName {
   id: string;
-  name: string;
   comment?: string;
   headerColor?: string;
   status?: EntityStatus;
@@ -31,9 +42,23 @@ export type EntityStatus = "new" | "existing" | "modified" | "deprecated";
 
 export type Cardinality = "1:1" | "1:N" | "N:1" | "N:M";
 
-export interface Relation {
+/** What a database does with the child rows. Without one it does nothing, as with NO ACTION. */
+export type ReferentialAction = "CASCADE" | "RESTRICT" | "NO ACTION" | "SET NULL" | "SET DEFAULT";
+
+export const REFERENTIAL_ACTIONS: readonly ReferentialAction[] = [
+  "CASCADE", "RESTRICT", "NO ACTION", "SET NULL", "SET DEFAULT",
+];
+
+export interface ReferentialActions {
+  onDelete?: ReferentialAction;
+  onUpdate?: ReferentialAction;
+}
+
+export interface Relation extends ReferentialActions {
   id: string;
   name?: string;
+  /** As in WrittenName, for the name of the constraint. */
+  unquotedName?: string;
   sourceEntityId: string;
   sourceColumnId: string;
   targetEntityId: string;
@@ -70,15 +95,32 @@ export type AlterDirective =
   | { kind: "addColumn"; tableName: string; column: Column }
   | { kind: "dropColumn"; tableName: string; columnName: string }
   | { kind: "modifyColumn"; tableName: string; column: Column }
-  | { kind: "renameColumn"; tableName: string; from: string; column: Column };
+  | { kind: "renameColumn"; tableName: string; from: string; column: Column }
+  | { kind: "alterColumn"; tableName: string; columnName: string; changes: ColumnChanges }
+  | { kind: "addPrimaryKey"; tableName: string; columnNames: string[] };
 
-export interface ParsedForeignKey {
+/** What one ALTER sets on a column that keeps the rest of its definition. */
+export type ColumnChanges = Partial<Pick<Column, "nullable" | "defaultValue" | "isUnique" | "isAutoIncrement">>;
+
+/** A key statement that was not understood, so the import says nothing about these marks of the table. */
+export interface UnreadKey {
+  tableName: string;
+  key: "primary" | "unique" | "foreign";
+}
+
+export interface ParsedForeignKey extends ReferentialActions {
   sourceTable: string;
+  /** Set if the same text creates the table, which can share its name with others in the text. */
+  sourceEntityId?: string;
   sourceColumn: string;
   targetTable: string;
-  targetColumn: string;
+  /** Like sourceEntityId. Null if the text has a table of that name, but in another schema. */
+  targetEntityId?: string | null;
+  /** Absent in `REFERENCES users`, which means the primary key of that table. */
+  targetColumn?: string;
   cardinality: "N:1";
   name?: string;
+  unquotedName?: string;
   line: number;
 }
 
@@ -86,6 +128,7 @@ export interface ParseResult {
   schema: ERDSchema;
   alters: AlterDirective[];
   foreignKeys: ParsedForeignKey[];
+  unreadKeys: UnreadKey[];
   errors: ParseError[];
   warnings: ParseWarning[];
 }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
-import type { Cardinality } from "../core/model/types";
+import { REFERENTIAL_ACTIONS, type Cardinality, type ReferentialAction } from "../core/model/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 export function RelationEditor({ relationId }: { relationId: string }) {
@@ -51,6 +51,22 @@ export function RelationEditor({ relationId }: { relationId: string }) {
             <option value="N:M">N:M</option>
           </select>
         </label>
+        {rel.cardinality !== "N:M" && ([["ON DELETE", "onDelete"], ["ON UPDATE", "onUpdate"]] as const).map(([label, field]) => (
+          <label key={field}>
+            {label}
+            <select
+              value={rel[field] ?? ""}
+              onChange={(e) => dispatch({
+                type: "UPDATE_RELATION",
+                relationId,
+                changes: { [field]: (e.target.value || undefined) as ReferentialAction | undefined },
+              })}
+            >
+              <option value="">Not set</option>
+              {REFERENTIAL_ACTIONS.map((action) => <option key={action} value={action}>{action}</option>)}
+            </select>
+          </label>
+        ))}
         <div className="editor-actions">
           <button className="btn-danger" onClick={() => setConfirmDelete(true)}>
             Delete Relation

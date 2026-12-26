@@ -1,4 +1,6 @@
-import type { Column, Entity, ERDSchema, Relation } from "../model/types";
+import { quoteIdentifier } from "../generator/ddl";
+import { getPrimaryKeyColumns } from "../model/keys";
+import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
 import type {
   ColumnDiff,
   ColumnField,
@@ -83,9 +85,29 @@ function pairColumns(current: Column[], incoming: Column[]): Map<Column, Column>
   return pairs;
 }
 
+/**
+ * The incoming columns that have another place in the primary key than on the
+ * canvas. Columns that only one side has in the key do not count.
+ */
+function findMovedKeyColumns(current: Column[], incoming: Column[], pairs: Map<Column, Column>): Set<Column> {
+  const incomingKey = getPrimaryKeyColumns(incoming).filter((column) => pairs.get(column)?.isPrimaryKey);
+  const shared = new Set(incomingKey.map((column) => pairs.get(column)));
+  const currentKey = getPrimaryKeyColumns(current).filter((column) => shared.has(column));
+  return new Set(incomingKey.filter((column, index) => pairs.get(column) !== currentKey[index]));
+}
+
+/**
+ * Whether two names mean the same thing in a database. `Type` without quotes and
+ * `"type"` do in PostgreSQL, and the export writes the first as the second.
+ */
+export function isSameName(a: WrittenName, b: WrittenName): boolean {
+  return a.name === b.name || quoteIdentifier(a, "postgresql") === quoteIdentifier(b, "postgresql");
+}
+
 /** Lists the incoming columns in their order, then the canvas columns that are gone. */
 export function diffColumns(current: Column[], incoming: Column[]): ColumnDiff[] {
   const pairs = pairColumns(current, incoming);
+  const movedInKey = findMovedKeyColumns(current, incoming, pairs);
   const out: ColumnDiff[] = [];
 
   for (const inc of incoming) {
@@ -96,10 +118,10 @@ export function diffColumns(current: Column[], incoming: Column[]): ColumnDiff[]
     }
     const changed: ColumnField[] = [];
     for (const f of COLUMN_FIELDS) {
-      if (!colFieldEqual(cur, inc, f)) changed.push(f);
+      if (!colFieldEqual(cur, inc, f) || (f === "isPrimaryKey" && movedInKey.has(inc))) changed.push(f);
     }
     // Name casing change is preserved via incoming but not flagged as a diff field.
-    const nameDiffers = cur.name !== inc.name;
+    const nameDiffers = !isSameName(cur, inc);
     if (changed.length === 0 && !nameDiffers) {
       out.push({ kind: "unchanged", current: cur, incoming: inc });
     } else {
@@ -149,7 +171,7 @@ export function diffEntity(current: Entity | undefined, incoming: Entity | undef
   const cols = diffColumns(current.columns, incoming.columns);
   const entityFieldsChanged = entityCommentChanged(current, incoming) ? (["comment"] as const) : [];
   const anyColumnChange = cols.some((c) => c.kind !== "unchanged");
-  const isModified = current.name !== incoming.name || anyColumnChange || (entityFieldsChanged?.length ?? 0) > 0;
+  const isModified = !isSameName(current, incoming) || anyColumnChange || (entityFieldsChanged?.length ?? 0) > 0;
   const base = {
     key: normName(incoming.name),
     displayName: incoming.name,
@@ -399,8 +421,9 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   for (const [k, payload] of incomingByRelKey) {
     const existing = currentByRelKey.get(k);
     if (existing) {
+      const hasSameActions = existing.onDelete === payload.rel.onDelete && existing.onUpdate === payload.rel.onUpdate;
       relationDiffs.push({
-        kind: "unchanged",
+        kind: hasSameActions ? "unchanged" : "modified",
         key: k,
         currentRelation: existing,
         incomingRelation: payload.rel,
@@ -435,6 +458,7 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     entitiesRemoved: entityDiffs.filter((d) => d.kind === "removed").length,
     entitiesUnchanged: entityDiffs.filter((d) => d.kind === "unchanged").length,
     relationsAdded: relationDiffs.filter((d) => d.kind === "added").length,
+    relationsModified: relationDiffs.filter((d) => d.kind === "modified").length,
     relationsRemoved: relationDiffs.filter((d) => d.kind === "removed").length,
     relationsUnchanged: relationDiffs.filter((d) => d.kind === "unchanged").length,
     relationsUnmapped: relationDiffs.filter((d) => d.kind === "added" && d.unmapped).length,
@@ -504,6 +528,7 @@ export function isAllUnchanged(diff: SchemaDiff): boolean {
     s.entitiesModified === 0 &&
     s.entitiesRemoved === 0 &&
     s.relationsAdded === 0 &&
+    s.relationsModified === 0 &&
     s.relationsRemoved === 0
   );
 }

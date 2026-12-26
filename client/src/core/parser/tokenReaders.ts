@@ -1852,12 +1852,22 @@ function consumeWords(tokens: Token[], position: number, words: string[]): Token
   return { value: consumed, nextPosition };
 }
 
+function isSymbolAt(tokens: Token[], position: number, symbol: string): boolean {
+  const token = tokens[position];
+  return token?.type === "SYMBOL" && token.value === symbol;
+}
+
 export function readColumnType(tokens: Token[], position: number): TokenRead<string> | null {
   const first = tokens[position];
   if (!isWord(first)) return null;
 
   let result = first.value;
   let nextPosition = position + 1;
+  // schema.type, as pg_dump writes every type that a schema defines
+  while (isSymbolAt(tokens, nextPosition, ".") && isWord(tokens[nextPosition + 1])) {
+    result += `.${tokens[nextPosition + 1].value}`;
+    nextPosition += 2;
+  }
   const normalizedType = first.value.toUpperCase();
   const immediateSuffix = normalizedType === "DOUBLE"
     ? consumeWords(tokens, nextPosition, ["PRECISION"])
@@ -1905,7 +1915,57 @@ export function readColumnType(tokens: Token[], position: number): TokenRead<str
       nextPosition = suffix.nextPosition;
     }
   }
+  // PostgreSQL array dimensions: text[], int[3][3]
+  while (isSymbolAt(tokens, nextPosition, "[")) {
+    const size = tokens[nextPosition + 1];
+    const hasSize = size?.type === "LITERAL" && /^\d+$/.test(size.value);
+    if (!isSymbolAt(tokens, nextPosition + (hasSize ? 2 : 1), "]")) break;
+    result += `[${hasSize ? size.value : ""}]`;
+    nextPosition += hasSize ? 3 : 2;
+  }
   return { value: result, nextPosition };
+}
+
+const ESCAPE_CHARACTERS: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const STRING_ESCAPE = /''|\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|([^]))/g;
+
+function unescapeString(text: string): string {
+  let result = "";
+  let done = 0;
+  let bytes: number[] = [];
+  const addBytes = () => {
+    if (bytes.length > 0) result += new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(bytes));
+    bytes = [];
+  };
+  for (const match of text.matchAll(STRING_ESCAPE)) {
+    const [escape, hex, octal, unicode, longUnicode, character] = match;
+    if (match.index > done) {
+      addBytes();
+      result += text.slice(done, match.index);
+    }
+    done = match.index + escape.length;
+    // `\x` and octal escapes are bytes, and several of them can make up one character.
+    if (hex ?? octal) {
+      bytes.push(hex ? parseInt(hex, 16) : parseInt(octal, 8) & 0xff);
+      continue;
+    }
+    addBytes();
+    const code = parseInt(unicode ?? longUnicode ?? "", 16);
+    if (unicode) result += String.fromCharCode(code);
+    else if (longUnicode) result += code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+    else result += character === undefined ? "'" : ESCAPE_CHARACTERS[character] ?? character;
+  }
+  addBytes();
+  return result + text.slice(done);
+}
+
+/** The text of a PostgreSQL string with escapes, `E'it\'s'`, which is two tokens. Null for anything else. */
+export function readEscapeString(tokens: Token[], position: number): string | null {
+  const prefix = tokens[position];
+  const literal = tokens[position + 1];
+  if (prefix?.type !== "IDENTIFIER" || !/^e$/i.test(prefix.value)) return null;
+  if (literal?.type !== "LITERAL" || !literal.value.startsWith("'") || literal.position !== prefix.position + 1) return null;
+  return unescapeString(literal.value.slice(1, literal.unterminated ? undefined : -1));
 }
 
 export function readDefaultExpressionTokens(tokens: Token[], position: number): TokenRead<string | undefined> {
@@ -1925,9 +1985,16 @@ export function readDefaultExpressionTokens(tokens: Token[], position: number): 
       if (token.type === "SYMBOL" && (token.value === "," || token.value === ")")) break;
       if (token.type === "KEYWORD" && parts.length > 0 && DEFAULT_TERMINATOR_KEYWORDS.has(token.value.toUpperCase())) break;
     }
+    const escapeString = readEscapeString(tokens, nextPosition);
+    if (escapeString !== null) {
+      parts.push({ ...tokens[nextPosition + 1], value: `'${escapeString.replace(/'/g, "''")}'` });
+      nextPosition += 2;
+      continue;
+    }
     nextPosition++;
     parts.push(token);
-    if (token.type === "SYMBOL" && token.value === "(") depth++;
+    if (token.type === "SYMBOL" && (token.value === "(" || token.value === "[")) depth++;
+    if (token.type === "SYMBOL" && token.value === "]" && depth > 0) depth--;
     if (token.type === "SYMBOL" && token.value === ")") {
       depth--;
       if (depth < 0) {
@@ -1939,11 +2006,13 @@ export function readDefaultExpressionTokens(tokens: Token[], position: number): 
   }
 
   let value = "";
+  let last = ""; // Reading it from the growing string takes quadratic time.
   for (const token of parts) {
-    if (value && (token.type === "IDENTIFIER" || token.type === "KEYWORD" || token.type === "LITERAL") && /[a-zA-Z0-9_')]/.test(value.at(-1)!)) {
+    if ((token.type === "IDENTIFIER" || token.type === "KEYWORD" || token.type === "LITERAL") && /[a-zA-Z0-9_')]/.test(last)) {
       value += " ";
     }
     value += token.value;
+    last = token.value.at(-1) ?? last;
   }
   return { value: value || undefined, nextPosition };
 }

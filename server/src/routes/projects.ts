@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { ProjectStore } from "../db.js";
-import { ensureEditor, ensureSameOriginRequest } from "../auth.js";
+import { editorsOnly, ensureEditor, sameOriginOnly } from "../auth.js";
 
 interface RouteOptions {
   db: ProjectStore;
@@ -13,6 +13,11 @@ interface PutBody {
   schema: unknown;
   expectedUpdatedAt?: unknown;
 }
+
+const DEFAULT_MAX_SCHEMA_BYTES = 5_000_000;
+/** Room for the rest of the request and for the white space of indented JSON. */
+const MIN_PROJECT_BODY_LIMIT = 8 * 1024 * 1024;
+const PROJECT_BODY_HEADROOM = 1024 * 1024;
 
 export const NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
 
@@ -165,7 +170,7 @@ function validateProjectSchema(schemaValue: unknown, expectedName: string): stri
 
 export function registerProjectRoutes(
   app: FastifyInstance,
-  { db, maxSchemaBytes = 5_000_000, readAccess = "private", appBaseUrl }: RouteOptions,
+  { db, maxSchemaBytes = DEFAULT_MAX_SCHEMA_BYTES, readAccess = "private", appBaseUrl }: RouteOptions,
 ): void {
   app.get("/projects", async (req, reply) => {
     if (readAccess === "private" && !ensureEditor(req, reply)) return;
@@ -191,10 +196,12 @@ export function registerProjectRoutes(
 
   app.put<{ Params: { name: string }; Body: PutBody }>(
     "/projects/:name",
+    {
+      // A body this large is only taken from a signed-in editor.
+      bodyLimit: Math.max(MIN_PROJECT_BODY_LIMIT, maxSchemaBytes + PROJECT_BODY_HEADROOM),
+      onRequest: [sameOriginOnly(appBaseUrl), editorsOnly],
+    },
     async (req, reply) => {
-      if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
-      if (!ensureEditor(req, reply)) return;
-
       const name = req.params.name;
       if (!NAME_RE.test(name)) {
         return reply.code(400).send({ ok: false, error: "invalid name" });
@@ -257,9 +264,8 @@ export function registerProjectRoutes(
 
   app.delete<{ Params: { name: string } }>(
     "/projects/:name",
+    { onRequest: [sameOriginOnly(appBaseUrl), editorsOnly] },
     async (req, reply) => {
-      if (!ensureSameOriginRequest(req, reply, appBaseUrl)) return;
-      if (!ensureEditor(req, reply)) return;
       const name = req.params.name;
       if (!NAME_RE.test(name)) {
         return reply.code(400).send({ ok: false, error: "invalid name" });

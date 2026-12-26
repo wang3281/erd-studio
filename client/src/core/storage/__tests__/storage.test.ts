@@ -1,3 +1,4 @@
+import { parseDDL } from "../../parser/index";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   saveProject,
@@ -275,6 +276,27 @@ describe("storage", () => {
     expect(result.error).toBeNull();
     expect(result.schema.relations).toHaveLength(1);
     expect(result.schema.relations[0].id).toBe(schema.relations[0].id);
+  });
+
+  it("importFromJSON keeps key order, actions and names without quotes, and drops what cannot be one", () => {
+    const { schema } = parseDDL(`
+      CREATE TABLE Users (a INT, userId INT, PRIMARY KEY (userId, a));
+      CREATE TABLE orders (id INT REFERENCES Users (a) ON DELETE CASCADE ON UPDATE SET NULL);
+    `);
+    const reopened = importFromJSON(exportToJSON(schema)).schema!;
+    expect(reopened.entities[0].unquotedName).toBe("Users");
+    expect(reopened.entities[0].columns.map(({ unquotedName, primaryKeyPosition }) => [unquotedName, primaryKeyPosition]))
+      .toEqual([[undefined, 2], ["userId", 1]]);
+    expect(reopened.relations[0]).toMatchObject({ onDelete: "CASCADE", onUpdate: "SET NULL" });
+
+    const tampered = JSON.parse(exportToJSON(schema));
+    tampered.entities[0].unquotedName = "x; DROP TABLE users";
+    tampered.entities[0].columns[0].primaryKeyPosition = 1.5;
+    tampered.relations[0].onDelete = "CASCADE; DROP TABLE users";
+    const cleaned = importFromJSON(JSON.stringify(tampered)).schema!;
+    expect(cleaned.entities[0]).not.toHaveProperty("unquotedName");
+    expect(cleaned.entities[0].columns[0]).not.toHaveProperty("primaryKeyPosition");
+    expect(cleaned.relations[0]).not.toHaveProperty("onDelete");
   });
 
   it("importFromJSON - invalid", () => {

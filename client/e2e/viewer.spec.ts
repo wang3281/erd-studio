@@ -73,7 +73,7 @@ test("search: physical, logical and column names jump to the table", async ({ pa
   await openSample(page);
   for (const [query, name] of [["discount", "discount_coupons"], ["회원", "users"], ["paid_at", "payments"]]) {
     await page.keyboard.press("Control+k");
-    await page.getByRole("combobox").fill(query);
+    await page.getByRole("combobox", { name: "Search tables and columns" }).fill(query);
     await page.keyboard.press("Enter");
     await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText(name);
   }
@@ -151,14 +151,16 @@ test("sharing: the link is copied with a notice, and a reload brings the view ba
   expect(link).not.toContain("sample=");
   await expect.poll(() => page.url()).toBe(link);
 
-  await drawer(page).getByRole("button", { name: "SELECT 쿼리 템플릿 복사" }).click();
+  await drawer(page).getByRole("button", { name: "SELECT 쿼리 복사" }).click();
   await expect(page.locator(".toast")).toContainText("users SELECT 쿼리가 복사되었습니다");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^-- 회원\nSELECT\n {2}id,[\s\S]+FROM users\nLIMIT 100;\n$/);
+  await drawer(page).getByRole("combobox", { name: "SELECT 쿼리를 실행할 데이터베이스" }).selectOption("mysql");
 
   await page.waitForTimeout(1_200); // the local draft is written after a pause
   await page.reload();
   await page.getByRole("button", { name: "Restore" }).click();
   await expect(drawer(page).getByRole("heading", { level: 2 })).toHaveText("users");
+  await expect(drawer(page).getByRole("combobox")).toHaveValue("mysql"); // remembered
   await expect.poll(() => page.url()).toBe(link);
 });
 

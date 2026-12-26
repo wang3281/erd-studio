@@ -122,6 +122,40 @@ function scanQuotedDelim(input: string, start: number, closeChar: string, limit 
   return { inner, end: i, terminated: false };
 }
 
+/**
+ * Whether the `[` at `pos` belongs to a PostgreSQL array (`text[]`, `int[3]`,
+ * `ARRAY['a']`) and does not open a quoted name as in SQL Server. A name never
+ * is empty, and one of digits only does not touch the word before it.
+ */
+function isArrayBracket(input: string, pos: number): boolean {
+  let inside = pos + 1; while (inside < input.length && isWsAt(input, inside)) inside++;
+  if (input[inside] === "]") return true;
+  let prev = pos - 1; while (prev >= 0 && isWsAt(input, prev)) prev--;
+  if (prev < 0) return false;
+  const isAdjacent = prev === pos - 1;
+  let afterDigits = inside; while (input[afterDigits] >= "0" && input[afterDigits] <= "9") afterDigits++;
+  if (afterDigits > inside && input[skipWs(input, afterDigits)] === "]") return isAdjacent && (/[\p{L}\p{N}_$)\]"`]/u.test(input[prev]));
+  if (input.slice(Math.max(0, prev - 4), prev + 1).toUpperCase() !== "ARRAY" || (prev >= 5 && isAsciiWordChar(input.charCodeAt(prev - 5)))) return false;
+  return isAdjacent || input[inside] === "'" || afterDigits > inside;
+}
+
+/** After one array that never ends, further ones are looked for this far only, or broken input takes quadratic time. */
+const OPEN_ARRAY_SCAN_LIMIT = 512;
+
+/** The end of an array bracket, past the strings, comments and brackets inside it. */
+function scanArrayBracket(input: string, start: number, limit = input.length): { end: number; terminated: boolean } {
+  let depth = 0, i = start;
+  while (i < limit) {
+    const ch = input[i];
+    if (ch === "'") { i = Math.max(i + 1, scanSingleQuoted(input, i, false, limit).end); continue; }
+    if (ch === "-" && input[i + 1] === "-") { while (i < limit && input[i] !== "\n") i++; continue; }
+    if (ch === "[") depth++;
+    else if (ch === "]" && --depth === 0) return { end: i + 1, terminated: true };
+    i++;
+  }
+  return { end: i, terminated: false };
+}
+
 function skipBlockComment(input: string, start: number, limit = input.length): { end: number; closed: boolean; sawNewline: boolean } {
   let i = start + 2, sawNewline = false;
   while (i < limit - 1) {
@@ -322,7 +356,7 @@ function prescanStatements(input: string): { statements: StatementMeta[]; docDia
     const bsCache: BsCache = { start: -1, end: -1, terminated: false }, cmtCache: CmtCache = { start: -1, end: -1, terminated: false, pos: -1, mask: 0 }, len = input.length;
     let stmtStart = 0, hasMysql = false, hasPostgres = false, docMysql = false, docPostgres = false, curNoBs = false, curAnsi = false, nextNoBs = false, nextAnsi = false;
     let parenDepth = 0, stmtKind: StmtKind = "other", isAtStmtStart = true, lineHasNonWs = false, lineHadAmbiguousQuote = false, sawGenerated = false, cmtEqBlocked = false, inAlterExpr = false, ambigBsEnd = -1, changeSkip = 0;
-    let prevWord = "", prev2Word = "", prevSym = "", prevWasDelim = true, prevWasDot = false, prevWasLit = false, stmtHashSawSemi = false, stmtTentativeHashes: number[] | null = null, i = 0;
+    let prevWord = "", prev2Word = "", prevSym = "", prevWasDelim = true, prevWasDot = false, prevWasLit = false, stmtHashSawSemi = false, stmtTentativeHashes: number[] | null = null, arrayOpen = false, i = 0;
     const markAtom = (isLit = false): void => { lineHasNonWs = true; isAtStmtStart = false; prev2Word = prevWord; prevWord = ""; prevSym = ""; prevWasDelim = false; prevWasDot = false; prevWasLit = isLit; };
     const finishStmt = (endPos: number, endedBySemi: boolean): void => {
       if (endPos > stmtStart) {
@@ -377,7 +411,9 @@ function prescanStatements(input: string): { statements: StatementMeta[]; docDia
         markAtom(true); continue;
       }
       if (ch === "`" || ch === '"' || ch === "[") {
-        if (ch === "[" && input[i + 1] === "]") { if (!lineHadAmbiguousQuote && (prevWord !== "" || prevSym === ")")) hasPostgres = true; i += 2; }
+        const arr = ch === "[" && isArrayBracket(input, i) ? scanArrayBracket(input, i, arrayOpen ? Math.min(len, i + OPEN_ARRAY_SCAN_LIMIT) : len) : null;
+        if (arr && !arr.terminated) arrayOpen = true;
+        if (arr?.terminated) { if (!lineHadAmbiguousQuote && (prevWord !== "" || prevSym === ")")) hasPostgres = true; i = arr.end; }
         else {
           const sc = scanQuotedDelim(input, i, ch === "[" ? "]" : ch, len, false);
           if (!lineHadAmbiguousQuote) {
@@ -505,7 +541,8 @@ function advanceTier3(input: string, cur: Tier3Cursor, stopAtStmtEnd: boolean, s
       finishAtom(true); continue;
     }
     if (ch === '"' || ch === "`" || ch === "[") {
-      const sc = scanQuotedDelim(input, p, ch === "[" ? "]" : ch, Math.min(len, p + (maxSteps - cur.steps) + 2), false);
+      const lim = Math.min(len, p + (maxSteps - cur.steps) + 2);
+      const sc = ch === "[" && isArrayBracket(input, p) ? scanArrayBracket(input, p, lim) : scanQuotedDelim(input, p, ch === "[" ? "]" : ch, lim, false);
       cur.steps += Math.max(1, sc.end - p); cur.pos = sc.end; cur.endedOnLineComment = false;
       if (!sc.terminated) { if (sc.end >= len) cur.failed = true; else cur.budgeted = true; return; }
       finishAtom(); continue;
@@ -574,6 +611,7 @@ export function tokenize(input: string, options?: TokenizeOptions): Token[] {
   let stmtIdx = 0, stmtCacheUntil = -1, stmtCacheUseBs = false;
   let stmtBudget = { remaining: statements.length > 0 ? Math.max(128, (statements[0].end - statements[0].start) * 6) : 128 };
   let parenDepth = 0, stmtKind: StmtKind = "other", inCommentOnStmt = false, inAlterExpr = false, isAtStmtStart = true, lineHasNonWs = false, cmtAfterOp = false, prevSym = "", prevWord = "", i = 0;
+  let arrayEnd = 0, arrayOpen = false; // Up to `arrayEnd` every "[" is a symbol.
 
   const emitAtom = (tok: Token, nextPos: number): void => { tokens.push(tok); i = nextPos; lineHasNonWs = true; isAtStmtStart = false; prevSym = ""; prevWord = ""; };
 
@@ -615,7 +653,8 @@ export function tokenize(input: string, options?: TokenizeOptions): Token[] {
       }
       emitAtom({ type: "LITERAL", value: input.slice(start, scan.end), position: start, ...(scan.terminated ? {} : { unterminated: true }) }, scan.end); continue;
     }
-    if (ch === "[" || ch === '"' || ch === "`") { const sc = scanQuotedDelim(input, i, ch === "[" ? "]" : ch); emitAtom({ type: "IDENTIFIER", value: sc.inner, position: i, ...(sc.terminated ? {} : { unterminated: true }) }, sc.end); continue; }
+    if (ch === "[" && i >= arrayEnd && isArrayBracket(input, i)) { const arr = scanArrayBracket(input, i, arrayOpen ? Math.min(input.length, i + OPEN_ARRAY_SCAN_LIMIT) : input.length); if (arr.terminated) arrayEnd = arr.end; else arrayOpen = true; }
+    if ((ch === "[" && i >= arrayEnd) || ch === '"' || ch === "`") { const sc = scanQuotedDelim(input, i, ch === "[" ? "]" : ch); emitAtom({ type: "IDENTIFIER", value: sc.inner, position: i, ...(sc.terminated ? {} : { unterminated: true }) }, sc.end); continue; }
     if (SYMBOLS.has(ch)) {
       tokens.push({ type: "SYMBOL", value: ch, position: i });
       if (ch === "(") parenDepth++;

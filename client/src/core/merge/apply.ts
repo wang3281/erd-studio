@@ -1,9 +1,9 @@
-import type { Column, Entity, ERDSchema, Relation } from "../model/types";
+import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
 import { findEmptyPosition } from "../layout/index";
 import { recalcEntityDimensions } from "../../canvas/measure";
 import type { ApplyOptions, ColumnDiff, SchemaDiff } from "./types";
 import { DEFAULT_APPLY_OPTIONS } from "./types";
-import { normName } from "./diff";
+import { isSameName, normName } from "./diff";
 
 export interface ApplyResult {
   schema: ERDSchema;
@@ -114,8 +114,7 @@ export function applyDiff(
         const mergedColumns = mergeColumns(d.columns);
         const mergedEntity: Entity = {
           ...cur,
-          // Use incoming name (DDL is SSOT for naming/casing).
-          name: inc.name,
+          ...mergeName(cur, inc),
           // Update comment from incoming when DDL provides one; otherwise preserve current.
           comment: inc.comment !== undefined ? inc.comment : cur.comment,
           columns: mergedColumns,
@@ -190,14 +189,26 @@ export function applyDiff(
   // Process ddl relations from the diff.
   // Build a lookup from current ddl relation key -> Relation (preserve id when unchanged).
   for (const rd of diff.relations) {
-    if (rd.kind === "unchanged" && rd.currentRelation) {
+    if ((rd.kind === "unchanged" || rd.kind === "modified") && rd.currentRelation) {
       // Re-validate endpoint after potential column name/casing changes.
-      const r = rd.currentRelation;
+      const r: Relation = { ...rd.currentRelation };
+      if (rd.incomingRelation) {
+        const { name, unquotedName, onDelete, onUpdate } = rd.incomingRelation;
+        if (name !== undefined && name !== r.name) {
+          r.name = name;
+          if (unquotedName) r.unquotedName = unquotedName;
+          else delete r.unquotedName;
+        }
+        if (onDelete) r.onDelete = onDelete;
+        else delete r.onDelete;
+        if (onUpdate) r.onUpdate = onUpdate;
+        else delete r.onUpdate;
+      }
       if (
         endpointStillValid(r.sourceEntityId, r.sourceColumnId) &&
         endpointStillValid(r.targetEntityId, r.targetColumnId)
       ) {
-        mergedRelations.push({ ...r, name: rd.incomingRelation?.name ?? r.name });
+        mergedRelations.push(r);
         continue;
       }
       const cur = currentById.get(r.sourceEntityId);
@@ -220,7 +231,6 @@ export function applyDiff(
       }
       mergedRelations.push({
         ...r,
-        name: rd.incomingRelation?.name ?? r.name,
         sourceEntityId: sLookup.entityId,
         sourceColumnId: sLookup.columnId,
         targetEntityId: tLookup.entityId,
@@ -276,6 +286,16 @@ export function applyDiff(
 }
 
 /**
+ * The import decides how a name is written. A name that stays the same also
+ * keeps its quotes, or the names of one table would differ in that after an
+ * import that changes only some columns.
+ */
+function mergeName(cur: WrittenName, inc: WrittenName): WrittenName {
+  const { name, unquotedName } = isSameName(cur, inc) ? cur : inc;
+  return { name, unquotedName };
+}
+
+/**
  * Merge columns inside a single entity:
  *  - unchanged → keep current Column (id preserved).
  *  - modified → start from current (id preserved), override mutable fields from incoming.
@@ -291,14 +311,16 @@ function mergeColumns(colDiffs: ColumnDiff[]): Column[] {
     if (!cur) {
       out.push(inc);
     } else if (kind === "unchanged") {
-      out.push(cur);
+      // The places in the key belong together, so all of them come from the import.
+      out.push(cur.primaryKeyPosition === inc.primaryKeyPosition ? cur : { ...cur, primaryKeyPosition: inc.primaryKeyPosition });
     } else {
       out.push({
         ...cur,
-        name: inc.name,
+        ...mergeName(cur, inc),
         type: inc.type,
         nullable: inc.nullable,
         isPrimaryKey: inc.isPrimaryKey,
+        primaryKeyPosition: inc.primaryKeyPosition,
         isForeignKey: inc.isForeignKey,
         isUnique: inc.isUnique,
         isAutoIncrement: inc.isAutoIncrement,

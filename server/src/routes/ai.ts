@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import { isIP } from "node:net";
-import { ensureAIAccess, ensureSameOriginRequest } from "../auth.js";
+import { aiUsersOnly, clientAddressKey, sameOriginOnly } from "../auth.js";
 import { CodexRequestError, type CodexCompletion } from "../codex-provider.js";
 
 export interface RouteOptions {
@@ -74,6 +74,8 @@ function isLoopbackAddress(address: string): boolean {
 export function sanitizeUrlForLog(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    // "user:password@host" without a scheme parses too, as the scheme "user:".
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "<invalid-url>";
     parsed.username = "";
     parsed.password = "";
     parsed.search = "";
@@ -82,6 +84,16 @@ export function sanitizeUrlForLog(rawUrl: string): string {
   } catch {
     return "<invalid-url>";
   }
+}
+
+/** Why a request failed, without the message, which can repeat the URL or a header value. */
+export function describeFetchError(err: unknown): { name: string; code?: string } {
+  const name = err instanceof Error ? err.name : "UnknownError";
+  const cause = err instanceof Error ? err.cause : undefined;
+  const code = [err, cause]
+    .map((item) => (item as { code?: unknown } | null | undefined)?.code)
+    .find((value) => typeof value === "string" && /^[A-Z][A-Z0-9_]*$/.test(value)) as string | undefined;
+  return code ? { name, code } : { name };
 }
 
 function validateAndBuildAIRequest(
@@ -324,34 +336,31 @@ export function registerAIRoutes(app: FastifyInstance, opts: RouteOptions): void
       activeAborters.clear();
     });
 
+    const limitRate = aiApp.rateLimit({
+      max: rateLimitMax,
+      timeWindow: rateLimitWindowMs,
+      keyGenerator: (req) => {
+        if (req.currentUser?.id) return `user:${req.currentUser.id}`;
+        const address = clientAddressKey(req.ip);
+        if (req.isAdmin) return `admin:${address}`;
+        if (req.isEditor) return `editor:${address}`;
+        return `ip:${address}`;
+      },
+      errorResponseBuilder: (_req, context) => ({
+        statusCode: context.statusCode,
+        error: "Too many AI requests; please try again later",
+      }),
+    });
+
     aiApp.post(
       "/ai/chat/completions",
       {
         bodyLimit: routeBodyLimit,
-        config: {
-          rateLimit: {
-            hook: "preHandler",
-            max: rateLimitMax,
-            timeWindow: rateLimitWindowMs,
-            keyGenerator: (req) => {
-              if (req.currentUser?.id) return `user:${req.currentUser.id}`;
-              const ip = rateLimit.normalizeIP(req.ip || "unknown");
-              if (req.isAdmin) return `admin:${ip}`;
-              if (req.isEditor) return `editor:${ip}`;
-              return `ip:${ip}`;
-            },
-            errorResponseBuilder: (_req, context) => ({
-              statusCode: context.statusCode,
-              error: "Too many AI requests; please try again later",
-            }),
-          },
-        },
+        // 교차 출처 요청을 인증 상태 확인보다 먼저 차단해 인증/권한 상태를 누출하지 않는다.
+        // AI 호출은 비용 발생 + 외부 네트워크 — 관리자 fallback 또는 OAuth AI access grant 보유자만 허용.
+        onRequest: [limitRate, sameOriginOnly(opts.appBaseUrl), aiUsersOnly],
       },
       async (req, reply) => {
-        // 교차 출처 요청을 인증 상태 확인보다 먼저 차단해 인증/권한 상태를 누출하지 않는다.
-        if (!ensureSameOriginRequest(req, reply, opts.appBaseUrl)) return;
-        // AI 호출은 비용 발생 + 외부 네트워크 — 관리자 fallback 또는 OAuth AI access grant 보유자만 허용.
-        if (!ensureAIAccess(req, reply)) return;
         if (aiProvider === "codex" && !req.isAdmin) {
           return reply.code(403).send({ error: "Codex subscription provider requires a local admin token" });
         }
@@ -492,7 +501,7 @@ export function registerAIRoutes(app: FastifyInstance, opts: RouteOptions): void
               aiApp.log.info("client disconnected — LiteLLM call aborted");
               return;
             }
-            aiApp.log.error({ url: safeLogUrl, err }, "LiteLLM upstream error");
+            aiApp.log.error({ url: safeLogUrl, reason: describeFetchError(err) }, "LiteLLM upstream error");
             return reply.code(502).send({ error: "LiteLLM unreachable" });
           }
 
@@ -542,7 +551,7 @@ export function registerAIRoutes(app: FastifyInstance, opts: RouteOptions): void
               aiApp.log.info("client disconnected while reading LiteLLM body");
               return;
             }
-            aiApp.log.error({ url: safeLogUrl, err }, "LiteLLM body read error");
+            aiApp.log.error({ url: safeLogUrl, reason: describeFetchError(err) }, "LiteLLM body read error");
             return reply.code(502).send({ error: "LiteLLM unreachable" });
           }
 

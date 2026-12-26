@@ -8,12 +8,12 @@ const DEFAULT_ROW_LIMIT = 100;
  * comments. Names and comments come from imported DDL or JSON, so identifiers
  * are quoted and comments are collapsed to one line before they are written.
  */
-export function generateSelectTemplate(entity: Entity, dialect: SQLDialect = "postgresql"): string {
+export function generateSelectTemplate(entity: Entity, dialect: SQLDialect): string {
   const comment = (text: string | undefined) => {
     const clean = text ? normalizeSingleLineText(text).trim() : "";
     return clean ? `-- ${clean}` : "";
   };
-  const names = entity.columns.map((column) => quoteIdentifier(column.name, dialect));
+  const names = entity.columns.map((column) => quoteIdentifier(column, dialect));
   const width = Math.max(0, ...names.map((name) => name.length + 1));
 
   const lines: string[] = [];
@@ -29,7 +29,7 @@ export function generateSelectTemplate(entity: Entity, dialect: SQLDialect = "po
       lines.push(note ? `  ${cell.padEnd(width)} ${note}` : `  ${cell}`);
     });
   }
-  lines.push(`FROM ${quoteIdentifier(entity.name, dialect)}`);
+  lines.push(`FROM ${quoteIdentifier(entity, dialect)}`);
   lines.push(`LIMIT ${DEFAULT_ROW_LIMIT};`);
   return `${lines.join("\n")}\n`;
 }

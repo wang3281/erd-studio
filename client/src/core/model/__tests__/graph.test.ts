@@ -38,6 +38,22 @@ describe("getRelationFlow", () => {
     expect(flow.parentEntityId).toBe(parent === "source" ? source.id : target.id);
     expect(flow.label).toBe(label);
   });
+
+  it("takes the primary key as the parent of a 1:1 relation without a FK mark", () => {
+    const { schema, relation, source, target } = pair("1:1", "source");
+    source.columns[0].isForeignKey = false;
+    source.columns[0].isPrimaryKey = true;
+    expect(getRelationFlow(relation, schema).parentEntityId).toBe(source.id);
+    target.columns[0].isPrimaryKey = true;
+    expect(getRelationFlow(relation, schema).parentEntityId).toBe(target.id);
+  });
+
+  it.each(["ddl", "ai", "inferred"] as const)("keeps the source of a 1:1 relation from %s as the child", (origin) => {
+    const { schema, relation, source, target } = pair("1:1", "target");
+    relation.source = origin;
+    source.columns[0].isPrimaryKey = true;
+    expect(getRelationFlow(relation, schema).parentEntityId).toBe(target.id);
+  });
 });
 
 describe("getTableLinks", () => {

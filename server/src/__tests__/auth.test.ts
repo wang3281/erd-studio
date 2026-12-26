@@ -356,6 +356,17 @@ test("F07: same-origin check trusts X-Forwarded-* only from trusted loopback pro
   }
 });
 
+test("attempts that do not count take no place from another address", () => {
+  const limiter = createLoginRateLimiter({ windowMs: 100, maxAttempts: 1, maxEntries: 3, now: () => 0 });
+  assert.equal(limiter.check("blocked"), true);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(limiter.check(`other-${i}`), true);
+    limiter.release(`other-${i}`);
+  }
+  assert.equal(limiter.size(), 1);
+  assert.equal(limiter.check("blocked"), false);
+});
+
 test("F09: createLoginRateLimiter enforces maxEntries eviction cap and refreshes expired entries cleanly", () => {
   let now = 1_000;
   const limiter = createLoginRateLimiter({
