@@ -15,14 +15,14 @@ All notable changes will be documented in this file. The project follows Semanti
 ### Added
 
 - DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`. Files with data work too.
-- DDL import tells tables of the same name in several schemas apart when it reads their keys.
+- DDL import tells tables of the same name in several schemas apart when it reads their keys, also when `SET search_path` or `USE` names the schema. A foreign key to a table of another schema that is not in the SQL, such as `auth.users`, is not drawn to a table of the same name.
 - Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
 - The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
 - `TRUST_PROXY` for the server.
 
 ### Changed
 
-- The server checks origin, sign-in and rate limits before it reads the body of a request.
+- The server checks origin and sign-in, and the limit on AI requests, before it reads the body of a request.
 - Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests.
 - Presence is only kept for projects that exist, with a limit per client address.
 - A notice about a shared link shows the project or table name from the link only if it can be a name.
