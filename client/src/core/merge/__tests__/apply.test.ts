@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll } from "vitest";
 import { applyDiff } from "../apply";
-import { diffSchema } from "../diff";
+import { diffSchema, findLostRelations } from "../diff";
 import { materializeAltersToIncoming, prepareSmartMergeInput } from "../index";
 import { parseDDL } from "../../parser/index";
 import { exportToJSON, importFromJSON } from "../../storage/index";
@@ -148,6 +148,53 @@ describe("applyDiff", () => {
     const survivingManual = result.schema.relations.find((r) => r.source === "manual");
     expect(survivingManual).toBeDefined();
     expect(survivingManual!.name).toBe("manual_rel");
+  });
+
+  it("lists the manual and suggested relations that go with a removed column", () => {
+    const current = parseDDL(`CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT);
+      CREATE TABLE orders (id BIGINT PRIMARY KEY, user_id BIGINT, buyer_id BIGINT, REMARK TEXT);`).schema;
+    const [users, orders] = current.entities;
+    const draw = (columnIndex: number, source: "manual" | "ai", reversed = false) => {
+      const child = { entity: orders.id, column: orders.columns[columnIndex].id };
+      const parent = { entity: users.id, column: users.columns[0].id };
+      const [from, to] = reversed ? [parent, child] : [child, parent];
+      return createRelation({
+        sourceEntityId: from.entity, sourceColumnId: from.column, targetEntityId: to.entity, targetColumnId: to.column,
+        cardinality: reversed ? "1:N" : "N:1", source,
+      });
+    };
+    current.relations = [draw(1, "manual"), draw(2, "ai"), draw(2, "manual", true), draw(3, "manual")];
+
+    const merge = (ddl: string) => {
+      const { incoming, touchedEntityKeys } = prepareSmartMergeInput(current, parseDDL(ddl));
+      const diff = diffSchema(current, incoming, { mode: "partial", touchedEntityKeys });
+      const lost = findLostRelations(current, diff);
+      // The preview says exactly what applying does.
+      expect(applyDiff(current, incoming, diff).removedRelationIds).toEqual(lost.map(({ relation }) => relation.id));
+      return lost.map(({ key }) => key);
+    };
+
+    expect(merge("CREATE TABLE orders (id BIGINT PRIMARY KEY, user_id INT, remark TEXT);"))
+      .toEqual(["orders.buyer_id->users.id|N:1", "users.id->orders.buyer_id|1:N"]);
+    expect(merge("ALTER TABLE orders DROP COLUMN user_id;")).toEqual(["orders.user_id->users.id|N:1"]);
+    expect(merge("ALTER TABLE orders CHANGE COLUMN user_id owner_id BIGINT;")).toEqual([]);
+    expect(merge("ALTER TABLE orders RENAME COLUMN buyer_id TO owner_id;")).toEqual([]);
+    expect(merge("CREATE TABLE users (id BIGINT PRIMARY KEY);")).toEqual([]);
+  });
+
+  it("lists the manual relations of a table that is deleted from the canvas", () => {
+    const current = parseDDL("CREATE TABLE a (id INT); CREATE TABLE b (a_id INT);").schema;
+    const [a, b] = current.entities;
+    current.relations = [createRelation({
+      sourceEntityId: b.id, sourceColumnId: b.columns[0].id, targetEntityId: a.id, targetColumnId: a.columns[0].id,
+      cardinality: "N:1", source: "manual",
+    })];
+    const incoming = { ...current, entities: [b], relations: [] };
+    const diff = diffSchema(current, incoming);
+    expect(findLostRelations(current, diff)).toEqual([]);
+    expect(applyDiff(current, incoming, diff).removedRelationIds).toEqual([]);
+    expect(findLostRelations(current, diff, [a.id])).toHaveLength(1);
+    expect(applyDiff(current, incoming, diff, { removeEntityIds: [a.id] }).removedRelationIds).toEqual([current.relations[0].id]);
   });
 
   it("adds new entity with status='new' and a non-(0,0) auto-position", () => {

@@ -234,6 +234,40 @@ function describeRelation(rel: Relation, lookup: RelationLookup): string {
   return `${end(rel.sourceEntityId, rel.sourceColumnId)}->${end(rel.targetEntityId, rel.targetColumnId)}|${rel.cardinality}`;
 }
 
+/**
+ * Relations that were drawn or suggested in the app and that applyDiff drops,
+ * because the merge removes a column or table they need. `diff.relations` holds
+ * only relations from the DDL, so the preview has to list these too.
+ */
+export function findLostRelations(
+  current: ERDSchema,
+  diff: SchemaDiff,
+  removeEntityIds: readonly string[] = [],
+): { relation: Relation; key: string }[] {
+  const hardDeleted = new Set(removeEntityIds);
+  const goneEntityIds = new Set<string>();
+  const goneColumns = new Set<string>();
+  for (const d of diff.entities) {
+    if (d.kind === "removed" && hardDeleted.has(d.currentEntity.id)) {
+      goneEntityIds.add(d.currentEntity.id);
+    } else if (d.kind === "modified") {
+      // A renamed column is listed as removed and added, and keeps its id.
+      const addedIds = new Set(d.columns.map(({ kind, incoming }) => (kind === "added" ? incoming?.id : undefined)));
+      for (const { kind, current: column } of d.columns) {
+        if (kind === "removed" && column && !addedIds.has(column.id)) goneColumns.add(columnRef(d.currentEntity.id, column.id));
+      }
+    }
+  }
+  const isGone = (entityId: string, columnId: string) =>
+    goneEntityIds.has(entityId) || goneColumns.has(columnRef(entityId, columnId));
+
+  const lookup = makeLookup(current);
+  return current.relations
+    .filter((rel) => rel.source !== "ddl" &&
+      (isGone(rel.sourceEntityId, rel.sourceColumnId) || isGone(rel.targetEntityId, rel.targetColumnId)))
+    .map((relation) => ({ relation, key: describeRelation(relation, lookup) }));
+}
+
 export function relationKey(rel: Relation, lookup: RelationLookup): string | null {
   const sE = lookup.resolveEntityKey(rel.sourceEntityId);
   const sC = lookup.resolveColumnKey(rel.sourceEntityId, rel.sourceColumnId);

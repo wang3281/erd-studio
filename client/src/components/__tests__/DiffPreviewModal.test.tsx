@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DiffPreviewModal } from "../DiffPreviewModal";
 import { toggleHardDeleteId } from "../diffPreviewState";
-import type { EntityDiff, RelationDiff, SchemaDiff } from "../../core/merge";
+import { diffSchema, type EntityDiff, type RelationDiff, type SchemaDiff } from "../../core/merge";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 
 function buildDiff(): SchemaDiff {
@@ -108,6 +108,42 @@ describe("DiffPreviewModal", () => {
     expect(html).toContain("ON DELETE CASCADE → ON UPDATE SET NULL");
     expect(html).toContain("Delete from canvas");
     expect(html).toContain("Apply Smart Merge");
+  });
+
+  it("names the manual relations that go with a removed column", () => {
+    const users = createEntity({ name: "users", columns: [createColumn({ name: "id", type: "BIGINT" })] });
+    const orders = createEntity({ name: "orders", columns: [createColumn({ name: "user_id", type: "BIGINT" })] });
+    const current = {
+      ...createSchema({ name: "Current" }),
+      entities: [users, orders],
+      relations: [createRelation({
+        sourceEntityId: orders.id, sourceColumnId: orders.columns[0].id,
+        targetEntityId: users.id, targetColumnId: users.columns[0].id,
+        cardinality: "N:1", source: "manual",
+      })],
+    };
+    const render = (columns: typeof orders.columns) => {
+      const incoming = { ...current, entities: [{ ...orders, columns }], relations: [] };
+      return renderToStaticMarkup(
+        <DiffPreviewModal
+          current={current}
+          incoming={incoming}
+          diff={diffSchema(current, incoming, { mode: "partial" })}
+          onCancel={vi.fn()}
+          onBack={vi.fn()}
+          onApply={vi.fn()}
+        />,
+      );
+    };
+
+    const lost = render([createColumn({ name: "id", type: "BIGINT" })]);
+    expect(lost).toContain("Manual or suggested relations that will be removed (1)");
+    expect(lost).toContain("− orders.user_id-&gt;users.id  N:1");
+    expect(lost).toContain("will be preserved, except for the relations listed first.");
+
+    const kept = render([createColumn({ name: "user_id", type: "INT" })]);
+    expect(kept).toContain("will be preserved.");
+    expect(kept).not.toContain("that will be removed");
   });
 
   it("toggles hard-delete ids without mutating the previous selection", () => {
