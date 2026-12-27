@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDomainBoxes } from "../display";
-import { createPrintView, render, wrapName, type RenderView } from "../renderer";
+import { createOccupiedSpace, createPrintView, render, wrapName, type Bounds, type RenderView } from "../renderer";
 import type { RouteResult } from "../routing";
 import type { Viewport } from "../viewport";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
@@ -636,6 +636,86 @@ describe("render - 화면 상태별 라벨", () => {
     const texts = fillText.mock.calls.map(([text]) => text);
     expect(texts).toContain("discount_coupons");
     expect(texts).toContain("할인쿠폰");
+  });
+});
+
+describe("render - 화면 밖의 관계", () => {
+  type Points = RouteResult["points"];
+  /** One line per list of points, drawn on a canvas of 800 × 600. */
+  const drawLines = (lines: Points[], zoom = 1) => {
+    const { schema } = buildTwoEntitySchema();
+    const relations = lines.map((_, index) => ({ ...schema.relations[0], id: `r${index}` }));
+    const routes = new Map(lines.map((points, index): [string, RouteResult] =>
+      [`r${index}`, { srcSide: "right", tgtSide: "left", points }]));
+    const { ctx, fillText } = createMockContext();
+    const badges = render(
+      ctx, { entities: [], relations }, { offsetX: 0, offsetY: 0, zoom }, { type: "none" }, 800, 600,
+      COLORS, true, undefined, routes, createPrintView(zoom, { print: false }),
+    );
+    return {
+      badges,
+      // Set back to a solid line once after each one.
+      drawnLines: vi.mocked(ctx.setLineDash).mock.calls.length,
+      measuredTexts: vi.mocked(ctx.measureText).mock.calls.length,
+      drawnBadges: fillText.mock.calls.map(([, x, y]) => ({ x, y })),
+    };
+  };
+  const across = (y: number, from = 100, to = 700): Points => [{ x: from, y }, { x: to, y }];
+  const down = (x: number): Points => [{ x, y: 100 }, { x, y: 500 }];
+
+  it("화면에 보이는 선과 배지만 그린다", () => {
+    const lines = Array.from({ length: 200 }, (_, i) => across(i * 100 + 50));
+    const { badges, drawnLines, drawnBadges, measuredTexts } = drawLines(lines);
+    expect(drawnLines).toBe(6);
+    expect(drawnBadges).toHaveLength(6);
+    expect(measuredTexts).toBe(1);
+    // Placed all the same, for the dashes that go around them.
+    expect(badges).toHaveLength(200);
+  });
+
+  it("화면 바로 밖의 선도 끝 기호가 화면에 걸치므로 그린다", () => {
+    // A crow's foot reaches 8 px to each side of its line, an arrow head 5.5 px.
+    expect(drawLines([across(-7), across(607), down(-7), down(807)]).drawnLines).toBe(4);
+    // Three times as far at 300%: these lines are 25 px outside the canvas.
+    expect(drawLines([across(-25 / 3, 10, 250), across(625 / 3, 10, 250)], 3).drawnLines).toBe(2);
+  });
+
+  it("상자가 화면에 걸쳐도 선이 지나가지 않으면 그리지 않는다", () => {
+    const around = [{ x: -100, y: -100 }, { x: 900, y: -100 }, { x: 900, y: 700 }];
+    expect(drawLines([around]).drawnLines).toBe(0);
+  });
+
+  it("화면 밖 배지를 피해 자리를 옮긴 배지는 그 배지가 안 보여도 같은 자리에 둔다", () => {
+    // The last line gets its badge first, from x -82 to -26. The other one would like to go from -52 to 4.
+    const { drawnBadges } = drawLines([across(300, -524, 476), across(300, -584, 476)]);
+    expect(drawnBadges).toEqual([{ x: 76, y: 300 }]);
+  });
+
+  it("직각이 아닌 모서리는 둥글린 부분이 선보다 멀리 나가므로 항상 그린다", () => {
+    expect(drawLines([[{ x: 100, y: -300 }, { x: 102, y: -340 }, { x: 104, y: -300 }]]).drawnLines).toBe(1);
+  });
+});
+
+describe("createOccupiedSpace", () => {
+  it("모든 상자와 비교한 것과 같은 결과를 가까운 상자만 보고 낸다", () => {
+    let reads = 0;
+    const place = (i: number): Bounds => {
+      const x = (i * 7_919) % 9_973 - 5_000;
+      return { get x() { reads++; return x; }, y: (i * 104_729) % 4_999 - 2_500, width: 20 + i % 200, height: 16 + i % 50 };
+    };
+    const boxes = Array.from({ length: 1_000 }, (_, i) => place(i));
+    const others = Array.from({ length: 1_000 }, (_, i) => place(i + 5_000));
+    const overlapsAny = (box: Bounds) => boxes.some((other) =>
+      box.x < other.x + other.width && box.x + box.width > other.x &&
+      box.y < other.y + other.height && box.y + box.height > other.y);
+    const expected = others.map(overlapsAny);
+
+    reads = 0;
+    const occupied = createOccupiedSpace(boxes.slice(0, 500));
+    boxes.slice(500).forEach(occupied.add);
+    expect(others.map(occupied.overlaps)).toEqual(expected);
+    expect(new Set(expected).size).toBe(2);
+    expect(reads).toBeLessThan(20_000);
   });
 });
 
