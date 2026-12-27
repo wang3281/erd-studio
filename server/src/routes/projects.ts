@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import type { FastifyInstance } from "fastify";
 import type { ProjectStore } from "../db.js";
 import { clientAddressKey, createLoginRateLimiter, editorsOnly, ensureEditor, sameOriginOnly } from "../auth.js";
@@ -16,11 +18,33 @@ interface PutBody {
   expectedUpdatedAt?: unknown;
 }
 
+interface OpenedProject {
+  name: string;
+  etag: string;
+  outsideChanges: number;
+  body: Buffer;
+  /** Made for the first reader that takes gzip. Resolves to undefined when that fails. */
+  gzipped?: Promise<Buffer | undefined>;
+}
+
 /** Room for 2,000 tables with 40,000 columns and a short comment on each. */
 const DEFAULT_MAX_SCHEMA_BYTES = 16_000_000;
 /** Room for the rest of the request. Its JSON should be compact, as the client sends it. */
 const PROJECT_BODY_HEADROOM = 1024 * 1024;
 const DEFAULT_MAX_ANONYMOUS_READS = 120;
+/** A smaller answer arrives in the first round trip anyway. */
+const MIN_GZIP_BYTES = 14_000;
+const GZIP_OPTIONS = {
+  // The default, 6, makes projects a quarter smaller still, but takes more than twice the time.
+  level: 3,
+  // zlib waits for the event loop after each chunk. The default is 16 KB, which takes
+  // several times longer on a busy server.
+  chunkSize: 256 * 1024,
+};
+/** Half of Node's thread pool, which logins need too. Each one also keeps a whole project in memory. */
+const MAX_COMPRESSIONS = 2;
+
+const gzipAsync = promisify(gzip);
 
 export const NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
 
@@ -130,6 +154,18 @@ function parseIfMatch(value: string | string[] | undefined): ParsedPrecondition 
   return { kind: "tags", tags };
 }
 
+/** RFC 9110, section 12.5.3. A client that prefers "identity" gets the answer as it is. */
+function acceptsGzip(acceptEncoding: string | undefined): boolean {
+  const weights = new Map<string, number>();
+  for (const part of (acceptEncoding ?? "").toLowerCase().split(",")) {
+    const [coding = "", ...parameters] = part.split(";").map((text) => text.trim());
+    const weight = parameters.find((text) => text.startsWith("q="));
+    weights.set(coding, weight === undefined ? 1 : Number(weight.slice(2)));
+  }
+  const gzipWeight = weights.get("gzip") ?? weights.get("x-gzip") ?? weights.get("*") ?? 0;
+  return gzipWeight > 0 && gzipWeight >= (weights.get("identity") ?? 0);
+}
+
 function validateProjectSchema(schemaValue: unknown, expectedName: string): string | null {
   if (schemaValue === null || typeof schemaValue !== "object" || Array.isArray(schemaValue)) {
     return "invalid schema";
@@ -193,7 +229,33 @@ export function registerProjectRoutes(
   const anonymousReads = createLoginRateLimiter({ windowMs: 60_000, maxAttempts: maxAnonymousReads });
   // The answer for the last project that was opened. Many requests for one large
   // project share it, instead of each keeping the server busy and a copy in memory.
-  let lastRead: { name: string; etag: string; outsideChanges: number; body: Buffer } | undefined;
+  let lastRead: OpenedProject | undefined;
+  // The projects that are being compressed, by name. Readers that open several large
+  // projects at once would otherwise push each other's out of lastRead, and every
+  // request would read and compress its project again.
+  const compressing = new Map<string, OpenedProject>();
+  // Not the size of the map: a save takes the project out of it, but its compression goes on.
+  let runningCompressions = 0;
+
+  function compress(project: OpenedProject): Promise<Buffer | undefined> {
+    compressing.set(project.name, project);
+    runningCompressions += 1;
+    return gzipAsync(project.body, GZIP_OPTIONS)
+      .catch((err: unknown) => {
+        app.log.warn({ err }, "could not compress a project; it is sent as it is");
+        return undefined;
+      })
+      .finally(() => {
+        runningCompressions -= 1;
+        if (compressing.get(project.name) === project) compressing.delete(project.name);
+      });
+  }
+
+  /** After a save or a delete. Its time and version can be the same as before. */
+  function forget(name: string): void {
+    if (lastRead?.name === name) lastRead = undefined;
+    compressing.delete(name);
+  }
 
   app.get("/projects", async (req, reply) => {
     if (readAccess === "private" && !ensureEditor(req, reply)) return;
@@ -211,12 +273,12 @@ export function registerProjectRoutes(
     if (!current) {
       return reply.code(404).send({ ok: false, error: "not found" });
     }
+    const etag = etagFor(current.updatedAt, current.version);
     const outsideChanges = db.getOutsideChanges();
-    if (
-      lastRead?.name !== name ||
-      lastRead.etag !== etagFor(current.updatedAt, current.version) ||
-      lastRead.outsideChanges !== outsideChanges
-    ) {
+    let project = [lastRead, compressing.get(name)].find((opened) =>
+      opened?.name === name && opened.etag === etag && opened.outsideChanges === outsideChanges
+    );
+    if (!project) {
       const row = db.getProjectContent(name);
       if (!row) {
         return reply.code(404).send({ ok: false, error: "not found" });
@@ -225,7 +287,7 @@ export function registerProjectRoutes(
         return reply.code(500).send({ ok: false, error: "corrupt schema" });
       }
       const { updatedAt, version } = row;
-      lastRead = {
+      project = {
         name,
         etag: etagFor(updatedAt, version),
         outsideChanges,
@@ -236,8 +298,20 @@ export function registerProjectRoutes(
         ]),
       };
     }
-    reply.header("ETag", lastRead.etag);
-    return reply.type("application/json; charset=utf-8").send(lastRead.body);
+    lastRead = project;
+    reply.header("ETag", project.etag);
+    reply.header("Vary", "Accept-Encoding");
+    reply.type("application/json; charset=utf-8");
+    if (
+      project.body.length < MIN_GZIP_BYTES ||
+      !acceptsGzip(req.headers["accept-encoding"]) ||
+      (!project.gzipped && runningCompressions >= MAX_COMPRESSIONS)
+    ) {
+      return reply.send(project.body);
+    }
+    const gzipped = await (project.gzipped ??= compress(project));
+    if (!gzipped) return reply.send(project.body);
+    return reply.header("Content-Encoding", "gzip").send(gzipped);
   });
 
   app.put<{ Params: { name: string }; Body: PutBody }>(
@@ -303,7 +377,7 @@ export function registerProjectRoutes(
           currentVersion: result.currentVersion,
         });
       }
-      lastRead = undefined;
+      forget(name);
       reply.header("ETag", etagFor(result.updatedAt, result.version));
       return { ok: true, updatedAt: result.updatedAt, version: result.version };
     },
@@ -336,7 +410,7 @@ export function registerProjectRoutes(
           currentVersion: result.currentVersion,
         });
       }
-      lastRead = undefined;
+      forget(name);
       return { ok: true };
     },
   );

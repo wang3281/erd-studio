@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHook } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import Database from "better-sqlite3";
 import Fastify, { type FastifyInstance } from "fastify";
 import { registerAuth } from "../../auth.js";
@@ -828,6 +831,180 @@ test("GET /projects/:name reads the stored schema once until the project changes
   }
 });
 
+test("GET /projects/:name is compressed for clients that take gzip", async () => {
+  const app = await makeApp(5_000_000, "public", createMemoryDb());
+  const send = (method: "GET" | "HEAD", name: string, acceptEncoding?: string) => app.inject({
+    method,
+    url: `/projects/${name}`,
+    headers: acceptEncoding === undefined ? {} : { "accept-encoding": acceptEncoding },
+  });
+  try {
+    for (const [name, note] of [["large", "주문 ".repeat(5_000)], ["small", "주문"]] as const) {
+      const put = await app.inject({
+        method: "PUT",
+        url: `/projects/${name}`,
+        headers: EDITOR_HEADERS,
+        payload: { schema: validSchema(name, { note }) },
+      });
+      assert.equal(put.statusCode, 200);
+    }
+    const plain = await send("GET", "large");
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(plain.headers.vary, "Accept-Encoding");
+
+    const cases: [acceptEncoding: string, compressed: boolean][] = [
+      ["gzip, deflate, br, zstd", true],
+      ["GZIP", true],
+      ["x-gzip", true],
+      ["br;q=1.0, gzip;q=0.001", true],
+      ["*", true],
+      ["*;q=0, gzip", true],
+      ["identity;q=0.5, gzip", true],
+      ["", false],
+      ["br", false],
+      ["identity", false],
+      ["gzip;q=0", false],
+      ["gzip ; Q=0.000, *", false],
+      ["*;q=0", false],
+      ["gzip;q=0.5, identity", false],
+      ["gzip;q=yes", false],
+    ];
+    for (const [acceptEncoding, compressed] of cases) {
+      const res = await send("GET", "large", acceptEncoding);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.headers["content-encoding"], compressed ? "gzip" : undefined, `"${acceptEncoding}"`);
+      assert.equal(res.headers["content-length"], String(res.rawPayload.length));
+      assert.equal(res.headers.vary, "Accept-Encoding");
+      assert.equal(res.headers.etag, plain.headers.etag);
+      assert.equal(res.headers["content-type"], plain.headers["content-type"]);
+      assert.deepEqual(compressed ? gunzipSync(res.rawPayload) : res.rawPayload, plain.rawPayload);
+
+      const head = await send("HEAD", "large", acceptEncoding);
+      assert.equal(head.rawPayload.length, 0);
+      assert.deepEqual({ ...head.headers, date: "" }, { ...res.headers, date: "" });
+    }
+
+    const small = await send("GET", "small", "gzip");
+    assert.equal(small.headers["content-encoding"], undefined);
+    assert.equal(small.json().schema.note, "주문");
+  } finally {
+    await app.close();
+  }
+});
+
+test("GET /projects/:name compresses each stored version once", async () => {
+  const db = initDb(":memory:");
+  let contentReads = 0;
+  let compressions = 0;
+  const zlibUse = createHook({
+    init(_asyncId, type) {
+      if (type === "ZLIB") compressions += 1;
+    },
+  });
+  const app = await makeApp(5_000_000, "public", {
+    ...db,
+    getProjectContent(name) {
+      contentReads += 1;
+      return db.getProjectContent(name);
+    },
+  });
+  const read = (name: string) =>
+    app.inject({ method: "GET", url: `/projects/${name}`, headers: { "accept-encoding": "gzip" } });
+  const noteOf = (res: Awaited<ReturnType<typeof read>>) => JSON.parse(gunzipSync(res.rawPayload).toString()).schema.note;
+  const save = (name: string, note: string) =>
+    assert.ok(db.upsertProject(name, JSON.stringify(validSchema(name, { note }))).ok);
+  try {
+    const notes = { one: randomBytes(500_000).toString("hex"), two: randomBytes(500_000).toString("hex") };
+    save("one", notes.one);
+    save("two", notes.two);
+
+    zlibUse.enable();
+    const names = Array.from({ length: 12 }, (_, i) => i % 2 ? "two" : "one");
+    const together = await Promise.all(names.map(read));
+    const otherSaved = await app.inject({
+      method: "PUT",
+      url: "/projects/one",
+      headers: EDITOR_HEADERS,
+      payload: { schema: validSchema("one") },
+    });
+    assert.equal(otherSaved.statusCode, 200);
+    const later = await read("two");
+    save("two", "changed ".repeat(5_000));
+    const changed = await Promise.all([read("two"), read("two")]);
+    zlibUse.disable();
+
+    assert.deepEqual({ contentReads, compressions }, { contentReads: 3, compressions: 3 });
+    names.forEach((name, i) => assert.ok(noteOf(together[i]!) === notes[name as "one" | "two"]));
+    assert.ok(noteOf(later) === notes.two);
+    for (const res of changed) assert.equal(noteOf(res), "changed ".repeat(5_000));
+  } finally {
+    zlibUse.disable();
+    await app.close();
+    db.close();
+  }
+});
+
+test("GET /projects/:name sends projects as they are while two others are being compressed", async () => {
+  const db = createMemoryDb();
+  const app = await makeApp(5_000_000, "public", db);
+  const read = (name: string) =>
+    app.inject({ method: "GET", url: `/projects/${name}`, headers: { "accept-encoding": "gzip" } });
+  try {
+    const names = ["one", "two", "three", "four", "five"];
+    for (const name of names) {
+      db.upsertProject(name, JSON.stringify(validSchema(name, { note: randomBytes(500_000).toString("hex") })));
+    }
+    const together = await Promise.all(names.map(read));
+    assert.deepEqual(
+      together.map((res) => res.headers["content-encoding"]),
+      ["gzip", "gzip", undefined, undefined, undefined],
+    );
+    together.forEach((res, i) => {
+      const body = i < 2 ? gunzipSync(res.rawPayload) : res.rawPayload;
+      assert.equal(JSON.parse(body.toString()).schema.name, names[i]);
+    });
+    assert.equal((await read("three")).headers["content-encoding"], "gzip");
+  } finally {
+    await app.close();
+  }
+});
+
+test("GET /projects/:name keeps to two compressions when the projects are saved meanwhile", async () => {
+  const db = createMemoryDb();
+  const app = await makeApp(5_000_000, "public", db);
+  const read = (name: string) =>
+    app.inject({ method: "GET", url: `/projects/${name}`, headers: { "accept-encoding": "gzip" } });
+  try {
+    const names = ["one", "two"];
+    const large = randomBytes(3_000_000).toString("hex");
+    for (const name of names) db.upsertProject(name, JSON.stringify(validSchema(name, { note: large })));
+    const beingCompressed = Promise.all(names.map(read));
+
+    const note = "changed ".repeat(5_000);
+    for (const name of names) {
+      const put = await app.inject({
+        method: "PUT",
+        url: `/projects/${name}`,
+        headers: EDITOR_HEADERS,
+        payload: { schema: validSchema(name, { note }) },
+      });
+      assert.equal(put.statusCode, 200);
+    }
+    for (const res of await Promise.all(names.map(read))) {
+      assert.equal(res.headers["content-encoding"], undefined);
+      assert.equal(res.json().schema.note, note);
+    }
+
+    for (const res of await beingCompressed) {
+      assert.equal(res.headers["content-encoding"], "gzip");
+      assert.ok(JSON.parse(gunzipSync(res.rawPayload).toString()).schema.note === large);
+    }
+    for (const name of names) assert.equal((await read(name)).headers["content-encoding"], "gzip");
+  } finally {
+    await app.close();
+  }
+});
+
 test("GET /projects/:name is limited per address for readers, not for editors", async () => {
   const app = await makeApp(5_000_000, "public", createMemoryDb(), { maxAnonymousReads: 2 });
   const read = (remoteAddress: string, headers: Record<string, string> = {}) =>
@@ -873,7 +1050,8 @@ test("GET /projects/:name shows changes that leave updated_at and version as the
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const readNote = async () => (await app.inject({ method: "GET", url: "/projects/shop" })).json().schema.note;
+  const read = (headers = {}) => app.inject({ method: "GET", url: "/projects/shop", headers });
+  const readNote = async () => (await read()).json().schema.note;
   const put = (note: string) => app.inject({
     method: "PUT",
     url: "/projects/shop",
@@ -881,17 +1059,32 @@ test("GET /projects/:name shows changes that leave updated_at and version as the
     payload: { schema: validSchema("shop", { note }) },
   });
 
-  assert.equal((await put("first")).statusCode, 200);
-  assert.equal(await readNote(), "first");
-  const saved = db.getProjectMeta("shop");
-  const deleted = await app.inject({
-    method: "DELETE",
-    url: "/projects/shop",
-    headers: { ...EDITOR_HEADERS, "if-match": `"${saved?.updatedAt}:${saved?.version}"` },
-  });
-  assert.equal(deleted.statusCode, 200);
-  assert.equal((await put("second")).statusCode, 200);
-  assert.equal(await readNote(), "second");
+  const first = randomBytes(1_000_000).toString("hex");
+  const changes = [
+    async () => assert.equal((await put("second")).statusCode, 200),
+    async () => {
+      const saved = db.getProjectMeta("shop");
+      const deleted = await app.inject({
+        method: "DELETE",
+        url: "/projects/shop",
+        headers: { ...EDITOR_HEADERS, "if-match": `"${saved?.updatedAt}:${saved?.version}"` },
+      });
+      assert.equal(deleted.statusCode, 200);
+      // Not saved through the server, which would hide a delete that leaves the old answer behind.
+      assert.ok(db.upsertProject("shop", JSON.stringify(validSchema("shop", { note: "second" }))).ok);
+    },
+  ];
+  for (const change of changes) {
+    assert.equal((await put(first)).statusCode, 200);
+    assert.ok(await readNote() === first);
+    // This one is still being compressed when the project changes.
+    const beingCompressed = read({ "accept-encoding": "gzip" }).then((res) =>
+      JSON.parse(gunzipSync(res.rawPayload).toString()).schema.note
+    );
+    await change();
+    assert.equal((await read({ "accept-encoding": "gzip" })).json().schema.note, "second");
+    assert.ok(await beingCompressed === first);
+  }
 
   const sqlite3 = new Database(path);
   sqlite3.prepare("UPDATE projects SET schema_json = ?").run(JSON.stringify(validSchema("shop", { note: "repaired" })));
