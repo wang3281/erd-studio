@@ -332,6 +332,58 @@ test("T3-10 (F17+F06+F08): client inferRelationsWithAI -> real server AI proxy -
   }
 });
 
+test("T3-25 (F17+F06): schema above the prompt limit -> several requests that the real server takes -> mock LiteLLM -> joined suggestions", async () => {
+  let mock;
+  let srv;
+  let restoreFetch;
+
+  try {
+    mock = await startMockLiteLLM({
+      handler(_req, res, record) {
+        const prompt = record.body.messages.find((m) => m.role === "user").content;
+        const [, table] = /TABLES TO CHECK:\nTABLE (\S+) /.exec(prompt);
+        const content = JSON.stringify(
+          { summary: "Part", suggestions: ["first_code", "second_code"].map((sourceColumnName) => ({ sourceEntityName: table, sourceColumnName, targetEntityName: "table_0", targetColumnName: "code" })) },
+        );
+        const payload = defaultCompletionPayload();
+        // The answer reaches its token limit within the second suggestion.
+        payload.choices[0].message.content = content.slice(0, -10);
+        payload.choices[0].finish_reason = "length";
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      },
+    });
+    srv = await startTestServer({ env: { LITELLM_BASE_URL: mock.baseUrl } });
+    const adapter = createClientFetchAdapter(srv.url);
+    restoreFetch = adapter.install();
+    assert.equal((await login(srv.adminPassword)).role, "admin");
+
+    const entities = Array.from({ length: 2_000 }, (_, i) => createEntity({
+      name: `table_${i}`,
+      columns: [
+        createColumn({ name: "code", type: "VARCHAR(20)", isPrimaryKey: true, nullable: false }),
+        ...["first", "second", "third", "fourth"].map((name) => createColumn({ name: `${name}_code`, type: "VARCHAR(20)" })),
+        ...Array.from({ length: 4 }, (_, n) => createColumn({ name: `amount_${n}`, type: "DECIMAL(18,2)" })),
+      ],
+    }));
+    const aiRes = await inferRelationsWithAI({ apiUrl: "/api/ai", model: "gpt-4o-mini", apiKey: "" }, entities, []);
+
+    const aiCalls = adapter.calls.filter((call) => call.url.endsWith("/chat/completions"));
+    assert.ok(mock.requests.length > 1);
+    assert.deepEqual(aiCalls.map((call) => call.status), mock.requests.map(() => 200));
+    assert.ok(mock.getMaxInFlightObserved() <= 2, "Codex takes two requests at the same time");
+    assert.ok(mock.requests.every((request) => !request.rawBody.includes("amount_0")));
+    const resolved = resolveAISuggestions(aiRes.suggestions, entities, []);
+    assert.equal(resolved.length, mock.requests.length);
+    assert.ok(resolved.every((item) => !item.unresolvable && !item.duplicate));
+    assert.ok(aiRes.warnings.some((warning) => warning.includes("cut off")));
+  } finally {
+    restoreFetch?.();
+    await srv?.stop();
+    await mock?.close();
+  }
+});
+
 test("T3-12 (F06+F17): upstream HTML/500 secret leak sanitized by real server and cleanly handled by client inferRelationsWithAI", async () => {
   let mock;
   let srv;

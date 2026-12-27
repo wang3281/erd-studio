@@ -45,7 +45,7 @@ Copy `.env.example` to `.env` for local development and fill values locally.
 | `LITELLM_API_KEY` | unset | Upstream credential |
 | `LITELLM_MODEL` | unset | Optional server-enforced model |
 | `CODEX_MODEL` | Codex default | Optional local subscription model |
-| `AI_RATE_LIMIT_MAX` | `20` | AI requests that one person can send per window |
+| `AI_RATE_LIMIT_MAX` | `20` | AI requests that one person can send per window. AI Infer sends up to 20 for one large schema |
 | `AI_RATE_LIMIT_WINDOW_MS` | `60000` | Length of that window |
 | `AI_MAX_CONCURRENT_REQUESTS` | `8`, or `2` with Codex | AI requests that run at the same time |
 | `AI_MAX_TOKENS` | `4096` | Most tokens that an answer can have |

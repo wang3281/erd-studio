@@ -301,6 +301,7 @@ export function Toolbar({
         state.schema.entities,
         state.schema.relations,
         controller.signal,
+        (progress) => dispatch({ type: "SET_AI_INFERENCE_STATE", state: { status: "loading", progress } }),
       );
       if (!controller.signal.aborted) {
         dispatch({ type: "SET_AI_INFERENCE_STATE", state: { status: "success", result } });

@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { inferRelationsWithAI } from "../client";
-import type { AIConfig } from "../types";
+import type { AIConfig, AIProgress } from "../types";
 import { createEntity, createColumn } from "../../model/factory";
+import { createLargeSchema } from "./largeSchema";
 
 const config: AIConfig = { apiUrl: "http://localhost:4000/v1", model: "test-model" };
 const eventTarget = new EventTarget();
@@ -230,5 +231,184 @@ describe("inferRelationsWithAI", () => {
     await expect(inferRelationsWithAI(config, makeEntities(), [])).rejects.toThrow(
       "AI response is not a valid object",
     );
+  });
+});
+
+describe("an answer that was cut off", () => {
+  const suggestion = (name: string) => ({
+    sourceEntityName: name, sourceColumnName: "user_id", targetEntityName: "users", targetColumnName: "id",
+    cardinality: "N:1", reasoning: 'Says "\\u00e9 }]" and\n more', confidence: "high",
+  });
+  const ask = (content: string) => {
+    globalThis.fetch = mockFetchResponse({ choices: [{ finish_reason: "length", message: { content } }] });
+    return inferRelationsWithAI(config, makeEntities(), []);
+  };
+
+  it("keeps the complete suggestions and says so, wherever it ends", async () => {
+    const whole = JSON.stringify({ summary: 'Two "["', suggestions: [suggestion("orders"), { bad: { nested: "data" } }, suggestion("carts")] });
+    const firstEnd = whole.indexOf('},{"bad"') + 1;
+    expect((await ask(whole)).warnings).toEqual([]);
+
+    for (let end = firstEnd; end < whole.length; end++) {
+      const result = await ask(whole.slice(0, end));
+      expect(result.summary).toBe('Two "["');
+      expect(result.suggestions).toEqual([suggestion("orders"), suggestion("carts")].slice(0, end >= whole.length - 2 ? 2 : 1));
+      expect(result.warnings).toEqual([expect.stringContaining("cut off")]);
+    }
+  });
+
+  it("still fails without a complete suggestion", async () => {
+    const whole = JSON.stringify({ summary: "One", suggestions: [suggestion("orders")] });
+    for (const content of [whole.slice(0, -3), whole.slice(0, 12), `${whole} and more`, '{"suggestions":[{"bad":"data"}']) {
+      await expect(ask(content)).rejects.toThrow("Failed to parse AI response as JSON");
+    }
+  });
+});
+
+describe("a schema that needs several requests", () => {
+  const entities = createLargeSchema(1_000);
+  const firstTable = (body: string) => Number(/TABLES TO CHECK:\\nTABLE table_(\d+) /.exec(body)?.[1]);
+  const answer = (body: string, extra: object[] = []) => {
+    const table = firstTable(body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      summary: "Found some",
+      suggestions: [{ sourceEntityName: `table_${table}`, sourceColumnName: `column_${table}_0`, targetEntityName: "table_1", targetColumnName: "code" }, ...extra],
+    }) } }] }));
+  };
+  /** Answers each request with `respond` one macrotask later, and counts them. */
+  const serve = (respond: (body: string, index: number) => Response) => {
+    const calls = { sent: 0, active: 0, most: 0 };
+    globalThis.fetch = vi.fn((_url, init) => new Promise<Response>((resolve, reject) => {
+      const index = calls.sent++;
+      calls.most = Math.max(calls.most, ++calls.active);
+      init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      setTimeout(() => {
+        calls.active--;
+        resolve(respond(init.body, index));
+      }, 1);
+    })) as typeof fetch;
+    return calls;
+  };
+  const refuse = (status: number, headers?: Record<string, string>) => new Response("{}", { status, headers });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("sends two at a time, reports progress and merges repeated suggestions", async () => {
+    const calls = serve((body) => answer(body, [
+      { sourceEntityName: "table_5", sourceColumnName: "code", targetEntityName: "table_1", targetColumnName: "code" },
+      { sourceEntityName: "TABLE_1", sourceColumnName: "code", targetEntityName: "table_5", targetColumnName: "code" },
+    ]));
+    const progress: AIProgress[] = [];
+
+    const result = await inferRelationsWithAI(config, entities, [], undefined, (value) => progress.push(value));
+
+    expect(calls.sent).toBeGreaterThan(2);
+    expect(calls.most).toBe(2);
+    expect(progress).toEqual(Array.from({ length: calls.sent + 1 }, (_, done) => ({ done, total: calls.sent, waiting: false })));
+    expect(result.summary).toBe("Found some");
+    expect(result.suggestions).toHaveLength(calls.sent + 1);
+    expect(result.joined).toBe(true);
+    expect(result.warnings).toEqual([expect.stringContaining("too large to send as a whole")]);
+  });
+
+  it("shows what came back and says what failed", async () => {
+    const calls = serve((body, index) => index === 1 ? refuse(502) : answer(body));
+
+    const result = await inferRelationsWithAI(config, entities, []);
+
+    expect(result.suggestions).toHaveLength(calls.sent - 1);
+    expect(result.warnings[1]).toBe(`1 of ${calls.sent} parts of the schema could not be checked: API error (502): {}`);
+  });
+
+  it("stops early if nothing works or if the person has no access", async () => {
+    const calls = serve(() => refuse(502));
+    await expect(inferRelationsWithAI(config, entities, [])).rejects.toThrow("API error (502)");
+    expect(calls.sent).toBe(2);
+
+    const revoked = serve((body, index) => index === 0 ? answer(body) : refuse(403));
+    const result = await inferRelationsWithAI(config, createLargeSchema(1_500), []);
+    expect(revoked.sent).toBeLessThanOrEqual(3);
+    expect(result.suggestions).toHaveLength(1);
+    expect(result.warnings[1]).toMatch(/^[3-9] of [4-9] parts .* Admin or AI access grant required/);
+  });
+
+  it("waits as long as the server says, tells the person, and then sends the part again", async () => {
+    vi.useFakeTimers();
+    let progress: AIProgress | undefined;
+    const calls = serve((body, index) => index < 4 ? refuse(429, { "retry-after": "30" }) : answer(body));
+    const result = inferRelationsWithAI(config, entities, [], undefined, (value) => { progress = value; });
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(calls.sent).toBe(2);
+    expect(progress).toMatchObject({ done: 0, waiting: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls.sent).toBe(4);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(progress?.waiting).toBe(false);
+    expect((await result).suggestions).toHaveLength(calls.sent - 4);
+    expect((await result).warnings).toHaveLength(1);
+  });
+
+  it("finishes every part if the server has one place and the model is slow", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const refusedAt: number[] = [];
+    let busy = false;
+    let answered = 0;
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      if (busy) {
+        refusedAt.push((Date.now() - start) / 1000);
+        return refuse(503, { "retry-after": "5" });
+      }
+      busy = true;
+      await new Promise((resolve) => setTimeout(resolve, 40_000));
+      busy = false;
+      answered++;
+      return answer(init.body);
+    }) as typeof fetch;
+    const result = inferRelationsWithAI(config, createLargeSchema(1_500), []);
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    // The second sender waits longer each time, and then leaves its part to the first one.
+    expect(refusedAt).toEqual([0, 5, 15, 30, 50, 75, 105]);
+    expect(answered).toBeGreaterThan(3);
+    expect((await result).suggestions).toHaveLength(answered);
+    expect((await result).warnings).toHaveLength(1);
+  });
+
+  it("gives up on the other parts if the server stays full", async () => {
+    vi.useFakeTimers();
+    const calls = serve((body, index) => index === 0 ? answer(body) : refuse(503, { "retry-after": "5" }));
+    let progress: AIProgress | undefined;
+    const result = inferRelationsWithAI(config, entities, [], undefined, (value) => { progress = value; });
+
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    const { suggestions, warnings } = await result;
+    const total = progress!.total;
+    expect(progress).toEqual({ done: total, total, waiting: false });
+    expect(suggestions).toHaveLength(1);
+    expect(warnings[1]).toBe(`${total - 1} of ${total} parts of the schema could not be checked: API error (503): {}`);
+    // Seven tries for each part, and seven more for the one that was handed over.
+    expect(calls.sent).toBe(1 + 7 * total);
+  });
+
+  it("does not wait for longer than two minutes", async () => {
+    const calls = serve((body, index) => index === 1 ? refuse(429, { "retry-after": "121" }) : answer(body));
+    const result = await inferRelationsWithAI(config, entities, []);
+    expect(result.warnings[1]).toBe(`1 of ${calls.sent} parts of the schema could not be checked: Rate limit exceeded. Please try again later.`);
+  });
+
+  it("cancels running and waiting requests, and sends no more", async () => {
+    vi.useFakeTimers();
+    const calls = serve((body, index) => index === 0 ? refuse(503, { "retry-after": "5" }) : answer(body));
+    const controller = new AbortController();
+    const result = inferRelationsWithAI(config, entities, [], controller.signal);
+    const rejected = expect(result).rejects.toThrow("cancelled");
+    await vi.advanceTimersByTimeAsync(1);
+    const { sent } = calls;
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await rejected;
+    expect(calls.sent).toBe(sent);
   });
 });

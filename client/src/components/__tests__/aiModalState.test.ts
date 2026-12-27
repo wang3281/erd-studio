@@ -13,6 +13,26 @@ describe("getAutoSelectedSuggestions", () => {
 
     expect([...getAutoSelectedSuggestions(resolved)]).toEqual([0, 3]);
   });
+
+  it("selects one target for each column if the suggestions come from several answers", () => {
+    const item = (source: string, target: string, confidence: string, cardinality = "N:1", unresolvable = false) => ({
+      suggestion: { confidence, cardinality }, duplicate: false, unresolvable,
+      sourceEntityId: source, sourceColumnId: "c", targetEntityId: target, targetColumnId: "c",
+    }) as ResolvedSuggestion;
+    const resolved = [
+      item("orders", "a", "medium"),
+      item("orders", "b", "high", "N:1", true),
+      item("orders", "c", "high"),
+      item("orders", "d", "high"),
+      item("e", "orders", "low", "1:N"),
+      item("carts", "a", "low"),
+      item("a", "stock", "low", "1:N"),
+      item("a", "carts", "high", "1:N"),
+    ];
+
+    expect([...getAutoSelectedSuggestions(resolved, true)].sort()).toEqual([2, 6, 7]);
+    expect(getAutoSelectedSuggestions(resolved).size).toBe(7);
+  });
 });
 
 describe("createAISettingsDraft", () => {

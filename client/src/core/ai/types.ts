@@ -19,11 +19,23 @@ export interface AIRelationSuggestion {
 export interface AIInferenceResult {
   suggestions: AIRelationSuggestion[];
   summary: string;
+  /** What the person should know about suggestions that can be missing. */
+  warnings: string[];
+  /** Joined from several answers. They can name different targets for one column, because not every request lists all keys. */
+  joined?: boolean;
+}
+
+/** How many requests of a schema that needs several are finished. */
+export interface AIProgress {
+  done: number;
+  total: number;
+  /** A request has to wait until the server takes it. */
+  waiting: boolean;
 }
 
 export type AIRequestState =
   | { status: "idle" }
-  | { status: "loading" }
+  | { status: "loading"; progress?: AIProgress }
   | { status: "success"; result: AIInferenceResult }
   | { status: "error"; message: string };
 

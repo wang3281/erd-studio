@@ -5,16 +5,21 @@ import type { ResolvedSuggestion } from "../core/ai/types";
 import { getAutoSelectedSuggestions } from "./aiModalState";
 import { ModalFrame } from "./ModalFrame";
 
+const SEVERAL_TARGETS_NOTE = "AI found several possible targets for some columns. Only one is preselected for each of these columns: the most confident one, or the first one if they are equally confident. Please check them.";
+
 interface AIInferDialogProps {
   resolved: ResolvedSuggestion[];
   summary: string;
+  warnings: string[];
+  joined: boolean;
   onClose: () => void;
 }
 
-function AIInferDialog({ resolved, summary, onClose }: AIInferDialogProps) {
+function AIInferDialog({ resolved, summary, warnings, joined, onClose }: AIInferDialogProps) {
   const state = useAppState();
   const dispatch = useAppDispatch();
-  const [selected, setSelected] = useState<Set<number>>(() => getAutoSelectedSuggestions(resolved));
+  const [autoSelected] = useState(() => getAutoSelectedSuggestions(resolved, joined));
+  const [selected, setSelected] = useState(autoSelected);
 
   const toggleItem = (index: number) => {
     setSelected((previous) => {
@@ -28,6 +33,7 @@ function AIInferDialog({ resolved, summary, onClose }: AIInferDialogProps) {
   const selectableIndices = resolved
     .map((item, index) => (!item.unresolvable && !item.duplicate ? index : -1))
     .filter((index) => index >= 0);
+  const notes = joined && autoSelected.size < selectableIndices.length ? [...warnings, SEVERAL_TARGETS_NOTE] : warnings;
 
   const handleApply = () => {
     if (!state.isEditor) return;
@@ -48,14 +54,17 @@ function AIInferDialog({ resolved, summary, onClose }: AIInferDialogProps) {
   return (
     <ModalFrame
       ariaLabelledBy="ai-infer-title"
-      ariaDescribedBy={summary ? "ai-infer-description" : undefined}
+      ariaDescribedBy={summary || notes.length > 0 ? "ai-infer-description" : undefined}
       className="ai-infer-modal"
       onClose={onClose}
     >
       <h2 id="ai-infer-title">AI Relation Inference</h2>
 
-      {summary && (
-        <p id="ai-infer-description" className="ai-summary">{summary}</p>
+      {(summary || notes.length > 0) && (
+        <div id="ai-infer-description">
+          {summary && <p className="ai-summary">{summary}</p>}
+          {notes.map((note) => <p key={note} className="ai-suggestion-note">{note}</p>)}
+        </div>
       )}
 
       {resolved.length === 0 ? (
@@ -135,6 +144,7 @@ export function AIInferModal() {
   };
 
   if (state.aiInference.status === "loading") {
+    const { progress } = state.aiInference;
     return (
       <ModalFrame
         ariaLabelledBy="ai-loading-title"
@@ -146,6 +156,12 @@ export function AIInferModal() {
         <div className="ai-loading">
           <div className="ai-spinner" />
           <p id="ai-loading-description">AI is analyzing relationships...</p>
+          {progress && (
+            <p role="status">
+              {progress.done} of {progress.total} parts of the schema are done.
+              {progress.waiting && " Waiting until the server takes more requests."}
+            </p>
+          )}
         </div>
         <div className="modal-footer">
           <div className="modal-spacer" />
@@ -186,6 +202,8 @@ export function AIInferModal() {
         .join("|")}
       resolved={resolved}
       summary={state.aiInference.result.summary}
+      warnings={state.aiInference.result.warnings}
+      joined={state.aiInference.result.joined === true}
       onClose={handleClose}
     />
   );

@@ -2,7 +2,7 @@ import { createRelation } from "../model/factory";
 import type { Entity, Relation } from "../model/types";
 import type { AIRelationSuggestion, ResolvedSuggestion } from "./types";
 
-function normName(value: string): string {
+export function normName(value: string): string {
   return value.normalize("NFC").toLowerCase();
 }
 

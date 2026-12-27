@@ -47,7 +47,7 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 | `LITELLM_API_KEY` | 미설정 | upstream 인증정보 |
 | `LITELLM_MODEL` | 미설정 | 서버에서 강제할 선택적 model |
 | `CODEX_MODEL` | Codex 기본값 | 선택적 로컬 subscription model |
-| `AI_RATE_LIMIT_MAX` | `20` | 한 사람이 정해진 시간 안에 보낼 수 있는 AI 요청 수 |
+| `AI_RATE_LIMIT_MAX` | `20` | 한 사람이 정해진 시간 안에 보낼 수 있는 AI 요청 수. 큰 스키마에서는 AI Infer 한 번에 최대 20개를 보냅니다 |
 | `AI_RATE_LIMIT_WINDOW_MS` | `60000` | 위 제한을 적용하는 시간(ms) |
 | `AI_MAX_CONCURRENT_REQUESTS` | `8`, Codex는 `2` | 동시에 실행하는 AI 요청 수 |
 | `AI_MAX_TOKENS` | `4096` | 응답 하나의 최대 토큰 수 |
