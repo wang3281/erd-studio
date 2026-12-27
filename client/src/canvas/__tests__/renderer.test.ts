@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDomainBoxes } from "../display";
 import { createPrintView, render, wrapName, type RenderView } from "../renderer";
 import type { RouteResult } from "../routing";
+import type { Viewport } from "../viewport";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 import { COLORS } from "../constants";
 
@@ -166,7 +167,63 @@ function buildSingleEntitySchema() {
   return { schema, entity };
 }
 
+interface Dot { x: number; y: number; radius: number; color: string }
+
+/** Draws an empty diagram in a browser with OffscreenCanvas and collects the dots in device pixels, row by row. */
+function drawGridOnly(viewport: Viewport, scale: number, width: number, height: number) {
+  const canvases: Array<{ width: number; height: number; dots: Dot[] }> = [];
+  vi.stubGlobal("OffscreenCanvas", class {
+    dots: Dot[] = [];
+    width: number;
+    height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+      canvases.push(this);
+    }
+    getContext() {
+      let path: Array<Omit<Dot, "color">> = [];
+      const context = {
+        canvas: this,
+        fillStyle: "",
+        beginPath: () => { path = []; },
+        moveTo: vi.fn(),
+        arc: (x: number, y: number, radius: number) => { path.push({ x, y, radius }); },
+        fill: () => { for (const dot of path) this.dots.push({ ...dot, color: context.fillStyle }); },
+      };
+      return context;
+    }
+  });
+  const { ctx, arc } = createMockContext();
+  const rows: Dot[][] = [];
+  const screenTransform = [scale, 0, 0, scale, 0, 0];
+  const savedTransforms: number[][] = [];
+  let transform = screenTransform;
+  Object.assign(ctx, {
+    save: () => { savedTransforms.push(transform); },
+    restore: () => { transform = savedTransforms.pop() ?? transform; },
+    getTransform: () => ({ a: transform[0] }),
+    setTransform: (...values: number[]) => { transform = values; },
+    drawImage: (source: (typeof canvases)[number], ...[sx, sy, sw, sh, dx, dy, dw, dh]: number[]) => {
+      // The places are device pixels, so the scale of the screen must not count a second time.
+      expect(transform).toEqual([1, 0, 0, 1, 0, 0]);
+      // Whole pixels at their own size, or the browser would blur the copy.
+      expect([sx, sy, sw, sh, dx, dy].every(Number.isInteger) && sw === dw && sh === dh).toBe(true);
+      const inside = source.dots.filter((dot) => dot.y - scale >= sy && dot.y + scale <= sy + sh);
+      rows.push(inside.map((dot) => ({ ...dot, x: dot.x - sx + dx, y: dot.y - sy + dy })));
+    },
+  });
+  render(ctx, createSchema({ name: "empty" }), viewport, { type: "none" }, width, height);
+  // Everything after the grid is drawn at the scale of the screen again.
+  expect(transform).toEqual(screenTransform);
+  return { rows, canvases, arcsOnScreen: arc.mock.calls.length };
+}
+
 describe("render", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("grid 점들을 점당 fill 대신 단일 패스로 배칭해 그린다", () => {
     const schema = createSchema({ name: "empty" });
     const { ctx, arc } = createMockContext();
@@ -176,6 +233,54 @@ describe("render", () => {
     // grid 점은 여러 개 그려지지만(arc 다수), fill은 배칭되어 1회여야 한다
     expect(arc.mock.calls.length).toBeGreaterThan(1);
     expect((ctx.fill as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+
+  it.each([
+    { zoom: 0.255, scale: 2 },
+    { zoom: 0.273, scale: 1 },
+    { zoom: 0.273137, scale: 1.5 },
+    { zoom: 1, scale: 1.25 },
+    { zoom: 0.83, scale: 2.625 },
+    { zoom: 0.45, scale: 0.75 },
+  ])("copies a few rows of grid dots to their exact place at $zoom on a $scale screen", ({ zoom, scale }) => {
+    const viewport = { offsetX: -1717.31, offsetY: 903.77, zoom };
+    const step = 20 * zoom;
+    const { rows, canvases, arcsOnScreen } = drawGridOnly(viewport, scale, 2560, 1440);
+
+    const dotsPerRow = Math.ceil((2560 - (viewport.offsetX % step)) / step);
+    expect(arcsOnScreen).toBe(0);
+    expect(canvases).toHaveLength(1);
+    expect(canvases[0].width).toBe(Math.ceil(2560 * scale));
+    expect(canvases[0].dots).toHaveLength(dotsPerRow * 4);
+    expect(canvases[0].dots.every((dot) => dot.radius === scale && dot.color === COLORS.gridDot)).toBe(true);
+    expect(rows).toHaveLength(Math.ceil((1440 - (viewport.offsetY % step)) / step));
+
+    let farthest = 0;
+    rows.forEach((row, rowIndex) => {
+      expect(row).toHaveLength(dotsPerRow);
+      const y = ((viewport.offsetY % step) + rowIndex * step) * scale;
+      row.forEach((dot, index) => {
+        const x = ((viewport.offsetX % step) + index * step) * scale;
+        farthest = Math.max(farthest, Math.abs(dot.x - x), Math.abs(dot.y - y));
+      });
+    });
+    expect(farthest).toBeLessThanOrEqual(1 / 8 + 1e-6);
+  });
+
+  it("draws the grid dots one by one if the browser gives no canvas to copy from", () => {
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return null;
+      }
+    });
+    const { ctx, arc } = createMockContext();
+    Object.assign(ctx, { getTransform: () => ({ a: 1 }) });
+    render(ctx, createSchema({ name: "empty" }), { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 400, 300);
+    expect(arc).toHaveBeenCalledTimes(20 * 15);
+  });
+
+  it("makes no canvas for the grid while the diagram has no width", () => {
+    expect(drawGridOnly({ offsetX: 0, offsetY: 0, zoom: 1 }, 1, 0, 300).canvases).toHaveLength(0);
   });
 
   it("주입된 라우트 맵으로 관계선을 그린다 (hitTest와 공유 캐시)", () => {
