@@ -43,25 +43,53 @@ export function layoutGrid(entities: Entity[], options?: Partial<LayoutOptions>)
   });
 }
 
-export function findEmptyPosition(entities: Entity[], candidate?: Pick<Entity, "width" | "height">): { x: number; y: number } {
+/** What the place of the next table depends on, summed up over the first `count` tables. */
+export function createMeasuredTables() {
+  return {
+    count: 0,
+    colWidths: new Array<number>(DEFAULT_OPTIONS.maxColumnsPerRow).fill(0),
+    /** Top of the grid row that the next table belongs to, and the greatest height in it so far. */
+    rowTop: DEFAULT_OPTIONS.startY,
+    rowHeight: 0,
+    maxBottom: -Infinity,
+    maxRight: -Infinity,
+    minLeft: Infinity,
+  };
+}
+
+function measureTable(measured: ReturnType<typeof createMeasuredTables>, { position, width, height }: Entity): void {
+  const col = measured.count % DEFAULT_OPTIONS.maxColumnsPerRow;
+  measured.count += 1;
+  measured.colWidths[col] = Math.max(measured.colWidths[col], width);
+  measured.rowHeight = Math.max(measured.rowHeight, height);
+  if (col === DEFAULT_OPTIONS.maxColumnsPerRow - 1) {
+    measured.rowTop += measured.rowHeight + DEFAULT_OPTIONS.gapY;
+    measured.rowHeight = 0;
+  }
+  const bottom = position.y + height;
+  const right = position.x + width;
+  if (Number.isFinite(bottom) && bottom > measured.maxBottom) measured.maxBottom = bottom;
+  if (Number.isFinite(right) && right > measured.maxRight) measured.maxRight = right;
+  if (Number.isFinite(position.x) && position.x < measured.minLeft) measured.minLeft = position.x;
+}
+
+/**
+ * A caller that keeps adding tables to the end of one list passes the same
+ * `measured` each time, so that each table is measured only once.
+ */
+export function findEmptyPosition(
+  entities: Entity[],
+  candidate?: Pick<Entity, "width" | "height">,
+  measured = createMeasuredTables(),
+): { x: number; y: number } {
   const opts = DEFAULT_OPTIONS;
   if (entities.length === 0) return { x: opts.startX, y: opts.startY };
 
-  const index = entities.length;
-  const col = index % opts.maxColumnsPerRow;
-  const row = Math.floor(index / opts.maxColumnsPerRow);
-  const colWidths = computeColumnWidths(entities, opts.maxColumnsPerRow);
-  const rowHeights = computeRowHeights(entities, opts.maxColumnsPerRow);
-  const colOffsets = computeOffsets(colWidths, opts.startX, opts.gapX);
-  const rowOffsets = computeOffsets(rowHeights, opts.startY, opts.gapY);
-
+  while (measured.count < entities.length) measureTable(measured, entities[measured.count]);
+  const { maxBottom, maxRight, minLeft } = measured;
   const preferred = {
-    x: col === 0
-      ? opts.startX
-      : (colOffsets[col] ?? computeNextOffset(colWidths, col, opts.startX, opts.gapX)),
-    y: row === 0
-      ? opts.startY
-      : (rowOffsets[row] ?? computeNextOffset(rowHeights, row, opts.startY, opts.gapY)),
+    x: computeNextOffset(measured.colWidths, entities.length % opts.maxColumnsPerRow, opts.startX, opts.gapX),
+    y: measured.rowTop,
   };
   const width =
     candidate?.width !== undefined && Number.isFinite(candidate.width) && candidate.width > 0
@@ -71,20 +99,17 @@ export function findEmptyPosition(entities: Entity[], candidate?: Pick<Entity, "
     candidate?.height !== undefined && Number.isFinite(candidate.height) && candidate.height > 0
       ? candidate.height
       : 40;
-  const isFree = (position: { x: number; y: number }) => !entities.some((entity) =>
-    entity.position.x < position.x + width && entity.position.x + entity.width > position.x &&
-    entity.position.y < position.y + height && entity.position.y + entity.height > position.y
-  );
-  let maxBottom = -Infinity;
-  let maxRight = -Infinity;
-  let minLeft = Infinity;
-  for (const entity of entities) {
-    const bottom = entity.position.y + entity.height;
-    const right = entity.position.x + entity.width;
-    if (Number.isFinite(bottom) && bottom > maxBottom) maxBottom = bottom;
-    if (Number.isFinite(right) && right > maxRight) maxRight = right;
-    if (Number.isFinite(entity.position.x) && entity.position.x < minLeft) minLeft = entity.position.x;
-  }
+  const isFree = (position: { x: number; y: number }) => {
+    // A plain loop, because the scan below calls this thousands of times. With a
+    // callback, V8 at times did not inline it, and a merge took twice as long.
+    for (const entity of entities) {
+      if (
+        entity.position.x < position.x + width && entity.position.x + entity.width > position.x &&
+        entity.position.y < position.y + height && entity.position.y + entity.height > position.y
+      ) return false;
+    }
+    return true;
+  };
 
   if (Number.isFinite(preferred.x) && Number.isFinite(preferred.y)) {
     // The next place in a grid is never lower than the first row below it. Where

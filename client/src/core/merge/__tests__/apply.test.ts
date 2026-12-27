@@ -3,6 +3,7 @@ import { applyDiff } from "../apply";
 import { diffSchema, findLostRelations } from "../diff";
 import { materializeAltersToIncoming, prepareSmartMergeInput } from "../index";
 import { parseDDL } from "../../parser/index";
+import { findEmptyPosition } from "../../layout/index";
 import { exportToJSON, importFromJSON } from "../../storage/index";
 import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
 import type { AlterDirective, ERDSchema } from "../../model/types";
@@ -195,6 +196,28 @@ describe("applyDiff", () => {
     expect(applyDiff(current, incoming, diff).removedRelationIds).toEqual([]);
     expect(findLostRelations(current, diff, [a.id])).toHaveLength(1);
     expect(applyDiff(current, incoming, diff, { removeEntityIds: [a.id] }).removedRelationIds).toEqual([current.relations[0].id]);
+  });
+
+  it("measures each table on the canvas once, however many new tables get a place", () => {
+    let reads = 0;
+    const current = createSchema({ name: "S" });
+    // Far to the right, so that the test for a free place does not need their widths.
+    current.entities = Array.from({ length: 40 }, (_, i) => Object.defineProperty(
+      createEntity({ name: `old${i}`, position: { x: 50_000, y: i * 300 } }),
+      "width",
+      { enumerable: true, get: () => { reads += 1; return 220 + i; } },
+    ));
+    const incoming = createSchema({ name: "S" });
+    incoming.entities = Array.from({ length: 30 }, (_, i) => createEntity({ name: `new${i}` }));
+    const diff = diffSchema(current, incoming, { mode: "partial", touchedEntityKeys: new Set(incoming.entities.map((e) => e.name)) });
+
+    reads = 0;
+    const { entities } = applyDiff(current, incoming, diff).schema;
+    expect(reads).toBeLessThanOrEqual(current.entities.length * 2);
+    expect(entities).toHaveLength(70);
+    incoming.entities.forEach((entity, i) => {
+      expect(entities[40 + i].position).toEqual(findEmptyPosition(entities.slice(0, 40 + i), entity));
+    });
   });
 
   it("adds new entity with status='new' and a non-(0,0) auto-position", () => {
