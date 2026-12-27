@@ -2,10 +2,13 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
-## Unreleased
+## 0.1.0-alpha.4 — 2026-12-27
 
 ### Upgrading from 0.1.0-alpha.3
 
+- If `DB_PATH=` is blank in your settings, export every project as JSON before you stop the server. alpha.3 keeps them in a temporary database then, which is gone after a restart.
+- Back up the database, for example with `sqlite3 erd.db ".backup 'copy.db'"`. Then run `npm ci` and build the client and the server again. Node.js 22.14 or newer, or 24, as before. If `DB_PATH` is a relative path and you unpack the new version in another folder, write the full path of the database.
+- The first start adds one index to the database and does not change projects. Going back to alpha.3 works with the same database, but alpha.3 drops `ON DELETE`, `ON UPDATE` and the order of a primary key from a project when it saves it, and cannot save projects over 5 MB.
 - PostgreSQL exports now quote names with capitals, such as `"userId"`. Projects saved by older versions do not know whether the imported SQL had quotes. If it had none, import it again with Replace to get names without quotes. Smart Merge leaves the quotes of names that are already there as they are.
 - Older versions did not keep `ON DELETE`, `ON UPDATE`, array types and the order of a primary key. Import the SQL again with Smart Merge to add them to an existing project.
 - If the reverse proxy is not on the same machine as the server, set `TRUST_PROXY` to its address. Until now such a server counted everybody as one client.
@@ -19,55 +22,55 @@ All notable changes will be documented in this file. The project follows Semanti
 
 ### Added
 
-- DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`. Files with data work too.
-- DDL import tells tables of the same name in several schemas apart when it reads their keys, also when `SET search_path` or `USE` names the schema. A foreign key to a table of another schema that is not in the SQL, such as `auth.users`, is not drawn to a table of the same name.
-- Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
-- The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
-- `TRUST_PROXY` for the server. It warns at startup if that names whole networks, because every machine in them could avoid the login limit.
-- SQL exports convert the types and default values of the other database, so that a schema from a `pg_dump` file loads in MySQL and MariaDB, and one from `mysqldump` in PostgreSQL. Where MySQL has no such type, for example for an enum that `CREATE TYPE` defines, a comment in the SQL names the original one.
+- DDL import reads the keys in `pg_dump` files: `ALTER TABLE ONLY`, `ADD PRIMARY KEY`, `ADD UNIQUE`, `CREATE UNIQUE INDEX … USING btree`, identity columns and `nextval` defaults, and several actions in one `ALTER TABLE`. Files with data work too. (#60)
+- DDL import tells tables of the same name in several schemas apart when it reads their keys, also when `SET search_path` or `USE` names the schema. A foreign key to a table of another schema that is not in the SQL, such as `auth.users`, is not drawn to a table of the same name. (#60)
+- Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them. (#60)
+- The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice. (#60)
+- `TRUST_PROXY` for the server. It warns at startup if that names whole networks, because every machine in them could avoid the login limit. (#60, #62)
+- SQL exports convert the types and default values of the other database, so that a schema from a `pg_dump` file loads in MySQL and MariaDB, and one from `mysqldump` in PostgreSQL. Where MySQL has no such type, for example for an enum that `CREATE TYPE` defines, a comment in the SQL names the original one. (#61)
 
 ### Changed
 
-- The server checks origin and sign-in, and the limit on AI requests, before it reads the body of a request.
-- Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests.
-- Presence is only kept for projects that exist, with a limit per client address.
-- Opening a large project and listing projects keep the server busy for much less time. With `PROJECT_READ_ACCESS=public`, people who are not signed in as editors can open 120 projects a minute per client address.
-- With `AI_PROVIDER=codex`, Codex can no longer open image files or start other agents, and no longer reads instructions (`AGENTS.md`, skills) from the temporary folder.
-- New databases can be read only by the account that runs the server.
-- A notice about a shared link shows the project or table name from the link only if it can be a name.
-- Smart Merge no longer says that the diagram matches when it had to skip parts of the SQL.
-- Imports take up to 2,000 tables, 40,000 columns and 10,000 relations, and JSON files up to 25 MB. The server saves schemas up to 16 MB instead of 5 MB, and the app says so when a project is too large to save. Up to 500 columns per table, as before.
-- Smart Merge into an empty canvas arranges the tables by domain, like Replace.
-- With more than 200 tables, the text version of the diagram for screen readers has one entry per table, with its columns and the tables it refers to.
-- SQL exports quote the words that the chosen database reserves, such as `rank` in MySQL, and leave others without quotes.
-- PostgreSQL exports write an auto-increment column of type `NUMERIC` or `DECIMAL` as `BIGSERIAL`, and a `tinyint(1)` that is auto-increment or part of a foreign key as an integer instead of a boolean.
-- MySQL exports write `TEXT` and `BLOB` columns in a primary or foreign key as `VARCHAR(255)` and `VARBINARY(255)`, and `varchar` without a length as `VARCHAR(255)`, with a comment. A `UNIQUE` key on such a column covers its first 768 characters. Both ends of a foreign key get the same integer type, and a constraint name that several tables use gets a number.
-- SQL exports leave out a foreign key that the app only guessed from column names if the two types do not fit, with a comment.
-- Generated constraint names are at most 63 bytes long, which both databases take.
+- The server checks origin and sign-in, and the limit on AI requests, before it reads the body of a request. (#60)
+- Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests. (#60)
+- Presence is only kept for projects that exist, with a limit per client address. (#60)
+- Opening a large project and listing projects keep the server busy for much less time. With `PROJECT_READ_ACCESS=public`, people who are not signed in as editors can open 120 projects a minute per client address. (#62)
+- With `AI_PROVIDER=codex`, Codex can no longer open image files or start other agents, and no longer reads instructions (`AGENTS.md`, skills) from the temporary folder. (#62)
+- New databases can be read only by the account that runs the server. (#62)
+- A notice about a shared link shows the project or table name from the link only if it can be a name. (#60)
+- Smart Merge no longer says that the diagram matches when it had to skip parts of the SQL. (#60)
+- Imports take up to 2,000 tables, 40,000 columns and 10,000 relations, and JSON files up to 25 MB. The server saves schemas up to 16 MB instead of 5 MB, and the app says so when a project is too large to save. Up to 500 columns per table, as before. (#59)
+- Smart Merge into an empty canvas arranges the tables by domain, like Replace. (#59)
+- With more than 200 tables, the text version of the diagram for screen readers has one entry per table, with its columns and the tables it refers to. (#59)
+- SQL exports quote the words that the chosen database reserves, such as `rank` in MySQL, and leave others without quotes. (#61)
+- PostgreSQL exports write an auto-increment column of type `NUMERIC` or `DECIMAL` as `BIGSERIAL`, and a `tinyint(1)` that is auto-increment or part of a foreign key as an integer instead of a boolean. (#61)
+- MySQL exports write `TEXT` and `BLOB` columns in a primary or foreign key as `VARCHAR(255)` and `VARBINARY(255)`, and `varchar` without a length as `VARCHAR(255)`, with a comment. A `UNIQUE` key on such a column covers its first 768 characters. Both ends of a foreign key get the same integer type, and a constraint name that several tables use gets a number. (#61)
+- SQL exports leave out a foreign key that the app only guessed from column names if the two types do not fit, with a comment. (#61)
+- Generated constraint names are at most 63 bytes long, which both databases take. (#61)
 
 ### Fixed
 
-- SQL exports put the foreign key of a relation drawn as 1:N on the child table. It used to be on the parent. An N:M relation is written as a comment instead of a foreign key.
-- PostgreSQL exports and copied SELECT queries keep names with capitals.
-- Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables.
-- The preview of Smart Merge lists relations drawn by hand or suggested by the app that go away because the SQL no longer has one of their columns. It used to say that all of them are preserved.
-- DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
-- PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings.
-- MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment.
-- DDL import keeps columns called `key` or `index`, as `pg_dump` writes them. It used to take them for an index and drop them.
-- DDL import no longer makes a column out of `FULLTEXT KEY`, `SPATIAL KEY` or `VECTOR INDEX`, and reads `DEFAULT nextval(…)` of a `NOT NULL` column in `CREATE TABLE` as auto-increment.
-- MySQL exports no longer contain `::` casts, which MySQL refuses. Default values of `TEXT`, `BLOB` and `JSON` columns are in parentheses, as MySQL wants them.
-- PostgreSQL exports of `bigint unsigned AUTO_INCREMENT`, `current_timestamp()`, `year(4)`, `float(8,2)`, `nvarchar(50)`, zero dates and numbers as defaults of `tinyint(1)` or `bit` columns are no longer refused.
-- The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails.
-- A blank `DB_PATH=` in the settings uses `./erd.db`. It used to keep all projects in a temporary database that was gone after a restart. Blank `PORT=`, `LOG_LEVEL=` and `EDITOR_SESSION_TTL_HOURS=` give the defaults too.
-- An `EDIT_PASSWORD` or `ADMIN_PASSWORD` of only spaces counts as not set.
-- A project whose view, table positions or sizes are out of range opens with values within the range. The app used to refuse it, although a shared link or a high zoom could save such values.
-- An automatic draft that the app cannot open stays in the browser, up to ten of them. It used to be deleted.
-- Tables with very long names of many words joined by `_` no longer freeze the app when the diagram is zoomed out.
-- With `AI_PROVIDER=codex`, the server no longer stops when Codex ends before it has read the whole request, for example because it cannot start.
-- Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
-- Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.
-- A new table, from the toolbar or Smart Merge, no longer lands far below a large diagram that is arranged by domain. It is placed right below it.
+- SQL exports put the foreign key of a relation drawn as 1:N on the child table. It used to be on the parent. An N:M relation is written as a comment instead of a foreign key. (#60)
+- PostgreSQL exports and copied SELECT queries keep names with capitals. (#60)
+- Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables. (#60)
+- The preview of Smart Merge lists relations drawn by hand or suggested by the app that go away because the SQL no longer has one of their columns. It used to say that all of them are preserved. (#63)
+- DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`. (#60)
+- PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings. (#60)
+- MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment. (#60)
+- DDL import keeps columns called `key` or `index`, as `pg_dump` writes them. It used to take them for an index and drop them. (#61)
+- DDL import no longer makes a column out of `FULLTEXT KEY`, `SPATIAL KEY` or `VECTOR INDEX`, and reads `DEFAULT nextval(…)` of a `NOT NULL` column in `CREATE TABLE` as auto-increment. (#61)
+- MySQL exports no longer contain `::` casts, which MySQL refuses. Default values of `TEXT`, `BLOB` and `JSON` columns are in parentheses, as MySQL wants them. (#61)
+- PostgreSQL exports of `bigint unsigned AUTO_INCREMENT`, `current_timestamp()`, `year(4)`, `float(8,2)`, `nvarchar(50)`, zero dates and numbers as defaults of `tinyint(1)` or `bit` columns are no longer refused. (#61)
+- The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails. (#60)
+- A blank `DB_PATH=` in the settings uses `./erd.db`. It used to keep all projects in a temporary database that was gone after a restart. Blank `PORT=`, `LOG_LEVEL=` and `EDITOR_SESSION_TTL_HOURS=` give the defaults too. (#62)
+- An `EDIT_PASSWORD` or `ADMIN_PASSWORD` of only spaces counts as not set. (#62)
+- A project whose view, table positions or sizes are out of range opens with values within the range. The app used to refuse it, although a shared link or a high zoom could save such values. (#62)
+- An automatic draft that the app cannot open stays in the browser, up to ten of them. It used to be deleted. (#62)
+- Tables with very long names of many words joined by `_` no longer freeze the app when the diagram is zoomed out. (#62)
+- With `AI_PROVIDER=codex`, the server no longer stops when Codex ends before it has read the whole request, for example because it cannot start. (#62)
+- Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before. (#59)
+- Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too. (#59)
+- A new table, from the toolbar or Smart Merge, no longer lands far below a large diagram that is arranged by domain. It is placed right below it. (#59)
 
 ## 0.1.0-alpha.3 — 2026-12-25
 
