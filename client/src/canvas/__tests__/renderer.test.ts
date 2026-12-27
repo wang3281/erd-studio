@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDomainBoxes } from "../display";
-import { createPrintView, render, wrapName, type RenderView } from "../renderer";
+import { createOccupiedSpace, createPrintView, render, wrapName, type Bounds, type RenderView } from "../renderer";
 import type { RouteResult } from "../routing";
+import type { Viewport } from "../viewport";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 import { COLORS } from "../constants";
 
@@ -166,7 +167,63 @@ function buildSingleEntitySchema() {
   return { schema, entity };
 }
 
+interface Dot { x: number; y: number; radius: number; color: string }
+
+/** Draws an empty diagram in a browser with OffscreenCanvas and collects the dots in device pixels, row by row. */
+function drawGridOnly(viewport: Viewport, scale: number, width: number, height: number) {
+  const canvases: Array<{ width: number; height: number; dots: Dot[] }> = [];
+  vi.stubGlobal("OffscreenCanvas", class {
+    dots: Dot[] = [];
+    width: number;
+    height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+      canvases.push(this);
+    }
+    getContext() {
+      let path: Array<Omit<Dot, "color">> = [];
+      const context = {
+        canvas: this,
+        fillStyle: "",
+        beginPath: () => { path = []; },
+        moveTo: vi.fn(),
+        arc: (x: number, y: number, radius: number) => { path.push({ x, y, radius }); },
+        fill: () => { for (const dot of path) this.dots.push({ ...dot, color: context.fillStyle }); },
+      };
+      return context;
+    }
+  });
+  const { ctx, arc } = createMockContext();
+  const rows: Dot[][] = [];
+  const screenTransform = [scale, 0, 0, scale, 0, 0];
+  const savedTransforms: number[][] = [];
+  let transform = screenTransform;
+  Object.assign(ctx, {
+    save: () => { savedTransforms.push(transform); },
+    restore: () => { transform = savedTransforms.pop() ?? transform; },
+    getTransform: () => ({ a: transform[0] }),
+    setTransform: (...values: number[]) => { transform = values; },
+    drawImage: (source: (typeof canvases)[number], ...[sx, sy, sw, sh, dx, dy, dw, dh]: number[]) => {
+      // The places are device pixels, so the scale of the screen must not count a second time.
+      expect(transform).toEqual([1, 0, 0, 1, 0, 0]);
+      // Whole pixels at their own size, or the browser would blur the copy.
+      expect([sx, sy, sw, sh, dx, dy].every(Number.isInteger) && sw === dw && sh === dh).toBe(true);
+      const inside = source.dots.filter((dot) => dot.y - scale >= sy && dot.y + scale <= sy + sh);
+      rows.push(inside.map((dot) => ({ ...dot, x: dot.x - sx + dx, y: dot.y - sy + dy })));
+    },
+  });
+  render(ctx, createSchema({ name: "empty" }), viewport, { type: "none" }, width, height);
+  // Everything after the grid is drawn at the scale of the screen again.
+  expect(transform).toEqual(screenTransform);
+  return { rows, canvases, arcsOnScreen: arc.mock.calls.length };
+}
+
 describe("render", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("grid 점들을 점당 fill 대신 단일 패스로 배칭해 그린다", () => {
     const schema = createSchema({ name: "empty" });
     const { ctx, arc } = createMockContext();
@@ -176,6 +233,54 @@ describe("render", () => {
     // grid 점은 여러 개 그려지지만(arc 다수), fill은 배칭되어 1회여야 한다
     expect(arc.mock.calls.length).toBeGreaterThan(1);
     expect((ctx.fill as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+
+  it.each([
+    { zoom: 0.255, scale: 2 },
+    { zoom: 0.273, scale: 1 },
+    { zoom: 0.273137, scale: 1.5 },
+    { zoom: 1, scale: 1.25 },
+    { zoom: 0.83, scale: 2.625 },
+    { zoom: 0.45, scale: 0.75 },
+  ])("copies a few rows of grid dots to their exact place at $zoom on a $scale screen", ({ zoom, scale }) => {
+    const viewport = { offsetX: -1717.31, offsetY: 903.77, zoom };
+    const step = 20 * zoom;
+    const { rows, canvases, arcsOnScreen } = drawGridOnly(viewport, scale, 2560, 1440);
+
+    const dotsPerRow = Math.ceil((2560 - (viewport.offsetX % step)) / step);
+    expect(arcsOnScreen).toBe(0);
+    expect(canvases).toHaveLength(1);
+    expect(canvases[0].width).toBe(Math.ceil(2560 * scale));
+    expect(canvases[0].dots).toHaveLength(dotsPerRow * 4);
+    expect(canvases[0].dots.every((dot) => dot.radius === scale && dot.color === COLORS.gridDot)).toBe(true);
+    expect(rows).toHaveLength(Math.ceil((1440 - (viewport.offsetY % step)) / step));
+
+    let farthest = 0;
+    rows.forEach((row, rowIndex) => {
+      expect(row).toHaveLength(dotsPerRow);
+      const y = ((viewport.offsetY % step) + rowIndex * step) * scale;
+      row.forEach((dot, index) => {
+        const x = ((viewport.offsetX % step) + index * step) * scale;
+        farthest = Math.max(farthest, Math.abs(dot.x - x), Math.abs(dot.y - y));
+      });
+    });
+    expect(farthest).toBeLessThanOrEqual(1 / 8 + 1e-6);
+  });
+
+  it("draws the grid dots one by one if the browser gives no canvas to copy from", () => {
+    vi.stubGlobal("OffscreenCanvas", class {
+      getContext() {
+        return null;
+      }
+    });
+    const { ctx, arc } = createMockContext();
+    Object.assign(ctx, { getTransform: () => ({ a: 1 }) });
+    render(ctx, createSchema({ name: "empty" }), { offsetX: 0, offsetY: 0, zoom: 1 }, { type: "none" }, 400, 300);
+    expect(arc).toHaveBeenCalledTimes(20 * 15);
+  });
+
+  it("makes no canvas for the grid while the diagram has no width", () => {
+    expect(drawGridOnly({ offsetX: 0, offsetY: 0, zoom: 1 }, 1, 0, 300).canvases).toHaveLength(0);
   });
 
   it("주입된 라우트 맵으로 관계선을 그린다 (hitTest와 공유 캐시)", () => {
@@ -531,6 +636,86 @@ describe("render - 화면 상태별 라벨", () => {
     const texts = fillText.mock.calls.map(([text]) => text);
     expect(texts).toContain("discount_coupons");
     expect(texts).toContain("할인쿠폰");
+  });
+});
+
+describe("render - 화면 밖의 관계", () => {
+  type Points = RouteResult["points"];
+  /** One line per list of points, drawn on a canvas of 800 × 600. */
+  const drawLines = (lines: Points[], zoom = 1) => {
+    const { schema } = buildTwoEntitySchema();
+    const relations = lines.map((_, index) => ({ ...schema.relations[0], id: `r${index}` }));
+    const routes = new Map(lines.map((points, index): [string, RouteResult] =>
+      [`r${index}`, { srcSide: "right", tgtSide: "left", points }]));
+    const { ctx, fillText } = createMockContext();
+    const badges = render(
+      ctx, { entities: [], relations }, { offsetX: 0, offsetY: 0, zoom }, { type: "none" }, 800, 600,
+      COLORS, true, undefined, routes, createPrintView(zoom, { print: false }),
+    );
+    return {
+      badges,
+      // Set back to a solid line once after each one.
+      drawnLines: vi.mocked(ctx.setLineDash).mock.calls.length,
+      measuredTexts: vi.mocked(ctx.measureText).mock.calls.length,
+      drawnBadges: fillText.mock.calls.map(([, x, y]) => ({ x, y })),
+    };
+  };
+  const across = (y: number, from = 100, to = 700): Points => [{ x: from, y }, { x: to, y }];
+  const down = (x: number): Points => [{ x, y: 100 }, { x, y: 500 }];
+
+  it("화면에 보이는 선과 배지만 그린다", () => {
+    const lines = Array.from({ length: 200 }, (_, i) => across(i * 100 + 50));
+    const { badges, drawnLines, drawnBadges, measuredTexts } = drawLines(lines);
+    expect(drawnLines).toBe(6);
+    expect(drawnBadges).toHaveLength(6);
+    expect(measuredTexts).toBe(1);
+    // Placed all the same, for the dashes that go around them.
+    expect(badges).toHaveLength(200);
+  });
+
+  it("화면 바로 밖의 선도 끝 기호가 화면에 걸치므로 그린다", () => {
+    // A crow's foot reaches 8 px to each side of its line, an arrow head 5.5 px.
+    expect(drawLines([across(-7), across(607), down(-7), down(807)]).drawnLines).toBe(4);
+    // Three times as far at 300%: these lines are 25 px outside the canvas.
+    expect(drawLines([across(-25 / 3, 10, 250), across(625 / 3, 10, 250)], 3).drawnLines).toBe(2);
+  });
+
+  it("상자가 화면에 걸쳐도 선이 지나가지 않으면 그리지 않는다", () => {
+    const around = [{ x: -100, y: -100 }, { x: 900, y: -100 }, { x: 900, y: 700 }];
+    expect(drawLines([around]).drawnLines).toBe(0);
+  });
+
+  it("화면 밖 배지를 피해 자리를 옮긴 배지는 그 배지가 안 보여도 같은 자리에 둔다", () => {
+    // The last line gets its badge first, from x -82 to -26. The other one would like to go from -52 to 4.
+    const { drawnBadges } = drawLines([across(300, -524, 476), across(300, -584, 476)]);
+    expect(drawnBadges).toEqual([{ x: 76, y: 300 }]);
+  });
+
+  it("직각이 아닌 모서리는 둥글린 부분이 선보다 멀리 나가므로 항상 그린다", () => {
+    expect(drawLines([[{ x: 100, y: -300 }, { x: 102, y: -340 }, { x: 104, y: -300 }]]).drawnLines).toBe(1);
+  });
+});
+
+describe("createOccupiedSpace", () => {
+  it("모든 상자와 비교한 것과 같은 결과를 가까운 상자만 보고 낸다", () => {
+    let reads = 0;
+    const place = (i: number): Bounds => {
+      const x = (i * 7_919) % 9_973 - 5_000;
+      return { get x() { reads++; return x; }, y: (i * 104_729) % 4_999 - 2_500, width: 20 + i % 200, height: 16 + i % 50 };
+    };
+    const boxes = Array.from({ length: 1_000 }, (_, i) => place(i));
+    const others = Array.from({ length: 1_000 }, (_, i) => place(i + 5_000));
+    const overlapsAny = (box: Bounds) => boxes.some((other) =>
+      box.x < other.x + other.width && box.x + box.width > other.x &&
+      box.y < other.y + other.height && box.y + box.height > other.y);
+    const expected = others.map(overlapsAny);
+
+    reads = 0;
+    const occupied = createOccupiedSpace(boxes.slice(0, 500));
+    boxes.slice(500).forEach(occupied.add);
+    expect(others.map(occupied.overlaps)).toEqual(expected);
+    expect(new Set(expected).size).toBe(2);
+    expect(reads).toBeLessThan(20_000);
   });
 });
 
