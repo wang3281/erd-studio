@@ -514,14 +514,21 @@ function drawFlowBadge(
   }
 }
 
+/**
+ * A row of dots can lie anywhere between two pixels, so there is one to copy for every quarter of a pixel.
+ * More rows would take longer and not be closer everywhere: without a GPU, Chromium rounds arcs to quarter pixels too.
+ */
+const GRID_ROW_VARIANTS = 4;
+
 function drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport, w: number, h: number, colors: ColorScheme): void {
-  ctx.fillStyle = colors.gridDot;
   const step = GRID_SIZE * vp.zoom;
-  if (step < 5) return; // too zoomed out
+  if (step < 5 || w <= 0) return; // too zoomed out, or hidden: copying from a canvas without width throws
 
   const startX = vp.offsetX % step;
   const startY = vp.offsetY % step;
+  if (typeof OffscreenCanvas === "function" && drawGridRows(ctx, startX, startY, step, w, h, colors)) return;
 
+  ctx.fillStyle = colors.gridDot;
   // 점당 beginPath/fill 대신 한 패스에 누적 후 1회 fill (줌아웃 시 draw call 폭증 방지)
   ctx.beginPath();
   for (let x = startX; x < w; x += step) {
@@ -531,6 +538,50 @@ function drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport, w: number, h: num
     }
   }
   ctx.fill();
+}
+
+/**
+ * Draws a few rows of dots and copies them down the canvas, because an arc for each dot can take longer than the
+ * rest of the picture. Copies go to whole device pixels, so they stay sharp, and each row finds its own place,
+ * so rounding never adds up. Returns false if the browser gives no canvas to copy from.
+ */
+function drawGridRows(
+  ctx: CanvasRenderingContext2D,
+  startX: number,
+  startY: number,
+  step: number,
+  w: number,
+  h: number,
+  colors: ColorScheme,
+): boolean {
+  const { a: scale } = ctx.getTransform();
+  const width = Math.ceil(w * scale);
+  const center = Math.ceil(scale);
+  const height = center * 2 + 1;
+  const rows = new OffscreenCanvas(width, height * GRID_ROW_VARIANTS).getContext("2d");
+  if (!rows) return false;
+
+  rows.fillStyle = colors.gridDot;
+  for (let variant = 0; variant < GRID_ROW_VARIANTS; variant++) {
+    const y = height * variant + center + variant / GRID_ROW_VARIANTS;
+    rows.beginPath();
+    for (let x = startX; x < w; x += step) {
+      rows.moveTo((x + 1) * scale, y);
+      rows.arc(x * scale, y, scale, 0, Math.PI * 2);
+    }
+    rows.fill();
+  }
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let y = startY; y < h; y += step) {
+    const position = Math.round(y * scale * GRID_ROW_VARIANTS);
+    const pixel = Math.floor(position / GRID_ROW_VARIANTS);
+    const variant = position - pixel * GRID_ROW_VARIANTS;
+    ctx.drawImage(rows.canvas, 0, height * variant, width, height, 0, pixel - center, width, height);
+  }
+  ctx.restore();
+  return true;
 }
 
 interface EntityBackgroundStyle {
