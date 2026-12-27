@@ -50,6 +50,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - SQL exports put the foreign key of a relation drawn as 1:N on the child table. It used to be on the parent. An N:M relation is written as a comment instead of a foreign key.
 - PostgreSQL exports and copied SELECT queries keep names with capitals.
 - Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables.
+- The preview of Smart Merge lists relations drawn by hand or suggested by the app that go away because the SQL no longer has one of their columns. It used to say that all of them are preserved.
 - DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`.
 - PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings.
 - MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment.

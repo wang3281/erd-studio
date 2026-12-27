@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { ERDSchema, Relation } from "../core/model/types";
 import type { ColumnDiff, EntityDiff, SchemaDiff } from "../core/merge";
-import { applyDiff } from "../core/merge";
+import { applyDiff, findLostRelations } from "../core/merge";
 import { ModalFrame } from "./ModalFrame";
 import { toggleHardDeleteId } from "./diffPreviewState";
 
@@ -38,6 +38,15 @@ export function DiffPreviewModal({
     [diff],
   );
 
+  const removeEntityIds = useMemo(
+    () => (isPartialImport ? [] : Array.from(hardDeleteIds)),
+    [isPartialImport, hardDeleteIds],
+  );
+  const lostRelations = useMemo(
+    () => findLostRelations(current, diff, removeEntityIds),
+    [current, diff, removeEntityIds],
+  );
+
   const toggleExpand = (key: string) => {
     setExpandedKeys((prev) => {
       const next = new Set(prev);
@@ -54,7 +63,7 @@ export function DiffPreviewModal({
   const handleApply = () => {
     const result = applyDiff(current, incoming, diff, {
       markRemovedAsDeprecated: true,
-      removeEntityIds: isPartialImport ? [] : Array.from(hardDeleteIds),
+      removeEntityIds,
     });
     onApply(result.schema);
   };
@@ -68,7 +77,7 @@ export function DiffPreviewModal({
       <h2 id="diff-preview-title">Smart Merge — Diff Preview</h2>
       <p id="diff-preview-summary" className="dialog-message">
         Review what will change before applying. Existing layout, colors, comments and manual
-        relations will be preserved.
+        relations will be preserved{lostRelations.length > 0 && ", except for the relations listed first"}.
       </p>
 
       <ul className="diff-stats">
@@ -90,6 +99,20 @@ export function DiffPreviewModal({
       </ul>
 
       <div className="diff-sections">
+        {lostRelations.length > 0 && (
+          <DiffSection title={`Manual or suggested relations that will be removed (${lostRelations.length})`} variant="removed">
+            <p className="dialog-message">
+              The merge removes a column or table that these relations need. To keep them, go back
+              and leave it in the DDL.
+            </p>
+            {lostRelations.map(({ relation, key }) => (
+              <div key={relation.id} className="diff-row diff-row-removed">
+                <span className="diff-row-name">− {formatRelKey(key)}</span>
+              </div>
+            ))}
+          </DiffSection>
+        )}
+
         {added.length > 0 && (
           <DiffSection title={`Added (${added.length})`} variant="added">
             {added.map((e) => (

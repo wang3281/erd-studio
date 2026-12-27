@@ -11,7 +11,7 @@ ERD Studio is a local-first visual database design tool. Paste MySQL or PostgreS
 ## Highlights
 
 - Parse `CREATE TABLE`, `ALTER TABLE`, foreign keys with `ON DELETE`/`ON UPDATE`, comments, uniqueness, nullability, and auto-increment metadata, also from `pg_dump --schema-only`.
-- Smart Merge preserves existing entity IDs, positions, manual relations, and tables outside the incoming DDL.
+- Smart Merge preserves existing entity IDs, positions, manual relations, and tables outside the incoming DDL. The preview lists manual relations whose column the DDL removes.
 - Read a large schema one step at a time: filter by business domain, let the zoom level decide how much of each table is shown, and select a table to light up only its parents and children.
 - Find the shortest join path between two tables with `Shift`+click, and jump anywhere with `Cmd/Ctrl+K` by physical name, logical name, or column.
 - Share exactly what you see. The address bar always describes the current view, and teammates who open the link get the same focus, filter, and camera.
