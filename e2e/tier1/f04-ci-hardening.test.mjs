@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import { CHROME_CANDIDATES } from "../helpers/browser-harness.mjs";
 import { WORKFLOWS_DIR } from "../helpers/paths.mjs";
 import { parseWorkflow, stripYamlComments } from "../helpers/yaml-lite.mjs";
 
@@ -141,4 +142,17 @@ test("T1-F04-06: every job in ci.yml and codeql.yml defines numeric timeout-minu
   }
 
   assert.deepEqual(missing, [], `Jobs missing positive numeric timeout-minutes: ${missing.join(", ")}`);
+});
+
+test("T1-F04-07: browser jobs download only a browser that they start, and never wait for apt", () => {
+  const jobs = Object.values(parseWorkflow(ciPath).jobs);
+  const commandsOf = (name) => jobs.find((j) => j.name === name).steps.map((s) => s.run ?? "").join("\n");
+  const browser = commandsOf("Browser E2E / Node 22");
+  const security = commandsOf("Security E2E / Node 22");
+
+  assert.match(browser, /^npx playwright install --only-shell chromium$/m);
+  assert.doesNotMatch(browser + security, /--with-deps\b|\binstall-deps\b|\bapt(?:-get)?\b/);
+  assert.doesNotMatch(security, /\bplaywright install\b/);
+  // Without this step the suite would quietly use another browser, or fail far from the cause.
+  assert.ok(security.split("\n").includes(`${CHROME_CANDIDATES[0]} --version`), "Security E2E must check for its Chrome");
 });
