@@ -96,8 +96,8 @@ test("T1-F07-04: OAuth /start uses APP_BASE_URL for redirect_uri and normalizes 
 
     const setCookies = res.headers.getSetCookie();
     assert.ok(
-      setCookies.some((c) => c.startsWith("erd-flow=")),
-      `Expected erd-flow cookie on OAuth start, got ${JSON.stringify(setCookies)}`,
+      setCookies.some((c) => c.startsWith("__Host-erd-flow=") && c.includes("; Secure")),
+      `Expected a Secure erd-flow cookie on OAuth start, got ${JSON.stringify(setCookies)}`,
     );
   } finally {
     await srv.stop();

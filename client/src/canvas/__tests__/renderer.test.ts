@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { getDomainBoxes } from "../display";
-import { createPrintView, render, type RenderView } from "../renderer";
+import { createPrintView, render, wrapName, type RenderView } from "../renderer";
 import type { RouteResult } from "../routing";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
 import { COLORS } from "../constants";
@@ -531,5 +531,32 @@ describe("render - 화면 상태별 라벨", () => {
     const texts = fillText.mock.calls.map(([text]) => text);
     expect(texts).toContain("discount_coupons");
     expect(texts).toContain("할인쿠폰");
+  });
+});
+
+describe("wrapName", () => {
+  const widthOf = (text: string) => [...text].reduce((sum, char) => sum + (char === "_" ? 5 : 6 + char.charCodeAt(0) % 5), 0);
+  const createContext = () => {
+    const measureText = vi.fn((text: string) => ({ width: widthOf(text) }));
+    return { ctx: { measureText } as unknown as CanvasRenderingContext2D, measureText };
+  };
+
+  it("breaks at the underscore that balances the two lines best", () => {
+    const parts = ["a", "", "order", "customer", "id", "mapping_history", "x_", "logs"];
+    for (let seed = 1; seed <= 300; seed++) {
+      const name = Array.from({ length: 2 + seed % 6 }, (_, i) => parts[(seed * (i + 3) + i * i) % parts.length]).join("_");
+      const candidates = [...name].flatMap((char, i) => (char === "_" && i > 0 && i < name.length - 1
+        ? [[name.slice(0, i + 1), name.slice(i + 1)]] : []));
+      const widest = (lines: string[]) => Math.max(...lines.map(widthOf));
+      const lines = wrapName(createContext().ctx, name, Math.max(1, widthOf(name) - 1));
+      if (candidates.length === 0) expect(lines).toHaveLength(1);
+      else expect(widest(lines), name).toBe(Math.min(...candidates.map(widest)));
+    }
+  });
+
+  it("measures a very long name only a few times", () => {
+    const { ctx, measureText } = createContext();
+    expect(wrapName(ctx, "_".repeat(10_000), 200)).toHaveLength(2);
+    expect(measureText.mock.calls.length).toBeLessThan(100);
   });
 });

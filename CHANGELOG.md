@@ -11,6 +11,10 @@ All notable changes will be documented in this file. The project follows Semanti
 - If the reverse proxy is not on the same machine as the server, set `TRUST_PROXY` to its address. Until now such a server counted everybody as one client.
 - Receiving a request is limited to 120 seconds. Only saving a project (17 MB) and AI requests (1 MiB) take a body over 64 KB.
 - With `AI_PROVIDER=litellm` the server no longer starts if `LITELLM_BASE_URL` is not an `http(s)` address or contains a user name or password, or if `LITELLM_API_KEY` contains a line break. A `[SET_LOCALLY]` from an older `.env.example` counts as not set.
+- A blank `HOST=` now means `127.0.0.1`. It used to open the server to every network. If other machines must reach it directly, write `HOST=0.0.0.0`.
+- With an `https://` address in `APP_BASE_URL`, sign-in cookies work over HTTPS only, even with `COOKIE_SECURE=false`. If you had it that way, everybody has to sign in again once, and scripts that sign in must use the `https://` address too.
+- If you use the systemd unit with a copy of `.env.example`, remove `NODE_ENV=development` from it. That line switched off the checks of production mode, and is no longer in `.env.example`. Before you remove it, set `COOKIE_SECURE=true` and an `https://` address in `APP_BASE_URL`, because the server does not start in production mode without them. Other spellings such as `NODE_ENV=Production` now count as production mode too.
+- Databases of older versions may be readable for every user of the machine. The server says so at startup. `chmod 600` on the database, and on the `-wal` and `-shm` files next to it, stops that.
 - If you copied the nginx example, add its new `location /api/projects` block and the `large_client_header_buffers` line. Without them nginx still refuses to save projects over 8 MB, and to open links that name hundreds of hidden tables.
 
 ### Added
@@ -19,7 +23,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - DDL import tells tables of the same name in several schemas apart when it reads their keys, also when `SET search_path` or `USE` names the schema. A foreign key to a table of another schema that is not in the SQL, such as `auth.users`, is not drawn to a table of the same name.
 - Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them.
 - The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice.
-- `TRUST_PROXY` for the server.
+- `TRUST_PROXY` for the server. It warns at startup if that names whole networks, because every machine in them could avoid the login limit.
 - SQL exports convert the types and default values of the other database, so that a schema from a `pg_dump` file loads in MySQL and MariaDB, and one from `mysqldump` in PostgreSQL. Where MySQL has no such type, for example for an enum that `CREATE TYPE` defines, a comment in the SQL names the original one.
 
 ### Changed
@@ -27,6 +31,9 @@ All notable changes will be documented in this file. The project follows Semanti
 - The server checks origin and sign-in, and the limit on AI requests, before it reads the body of a request.
 - Login attempts are counted per IPv6 `/64` network instead of per address, and password checks no longer hold up other requests.
 - Presence is only kept for projects that exist, with a limit per client address.
+- Opening a large project and listing projects keep the server busy for much less time. With `PROJECT_READ_ACCESS=public`, people who are not signed in as editors can open 120 projects a minute per client address.
+- With `AI_PROVIDER=codex`, Codex can no longer open image files or start other agents, and no longer reads instructions (`AGENTS.md`, skills) from the temporary folder.
+- New databases can be read only by the account that runs the server.
 - A notice about a shared link shows the project or table name from the link only if it can be a name.
 - Smart Merge no longer says that the diagram matches when it had to skip parts of the SQL.
 - Imports take up to 2,000 tables, 40,000 columns and 10,000 relations, and JSON files up to 25 MB. The server saves schemas up to 16 MB instead of 5 MB, and the app says so when a project is too large to save. Up to 500 columns per table, as before.
@@ -51,6 +58,12 @@ All notable changes will be documented in this file. The project follows Semanti
 - MySQL exports no longer contain `::` casts, which MySQL refuses. Default values of `TEXT`, `BLOB` and `JSON` columns are in parentheses, as MySQL wants them.
 - PostgreSQL exports of `bigint unsigned AUTO_INCREMENT`, `current_timestamp()`, `year(4)`, `float(8,2)`, `nvarchar(50)`, zero dates and numbers as defaults of `tinyint(1)` or `bit` columns are no longer refused.
 - The server log no longer contains the key of the LiteLLM server, or a user name and password from its address, when a request to it fails.
+- A blank `DB_PATH=` in the settings uses `./erd.db`. It used to keep all projects in a temporary database that was gone after a restart. Blank `PORT=`, `LOG_LEVEL=` and `EDITOR_SESSION_TTL_HOURS=` give the defaults too.
+- An `EDIT_PASSWORD` or `ADMIN_PASSWORD` of only spaces counts as not set.
+- A project whose view, table positions or sizes are out of range opens with values within the range. The app used to refuse it, although a shared link or a high zoom could save such values.
+- An automatic draft that the app cannot open stays in the browser, up to ten of them. It used to be deleted.
+- Tables with very long names of many words joined by `_` no longer freeze the app when the diagram is zoomed out.
+- With `AI_PROVIDER=codex`, the server no longer stops when Codex ends before it has read the whole request, for example because it cannot start.
 - Moving a table or typing in the editor no longer freezes large diagrams. It worked out every line again by comparing it with every table, which took about 5 seconds with 1,000 tables. The lines run where they did before.
 - Resetting the view, opening a shared link and restoring a draft work out all lines one time less. Closing a dialog in a large diagram is faster too.
 - A new table, from the toolbar or Smart Merge, no longer lands far below a large diagram that is arranged by domain. It is placed right below it.

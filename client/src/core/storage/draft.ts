@@ -18,7 +18,7 @@ const DB_NAME = "erd-studio";
 const DB_VERSION = 1;
 const STORE = "drafts";
 const PARTING_PREFIX = "erd-studio:parting-draft:";
-/** Drafts that are kept at most. Beyond that the oldest go. */
+/** Drafts that are kept at most, and as many that cannot be opened. Beyond that the oldest go. */
 const MAX_DRAFTS = 10;
 
 export interface BrowserDraft {
@@ -196,7 +196,9 @@ async function collectPartingDrafts(inUse?: ReadonlySet<string>): Promise<void> 
       // Unreadable. Nothing can be done with it.
     }
     const stored = await loadBrowserDraft(key);
-    const isNews = record !== null && parseDraft(key, record) !== null && !(stored && stored.savedAt >= record.savedAt);
+    // What cannot be opened is still kept, but it does not replace a draft that can.
+    const isNews = hasContent(record) &&
+      !(stored && (stored.savedAt >= record.savedAt || parseDraft(key, record) === null));
     if (!isNews || await putRecord(key, record!)) forgetDraftOnLeave(key);
   }
 }
@@ -206,11 +208,16 @@ export function isBlankDraft({ schema, fromServerProject }: Pick<BrowserDraft, "
   return schema.entities.length === 0 && !fromServerProject;
 }
 
-function parseDraft(key: string, value: unknown): BrowserDraft | null {
+/** Whether a record holds somebody's work, even if this version cannot open it. */
+function hasContent(value: unknown): value is StoredDraft {
   const stored = (value ?? {}) as Partial<StoredDraft>;
-  if (stored.format !== 1 || typeof stored.schemaJSON !== "string" || typeof stored.savedAt !== "string") return null;
-  const { schema, error } = importFromJSON(stored.schemaJSON, { limitSize: false });
-  return error ? null : { key, schema, savedAt: stored.savedAt, fromServerProject: stored.fromServerProject === true };
+  return typeof stored.schemaJSON === "string" && stored.schemaJSON !== "" && typeof stored.savedAt === "string";
+}
+
+function parseDraft(key: string, value: unknown): BrowserDraft | null {
+  if (!hasContent(value) || value.format !== 1) return null;
+  const { schema, error } = importFromJSON(value.schemaJSON, { limitSize: false });
+  return error ? null : { key, schema, savedAt: value.savedAt, fromServerProject: value.fromServerProject === true };
 }
 
 /** Read one draft. Resolves null when it is gone or unusable. */
@@ -230,8 +237,10 @@ interface LoadOptions {
 }
 
 /**
- * Read all drafts, newest first. Empty, invalid or corrupt records are removed
- * and left out, using the same validation as JSON import except for its size limits.
+ * Read all drafts, newest first, using the same validation as JSON import except
+ * for its size limits. Empty records are removed. One that cannot be opened is
+ * left out but stays in the browser, because it is the only copy of that work and
+ * another version of the app may read it.
  */
 export async function loadBrowserDrafts({ inUse, first }: LoadOptions = {}): Promise<BrowserDraft[]> {
   await collectPartingDrafts(inUse);
@@ -243,16 +252,19 @@ export async function loadBrowserDrafts({ inUse, first }: LoadOptions = {}): Pro
   if (!result.ok) return [];
 
   const drafts: BrowserDraft[] = [];
+  const unreadable: { key: string; savedAt: string }[] = [];
   const unusable: string[] = [];
   for (const { key, value } of result.value) {
     if (inUse?.has(key)) continue;
     const draft = parseDraft(key, value);
     if (draft && !isBlankDraft(draft)) drafts.push(draft);
+    else if (!draft && hasContent(value)) unreadable.push({ key, savedAt: value.savedAt });
     else unusable.push(key);
   }
   drafts.sort((a, b) =>
     Number(b.key === first) - Number(a.key === first) || b.savedAt.localeCompare(a.savedAt));
-  unusable.push(...drafts.splice(MAX_DRAFTS).map((draft) => draft.key));
+  unreadable.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  unusable.push(...[...drafts.splice(MAX_DRAFTS), ...unreadable.splice(MAX_DRAFTS)].map(({ key }) => key));
   await Promise.all(unusable.map(deleteBrowserDraft));
   return drafts;
 }

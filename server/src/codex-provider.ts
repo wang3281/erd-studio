@@ -1,3 +1,5 @@
+import type { ChildProcess } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -40,6 +42,13 @@ export const AI_INFERENCE_OUTPUT_SCHEMA = {
 } as const;
 
 export const CODEX_RESTRICTED_CONFIG = {
+  // Turns off the tools that start and message other agents. Without it some
+  // models get them although multi_agent is off.
+  agents: { enabled: false },
+  // Codex takes the closest folder with .git as the project and reads AGENTS.md and
+  // skills there. Anybody can make /tmp one, so only the empty working directory counts.
+  project_root_markers: [] as string[],
+  project_doc_max_bytes: 0,
   features: {
     apps: false,
     auth_elicitation: false,
@@ -50,6 +59,7 @@ export const CODEX_RESTRICTED_CONFIG = {
     computer_use: false,
     enable_fanout: false,
     enable_mcp_apps: false,
+    goals: false,
     hooks: false,
     image_generation: false,
     in_app_browser: false,
@@ -58,8 +68,10 @@ export const CODEX_RESTRICTED_CONFIG = {
     plugins: false,
     shell_tool: false,
     skill_mcp_dependency_install: false,
+    sleep_tool: false,
     tool_suggest: false,
     unified_exec: false,
+    view_image: false,
   },
   web_search: "disabled",
 } as const;
@@ -140,6 +152,7 @@ interface CreateCodexCompletionOptions {
   createWorkingDirectory?: () => string;
   model?: string;
   removeWorkingDirectory?: (directory: string) => void;
+  runtimePaths?: { realCodexPath: string; wrapperPath: string };
 }
 
 export class CodexRequestError extends Error {}
@@ -173,12 +186,29 @@ export function createCodexWorkingDirectory(
   return makeTemp(join(tempRoot, "erd-studio-codex-"));
 }
 
+/**
+ * The SDK writes the prompt to the program without listening for errors. If the
+ * program has ended by then, because Codex could not start or the request was
+ * cancelled, the unhandled error would end the whole server. It can be ignored,
+ * because the SDK still learns from the exit code that the run has failed.
+ */
+function ignorePromptWriteErrors(executablePath: string): void {
+  subscribe("child_process", (message) => {
+    const { process: child } = message as { process: ChildProcess };
+    // Published before the program is started. Until then there is no stdin.
+    process.nextTick(() => {
+      if (child.spawnfile === executablePath) child.stdin?.on("error", () => {});
+    });
+  });
+}
+
 export function createCodexCompletion(
   options: CreateCodexCompletionOptions = {},
 ): CodexCompletion {
   let client = options.client;
   if (!client) {
-    const paths = resolveCodexRuntimePaths();
+    const paths = options.runtimePaths ?? resolveCodexRuntimePaths();
+    ignorePromptWriteErrors(paths.wrapperPath);
     client = new Codex({
       codexPathOverride: paths.wrapperPath,
       config: CODEX_RESTRICTED_CONFIG,

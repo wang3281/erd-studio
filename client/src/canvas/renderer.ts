@@ -832,16 +832,29 @@ function squeezeText(ctx: CanvasRenderingContext2D, text: string, maxWidth: numb
 }
 
 /** Break a long snake_case name over two lines at the underscore that balances them best. */
-function wrapName(ctx: CanvasRenderingContext2D, name: string, maxWidth: number): string[] {
+export function wrapName(ctx: CanvasRenderingContext2D, name: string, maxWidth: number): string[] {
   if (ctx.measureText(name).width <= maxWidth) return [name];
+  const breaks: number[] = [];
+  for (let i = 1; i < name.length - 1; i++) {
+    if (name[i] === "_") breaks.push(i + 1);
+  }
+  const widthsAt = (at: number) => [name.slice(0, at), name.slice(at)].map((line) => ctx.measureText(line).width);
+  // The first line grows from break to break and the second one shrinks, so the best
+  // one is where they meet, or right before it. Trying all of them can take minutes.
+  let low = 0;
+  let high = breaks.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const [first, second] = widthsAt(breaks[middle]);
+    if (first < second) low = middle + 1;
+    else high = middle;
+  }
   let best: [string, string] | null = null;
   let bestWidth = Infinity;
-  for (let i = 1; i < name.length - 1; i++) {
-    if (name[i] !== "_") continue;
-    const lines: [string, string] = [name.slice(0, i + 1), name.slice(i + 1)];
-    const width = Math.max(ctx.measureText(lines[0]).width, ctx.measureText(lines[1]).width);
+  for (const at of breaks.slice(Math.max(0, low - 1), low + 1)) {
+    const width = Math.max(...widthsAt(at));
     if (width < bestWidth) {
-      best = lines;
+      best = [name.slice(0, at), name.slice(at)];
       bestWidth = width;
     }
   }

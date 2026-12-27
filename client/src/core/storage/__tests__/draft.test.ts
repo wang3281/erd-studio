@@ -26,6 +26,15 @@ const clearBrowserDraft = () => deleteBrowserDraft(KEY);
 
 let factory: IDBFactory;
 
+/** A connection past the module, to see and write what it would not. */
+function openRaw(): Promise<IDBDatabase> {
+  return new Promise((resolve) => {
+    const request = factory.open("erd-studio", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("drafts");
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
 beforeEach(() => {
   factory = new IDBFactory();
   setDraftStorageFactory(factory);
@@ -160,6 +169,31 @@ describe("browser draft storage", () => {
     });
   });
 
+  it("keeps work from the last visit that it cannot open, but not over a draft that it can", async () => {
+    const items: Record<string, string> = {};
+    vi.stubGlobal("window", {
+      localStorage: Object.defineProperties(items, {
+        getItem: { value: (name: string) => items[name] ?? null },
+        removeItem: { value: (name: string) => { delete items[name]; } },
+      }),
+    });
+    const record = JSON.stringify({
+      format: 1, schemaJSON: JSON.stringify({ ...sampleSchema(), version: 2 }), savedAt: "2027-01-01T00:00:00.000Z",
+    });
+    await saveRecord("a", sampleSchema(), { fromServerProject: false });
+    items["erd-studio:parting-draft:a"] = record;
+    items["erd-studio:parting-draft:b"] = record;
+
+    expect((await loadBrowserDrafts()).map(({ key }) => key)).toEqual(["a"]);
+    expect(Object.keys(items)).toEqual([]);
+    const db = await openRaw();
+    const stored = db.transaction("drafts").objectStore("drafts").get("b");
+    await new Promise((resolve) => { stored.onsuccess = resolve; });
+    expect(stored.result).toEqual(JSON.parse(record));
+    db.close();
+    vi.unstubAllGlobals();
+  });
+
   it("clears the slot", async () => {
     await saveBrowserDraft(sampleSchema(), { fromServerProject: false });
     expect(await clearBrowserDraft()).toBe(true);
@@ -173,27 +207,30 @@ describe("browser draft storage", () => {
     expect((await loadBrowserDraft())!.schema.name).toBe("shop");
   });
 
-  it("discards corrupt or invalid records instead of restoring them", async () => {
-    await saveBrowserDraft(sampleSchema(), { fromServerProject: false });
-    const db = await new Promise<IDBDatabase>((resolve) => {
-      const req = factory.open("erd-studio", 1);
-      req.onsuccess = () => resolve(req.result);
-    });
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction("drafts", "readwrite");
-      tx.objectStore("drafts").put(
-        { format: 1, schemaJSON: JSON.stringify({ version: 1, name: "", entities: "nope" }), savedAt: "x", fromServerProject: false },
-        KEY,
-      );
-      tx.oncomplete = () => resolve();
-    });
-    db.close();
-    setDraftStorageFactory(factory);
+  it("offers a draft whose view a link has moved out of range", async () => {
+    const far = { x: -2_999_430, y: -2_999_430, zoom: 3 };
+    await saveBrowserDraft({ ...sampleSchema(), viewport: far }, { fromServerProject: true });
+    const draft = await loadBrowserDraft();
+    expect(draft?.schema.entities.map(({ name }) => name)).toEqual(["users"]);
+    expect(draft?.schema.viewport).toEqual({ x: 0, y: 0, zoom: 1 });
+  });
 
-    expect(await loadBrowserDraft()).toBeNull();
-    // The invalid record was removed.
-    setDraftStorageFactory(factory);
-    expect(await loadBrowserDraft()).toBeNull();
+  it("does not offer records that it cannot open, and keeps the newest ones that hold work", async () => {
+    const newerVersion = (minute: number) => ({
+      format: 1, schemaJSON: JSON.stringify({ ...sampleSchema(), version: 2 }), savedAt: `2026-11-01T13:${minute}:00.000Z`,
+    });
+    const db = await openRaw();
+    const write = db.transaction("drafts", "readwrite").objectStore("drafts");
+    write.put({ format: 1 }, "no content");
+    write.put(null, "nothing");
+    for (let minute = 10; minute < 22; minute++) write.put(newerVersion(minute), `k${minute}`);
+    await new Promise((resolve) => { write.transaction.oncomplete = resolve; });
+
+    expect(await loadBrowserDrafts()).toEqual([]);
+    const keys = db.transaction("drafts").objectStore("drafts").getAllKeys();
+    await new Promise((resolve) => { keys.onsuccess = resolve; });
+    expect(keys.result).toEqual(["k12", "k13", "k14", "k15", "k16", "k17", "k18", "k19", "k20", "k21"]);
+    db.close();
   });
 
   it("keeps a draft that is larger than what can be imported", async () => {
