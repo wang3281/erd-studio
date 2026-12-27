@@ -78,7 +78,8 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      # Not --with-deps: the runner image has the libraries, and apt takes minutes when its mirror is slow.
+      - run: npx playwright install --only-shell chromium
       - run: npm run test:e2e
 
   security_e2e:
@@ -103,9 +104,9 @@ jobs:
         run: |
           npm ci
           npm run build
-      - name: Install Playwright Chromium
-        working-directory: client
-        run: npx playwright install --with-deps chromium
+      # Part of the runner image, and the browser that e2e/helpers/browser-harness.mjs starts.
+      - name: Check for Google Chrome
+        run: /usr/bin/google-chrome --version
       - name: Run 4-tier security E2E suite
         env:
           ERD_E2E_REQUIRE_FRESH_CLIENT_DIST: "1"
