@@ -668,6 +668,24 @@ describe("reducer", () => {
       });
     });
 
+    it("is saved when only the camera moved, or an edit was taken back, while the save was in flight", () => {
+      const historyReducer = withHistory(reducer);
+      const viewport = { offsetX: 300, offsetY: -50, zoom: 0.8 };
+      const s1 = historyReducer(createInitialState(), { type: "ADD_ENTITY", entity: createEntity({ name: "users" }) });
+      const panned = historyReducer(s1, { type: "SET_VIEWPORT", viewport });
+
+      const saved = historyReducer(panned, { type: "MARK_SAVED", savedSchema: s1.schema });
+      expect(saved.persistence).toMatchObject({ dirty: false, saveState: "saved" });
+      expect(saved.schema.viewport).toEqual({ x: 300, y: -50, zoom: 0.8 });
+
+      const edited = historyReducer(panned, { type: "ADD_ENTITY", entity: createEntity({ name: "orders" }) });
+      expect(historyReducer(edited, { type: "MARK_SAVED", savedSchema: s1.schema }).persistence)
+        .toMatchObject({ dirty: true, saveState: "idle" });
+      const undone = historyReducer(edited, { type: "UNDO" });
+      expect(historyReducer(undone, { type: "MARK_SAVED", savedSchema: s1.schema }).persistence)
+        .toMatchObject({ dirty: false, saveState: "saved" });
+    });
+
     it("atomically applies Save As name and rebases history/future with and without concurrent edits", () => {
       const historyReducer = withHistory(reducer);
       const s1 = historyReducer(createInitialState(), {

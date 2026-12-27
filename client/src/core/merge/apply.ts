@@ -1,5 +1,5 @@
 import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
-import { findEmptyPosition } from "../layout/index";
+import { createMeasuredTables, findEmptyPosition } from "../layout/index";
 import { recalcEntityDimensions } from "../../canvas/measure";
 import type { ApplyOptions, ColumnDiff, SchemaDiff } from "./types";
 import { DEFAULT_APPLY_OPTIONS } from "./types";
@@ -69,6 +69,7 @@ export function applyDiff(
   // Build merged entities.
   const merged: Entity[] = [];
   // Track positional context for findEmptyPosition: pass the running merged list.
+  const measured = createMeasuredTables();
   for (const { key: k, untouched } of ordered) {
     if (untouched) {
       merged.push(untouched);
@@ -95,7 +96,7 @@ export function applyDiff(
       }
       case "added": {
         const inc = d.incomingEntity;
-        const pos = findEmptyPosition(merged, inc);
+        const pos = findEmptyPosition(merged, inc, measured);
         const newEntity: Entity = {
           ...inc,
           position: pos,
