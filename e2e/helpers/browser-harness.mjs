@@ -18,7 +18,7 @@ const MIME_TYPES = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-const CHROME_CANDIDATES = [
+export const CHROME_CANDIDATES = [
   "/usr/bin/google-chrome",
   "/usr/bin/google-chrome-stable",
   "/usr/bin/chromium",
