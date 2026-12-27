@@ -100,3 +100,26 @@ test("realistic large ERD remains navigable, accessible, and local-only offline"
       .map((violation) => ({ id: violation.id, impact: violation.impact })),
   ).toEqual([]);
 });
+
+test("the hidden text version of wide tables stays small, readable and free of web fonts", async ({ page }) => {
+  const columns = Array.from({ length: 100 }, (_, i) => `컬럼_${i} INT`).join(", ");
+  const ddl = Array.from({ length: 40 }, (_, i) => `CREATE TABLE wide_${i} (${columns});`).join("\n");
+  await page.addInitScript(() => localStorage.setItem("erd-tool:welcome-dismissed", "1"));
+  await page.goto("/");
+  await page.getByRole("button", { name: "DDL Import", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import DDL", exact: true });
+  await dialog.getByRole("textbox", { name: "DDL input", exact: true }).fill(ddl);
+  await dialog.getByRole("radio", { name: "Replace current diagram", exact: true }).check();
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Entities: 40");
+
+  const outline = page.getByRole("navigation", { name: "ER diagram schema contents", exact: true });
+  await expect(outline.getByRole("listitem")).toHaveCount(40);
+  await expect(outline.getByRole("listitem").last()).toHaveCSS("font-family", "sans-serif");
+
+  // What Chromium hands to a screen reader. It leaves out text that it does not lay out.
+  const client = await page.context().newCDPSession(page);
+  const { nodes } = await client.send("Accessibility.getFullAXTree");
+  const texts = nodes.filter((node) => node.role?.value === "StaticText").map((node) => String(node.name?.value));
+  expect(texts.filter((text) => /^Table wide_\d+, 100 columns: 컬럼_0 INT, .*, 컬럼_99 INT$/.test(text))).toHaveLength(40);
+});
