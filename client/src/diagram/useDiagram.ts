@@ -1,10 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { ERDSchema } from "../core/model/types";
 import type { AppState } from "../state/types";
 import { groupByDomain, resolveDomains, type Domain, type DomainGroup } from "../core/model/domains";
 import { getRelationFlow, type RelationFlow } from "../core/model/graph";
 import {
-  buildDisplaySchema,
   getDomainBoxes,
   resolveDetailLevel,
   type DetailLevel,
@@ -13,7 +12,8 @@ import {
   type DomainBox,
 } from "../canvas/display";
 import { resolveEmphasis, type EmphasisResult } from "../canvas/emphasis";
-import { getAllRelationRoutes, type RouteResult } from "../canvas/routing";
+import type { RouteResult } from "../canvas/routing";
+import { createProjector } from "./projection";
 
 /** Everything the canvas, minimap, explorer and drawer derive from the same state. */
 export interface Diagram extends EmphasisResult {
@@ -46,11 +46,11 @@ export function useDiagram({ schema, viewport, selection, view, ui, mode }: Diag
   const domains = useMemo(() => resolveDomains(entities), [entities]);
   const domainGroups = useMemo(() => groupByDomain(entities, domains), [entities, domains]);
   const hiddenEntityIds = useMemo(() => new Set(view.hiddenEntityIds), [view.hiddenEntityIds]);
-  const display = useMemo(
-    () => buildDisplaySchema(entities, relations, level, hiddenEntityIds),
-    [entities, relations, level, hiddenEntityIds],
+  const [project] = useState(createProjector);
+  const { display, routes } = useMemo(
+    () => project(entities, relations, level, hiddenEntityIds),
+    [project, entities, relations, level, hiddenEntityIds],
   );
-  const routes = useMemo(() => getAllRelationRoutes(display), [display]);
   // From the full model: the projection leaves out columns that tell which side is the child.
   const flows = useMemo(
     () => new Map(relations.map((relation) => [relation.id, getRelationFlow(relation, { entities, relations })])),
