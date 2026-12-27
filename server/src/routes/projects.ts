@@ -1,6 +1,8 @@
-import type { FastifyInstance } from "fastify";
-import type { ProjectStore } from "../db.js";
+import { webcrypto } from "node:crypto";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type { ProjectStore, UpsertProjectOptions } from "../db.js";
 import { clientAddressKey, createLoginRateLimiter, editorsOnly, ensureEditor, sameOriginOnly } from "../auth.js";
+import { applyProjectChange } from "../project-change.js";
 
 interface RouteOptions {
   db: ProjectStore;
@@ -14,6 +16,11 @@ interface RouteOptions {
 interface PutBody {
   schema: unknown;
   expectedUpdatedAt?: unknown;
+}
+
+interface PatchBody {
+  change: unknown;
+  sha256: unknown;
 }
 
 /** Room for 2,000 tables with 40,000 columns and a short comment on each. */
@@ -171,6 +178,11 @@ function validateProjectSchema(schemaValue: unknown, expectedName: string): stri
   return null;
 }
 
+/** Computed on another thread, so that a large project does not keep the server busy for longer. */
+async function sha256(text: string): Promise<string> {
+  return Buffer.from(await webcrypto.subtle.digest("SHA-256", Buffer.from(text))).toString("hex");
+}
+
 function isJson(text: string): boolean {
   try {
     JSON.parse(text);
@@ -194,6 +206,38 @@ export function registerProjectRoutes(
   // The answer for the last project that was opened. Many requests for one large
   // project share it, instead of each keeping the server busy and a copy in memory.
   let lastRead: { name: string; etag: string; outsideChanges: number; body: Buffer } | undefined;
+
+  // Both ways to save go through these two, so that they accept and store the same.
+  /** The JSON to store, or undefined after answering why the schema is not accepted. */
+  const toSchemaJson = (schema: unknown, name: string, reply: FastifyReply): string | undefined => {
+    const schemaError = validateProjectSchema(schema, name);
+    if (schemaError) {
+      reply.code(400).send({ ok: false, error: schemaError });
+      return undefined;
+    }
+    const schemaJson = JSON.stringify(schema);
+    if (Buffer.byteLength(schemaJson, "utf8") > maxSchemaBytes) {
+      reply.code(413).send({ ok: false, error: "schema too large" });
+      return undefined;
+    }
+    return schemaJson;
+  };
+  const save = (name: string, schemaJson: string, options: UpsertProjectOptions, reply: FastifyReply) => {
+    const result = db.upsertProject(name, schemaJson, options);
+    if (!result.ok) {
+      return reply.code(409).send({
+        ok: false,
+        error: result.reason === "already_exists"
+          ? "project already exists"
+          : "project was modified by another editor",
+        currentUpdatedAt: result.currentUpdatedAt,
+        currentVersion: result.currentVersion,
+      });
+    }
+    lastRead = undefined;
+    reply.header("ETag", etagFor(result.updatedAt, result.version));
+    return { ok: true, updatedAt: result.updatedAt, version: result.version };
+  };
 
   app.get("/projects", async (req, reply) => {
     if (readAccess === "private" && !ensureEditor(req, reply)) return;
@@ -258,15 +302,8 @@ export function registerProjectRoutes(
         return reply.code(400).send({ ok: false, error: "schema required" });
       }
 
-      const schemaError = validateProjectSchema(body.schema, name);
-      if (schemaError) {
-        return reply.code(400).send({ ok: false, error: schemaError });
-      }
-
-      const schemaJson = JSON.stringify(body.schema);
-      if (Buffer.byteLength(schemaJson, "utf8") > maxSchemaBytes) {
-        return reply.code(413).send({ ok: false, error: "schema too large" });
-      }
+      const schemaJson = toSchemaJson(body.schema, name, reply);
+      if (schemaJson === undefined) return reply;
 
       const ifMatch = parseIfMatch(req.headers["if-match"]);
       if (ifMatch?.kind === "invalid") {
@@ -287,25 +324,58 @@ export function registerProjectRoutes(
         ? body.expectedUpdatedAt
         : undefined;
 
-      const result = db.upsertProject(name, schemaJson, {
+      return save(name, schemaJson, {
         createOnly,
         requireExists: wildcardIfMatch,
         expectedValidators,
         expectedValidator,
-      });
-      if (!result.ok) {
+      }, reply);
+    },
+  );
+
+  // Changes a stored project. After an answer that a PUT would not get, the client
+  // sends the whole project instead.
+  app.patch<{ Params: { name: string }; Body: PatchBody }>(
+    "/projects/:name",
+    {
+      bodyLimit: maxSchemaBytes + PROJECT_BODY_HEADROOM,
+      onRequest: [sameOriginOnly(appBaseUrl), editorsOnly],
+    },
+    async (req, reply) => {
+      const name = req.params.name;
+      if (!NAME_RE.test(name)) {
+        return reply.code(400).send({ ok: false, error: "invalid name" });
+      }
+      const body = req.body;
+      if (!body || typeof body !== "object" || typeof body.sha256 !== "string") {
+        return reply.code(400).send({ ok: false, error: "change and sha256 required" });
+      }
+      const ifMatch = parseIfMatch(req.headers["if-match"]);
+      if (ifMatch?.kind === "invalid") {
+        return reply.code(400).send({ ok: false, error: "invalid If-Match header" });
+      }
+      if (!ifMatch || ifMatch.kind === "wildcard") {
+        return reply.code(428).send({ ok: false, error: "specific If-Match required" });
+      }
+
+      const stored = db.getProject(name);
+      const validator = stored ? validatorFor(stored.updatedAt, stored.version) : undefined;
+      if (!stored || !validator || !ifMatch.tags.includes(validator)) {
         return reply.code(409).send({
           ok: false,
-          error: result.reason === "already_exists"
-            ? "project already exists"
-            : "project was modified by another editor",
-          currentUpdatedAt: result.currentUpdatedAt,
-          currentVersion: result.currentVersion,
+          error: "project was modified by another editor",
+          currentUpdatedAt: stored?.updatedAt ?? null,
+          currentVersion: stored?.version ?? null,
         });
       }
-      lastRead = undefined;
-      reply.header("ETag", etagFor(result.updatedAt, result.version));
-      return { ok: true, updatedAt: result.updatedAt, version: result.version };
+      const schema = applyProjectChange(stored.schemaJson, body.change);
+      const schemaJson = schema && toSchemaJson(schema, name, reply);
+      if (schemaJson === undefined) return reply;
+      if (schemaJson === null || await sha256(schemaJson) !== body.sha256) {
+        return reply.code(422).send({ ok: false, error: "change does not fit the stored project" });
+      }
+      // Checks the version again, because other requests were served in the meantime.
+      return save(name, schemaJson, { expectedValidators: [validator] }, reply);
     },
   );
 

@@ -20,9 +20,27 @@
 | GET | `/api/projects` | 편집자 세션 또는 `PROJECT_READ_ACCESS=public`일 때 익명 |
 | GET | `/api/projects/:name` | 편집자 세션 또는 `PROJECT_READ_ACCESS=public`일 때 익명 |
 | PUT | `/api/projects/:name` | 동일 출처 편집자·관리자 세션 |
+| PATCH | `/api/projects/:name` | 동일 출처 편집자·관리자 세션 |
 | DELETE | `/api/projects/:name` | 동일 출처 편집자·관리자 세션 |
 | POST | `/api/presence/:name` | 프로젝트를 보고 있는 사람을 돌려주는 동일 출처 heartbeat. 편집자 세션 또는 `PROJECT_READ_ACCESS=public`일 때 익명. 메모리에만 보관 |
 | POST | `/api/ai/chat/completions` | 동일 출처 관리자 세션 또는 활성화된 OAuth AI 권한. Codex는 로컬 관리자만 가능 |
+
+`PATCH`는 바뀐 부분만 저장합니다. 변경의 기준이 되는 버전을 `If-Match`로 보내고, 본문에는 `change`와 `sha256`을 넣습니다.
+
+```json
+{
+  "change": {
+    "version": 1,
+    "name": "shop",
+    "entities": [[0, 7], { "id": "t8", "name": "orders", "columns": 7, "position": { "x": 300, "y": 0 }, "width": 220, "height": 96 }, [8, 12]],
+    "relations": [[0, 19]],
+    "viewport": { "x": 0, "y": 0, "zoom": 1 }
+  },
+  "sha256": "…"
+}
+```
+
+`change`는 새 프로젝트이지만, 두 목록에서 `[시작 위치, 개수]`는 저장된 목록의 항목을 뜻하고 나머지 항목은 전체 내용을 적습니다. 테이블의 `columns` 자리에 숫자가 있으면 저장된 목록에서 그 위치에 있는 테이블의 컬럼을 뜻합니다. 저장된 항목은 한 번씩만 쓸 수 있습니다. `sha256`은 `JSON.stringify`로 만든 새 프로젝트 JSON(UTF-8)의 체크섬입니다. 서버는 `PUT`과 같은 형식으로 저장하고, 검사·제한·충돌 응답도 같습니다. 결과의 체크섬이 다르면 아무것도 저장하지 않고 `422`로 응답하며, 클라이언트는 `PUT`으로 프로젝트 전체를 보냅니다.
 
 OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 쿠키는 로컬 HTTP 개발 환경에서 `erd-editor-session`, 보안 운영 환경에서 `__Host-erd-editor-session`입니다. OAuth 세션 쿠키는 별도로 유지됩니다.
 
@@ -69,7 +87,7 @@ OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 
 
 - 틀린 비밀번호는 IPv4 주소 또는 IPv6 `/64`마다 1분에 10번, IPv6 `/48`마다 1분에 50번까지입니다.
 - `PROJECT_READ_ACCESS=public`이면 편집자로 로그인하지 않은 사람은 IPv4 주소 또는 IPv6 `/64`마다 1분에 프로젝트를 120번까지 열 수 있습니다.
-- `PUT /api/projects/:name`은 본문을 17MB까지 받고, 그 안의 프로젝트는 공백을 뺀 JSON으로 16,000,000바이트까지 저장합니다. 다른 요청은 훨씬 작은 크기만 받습니다. 본문을 읽기 전에 출처와 세션을 확인합니다.
+- `PUT /api/projects/:name`은 본문을 17MB까지 받고, 그 안의 프로젝트는 공백을 뺀 JSON으로 16,000,000바이트까지 저장합니다. `PATCH`의 본문과 그 결과로 만들어지는 프로젝트에도 같은 제한이 적용됩니다. 다른 요청은 훨씬 작은 크기만 받습니다. 본문을 읽기 전에 출처와 세션을 확인합니다.
 - 요청 하나는 120초 안에 모두 도착해야 합니다.
 
 ## 실행과 검증
