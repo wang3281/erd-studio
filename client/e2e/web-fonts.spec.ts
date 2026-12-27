@@ -53,7 +53,7 @@ test("measures a text once, and like the browser does now, in whatever order web
   expect(last.measured).not.toEqual(first.measured);
 });
 
-test("measures like the browser does now after another stylesheet has made it replace its web fonts", async ({ page }) => {
+test("measures like the browser does now after stylesheets with fonts have come and gone", async ({ page }) => {
   await page.goto("/");
   const steps = await page.evaluate(async () => {
     const load = (path: string) => import(path);
@@ -69,19 +69,29 @@ test("measures like the browser does now after another stylesheet has made it re
 
     const style = document.createElement("style");
     style.textContent = "@font-face { font-family: Other; src: url(data:font/woff2;base64,AAAA) }";
+    const appFonts = [...document.styleSheets].filter((sheet) => [...sheet.cssRules].some((rule) => rule instanceof CSSFontFaceRule));
+    const switchAppFonts = (disabled: boolean) => {
+      for (const sheet of appFonts) sheet.disabled = disabled;
+      return document.fonts.size;
+    };
+    // Whether the browser replaces the objects of all web fonts for each of these depends on its version.
+    const changes = [
+      ["뷁 쀍", () => {}],
+      ["쬈 뗇", () => document.head.prepend(style)],
+      ["꿻 휇", () => style.remove()],
+      ["뾇 쿝", () => switchAppFonts(true) + switchAppFonts(false)],
+    ] as const;
     const steps = [];
-    for (const [text, change] of [["뷁 쀍", () => {}], ["쬈 뗇", () => document.head.prepend(style)], ["꿻 휇", () => style.remove()]] as const) {
-      const fonts = [...document.fonts];
+    for (const [text, change] of changes) {
       change();
-      const kept = [...document.fonts].filter((font) => fonts.includes(font)).length;
       texts.push(text);
       const fallback = measure().at(-1);
       do await new Promise((resolve) => setTimeout(resolve, 100)); while (document.fonts.status !== "loaded");
-      steps.push({ kept, fallback, measured, expected: texts.map((text) => Math.ceil(ctx.measureText(text.repeat(20)).width + 40)) });
+      steps.push({ fallback, measured, expected: texts.map((text) => Math.ceil(ctx.measureText(text.repeat(20)).width + 40)) });
     }
     return steps;
   });
-  expect(steps.map(({ kept }) => kept > 0)).toEqual([true, false, false]);
+  expect(steps).toHaveLength(4);
   for (const { fallback, measured, expected } of steps) {
     expect(measured).toEqual(expected);
     expect(measured.at(-1)).not.toBe(fallback);
