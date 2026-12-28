@@ -1565,6 +1565,8 @@ code {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+  /* Web fonts arrive in pieces, and each one would lay out all text that uses them again. */
+  font-family: sans-serif;
 }
 
 /* ---- Explorer ---------------------------------------------------------- */
