@@ -4,15 +4,33 @@ import { getAllRelationRoutes } from "../../canvas/routing";
 import { resolveDomains } from "../model/domains";
 import type { RelationNotation } from "../share/viewUrl";
 import type { Theme } from "../../canvas/constants";
-import { getColors } from "../../canvas/constants";
+import { FONTS, getColors } from "../../canvas/constants";
 
 const PADDING = 40;
 const BASE_SCALE = 2; // 2x for crisp export
 export const MAX_EXPORT_AXIS = 16_384;
 export const MAX_EXPORT_PIXELS = 64_000_000;
 
+/** The files of the worker come from the server, which may never answer. Drawing takes as long as it needs. */
+const WORKER_LOAD_LIMIT_MS = 10_000;
+
+type Diagram = Pick<ERDSchema, "entities" | "relations">;
+
+export interface ImageRequest {
+  schema: Diagram;
+  theme: Theme;
+  notation: RelationNotation;
+  /** The web fonts of the page, which do not exist in a worker, as arguments of the FontFace constructor. */
+  fonts: Array<[family: string, source: string, descriptors: FontFaceDescriptors]>;
+  /** What measureFonts() returns on the page. */
+  fontWidth: number;
+}
+
+/** "loaded" when the worker has its files, then the picture, or null if it cannot draw it. */
+export type ImageResponse = "loaded" | Blob | null;
+
 /**
- * Render the full ERD schema to a PNG blob using an offscreen canvas.
+ * Render the full ERD schema to a PNG blob using an offscreen canvas, in a worker if the browser can.
  * Returns null if the schema has no entities or contains non-finite geometry.
  */
 export async function exportToImage(
@@ -22,6 +40,78 @@ export async function exportToImage(
 ): Promise<Blob | null> {
   if (schema.entities.length === 0) return null;
 
+  if (typeof Worker === "function" && typeof OffscreenCanvas === "function") {
+    try {
+      const { entities, relations } = schema;
+      const blob = await drawInWorker({
+        schema: { entities, relations },
+        theme,
+        notation,
+        fonts: getWebFonts(),
+        fontWidth: measureFonts(document.createElement("canvas")),
+      });
+      if (blob) return blob;
+    } catch {
+      // The page can draw the same picture. It only stands still meanwhile.
+    }
+  }
+
+  const canvas = drawImage(schema, theme, notation, (width, height) =>
+    Object.assign(document.createElement("canvas"), { width, height }));
+  return new Promise<Blob | null>((resolve) => {
+    if (canvas) canvas.toBlob((blob) => resolve(blob), "image/png");
+    else resolve(null);
+  });
+}
+
+function drawInWorker(request: ImageRequest): Promise<Blob | null> {
+  const worker = new Worker(new URL("./image.worker.ts", import.meta.url), { type: "module" });
+  return new Promise<Blob | null>((resolve, reject) => {
+    const timer = setTimeout(reject, WORKER_LOAD_LIMIT_MS);
+    worker.onmessage = ({ data }: MessageEvent<ImageResponse>) => {
+      clearTimeout(timer);
+      if (data !== "loaded") resolve(data);
+    };
+    worker.onerror = reject;
+    worker.addEventListener("messageerror", reject); // Chromium has no onmessageerror here.
+    worker.postMessage(request);
+  }).finally(() => worker.terminate());
+}
+
+function getWebFonts(): ImageRequest["fonts"] {
+  const rules = [...document.styleSheets].flatMap((sheet) => {
+    try {
+      return [...sheet.cssRules];
+    } catch {
+      return []; // a sheet of another origin, such as one from a browser extension
+    }
+  });
+  return rules.filter((rule) => rule instanceof CSSFontFaceRule).map(({ style }) => {
+    const get = (name: string) => style.getPropertyValue(name);
+    return [get("font-family").replace(/["']/g, ""), get("src"), {
+      weight: get("font-weight") || "normal",
+      style: get("font-style") || "normal",
+      unicodeRange: get("unicode-range") || "U+0-10FFFF",
+    }];
+  });
+}
+
+/** A number that differs between two places where the browser draws text with different fonts. */
+export function measureFonts(canvas: HTMLCanvasElement | OffscreenCanvas): number {
+  const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+  return Object.values(FONTS).reduce((sum, font) => {
+    ctx.font = font;
+    return sum + ctx.measureText("Ag").width;
+  }, 0);
+}
+
+/** Draws the full schema on a new canvas. Returns null if there is no canvas or the geometry is not finite. */
+export function drawImage<C extends HTMLCanvasElement | OffscreenCanvas>(
+  schema: Diagram,
+  theme: Theme,
+  notation: RelationNotation,
+  createCanvas: (width: number, height: number) => C,
+): C | null {
   // Calculate bounding box of all entities
   let minX = Infinity;
   let minY = Infinity;
@@ -91,10 +181,8 @@ export async function exportToImage(
     return null;
   }
 
-  const canvas = document.createElement("canvas");
-  canvas.width = canvasW;
-  canvas.height = canvasH;
-  const ctx = canvas.getContext("2d");
+  const canvas = createCanvas(canvasW, canvasH);
+  const ctx = canvas.getContext("2d") as CanvasRenderingContext2D | null;
   if (!ctx) return null;
 
   const noSelection = { type: "none" as const };
@@ -108,7 +196,5 @@ export async function exportToImage(
   });
   render(ctx, schema, viewport, noSelection, canvasW, canvasH, getColors(theme), true, undefined, routes, view);
 
-  return new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((blob) => resolve(blob), "image/png");
-  });
+  return canvas;
 }
