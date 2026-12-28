@@ -14,6 +14,14 @@ function recalcAllEntities(schema: ERDSchema): ERDSchema {
   };
 }
 
+/** Whether two schemas differ at most in where the camera is. Every edit replaces the array it changes. */
+export function isSameContent(left: ERDSchema, right: ERDSchema): boolean {
+  return left.entities === right.entities &&
+    left.relations === right.relations &&
+    left.name === right.name &&
+    left.version === right.version;
+}
+
 export interface OAuthAIAccessSessionLike {
   serverReachable: boolean;
   canUseAI: boolean;
@@ -463,7 +471,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       ) {
         return state;
       }
-      const isCurrent = !action.savedSchema || state.schema === action.savedSchema;
+      const isCurrent = !action.savedSchema || isSameContent(state.schema, action.savedSchema);
       const schema =
         action.name !== undefined && action.name !== state.schema.name
           ? { ...state.schema, name: action.name }

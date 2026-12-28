@@ -4,7 +4,7 @@ import { DOMAIN_BOX_PADDING, DOMAIN_LABEL_HEIGHT } from "../core/layout/domain";
 import { getRelationFlow, isRelationVisible, type RelationFlow } from "../core/model/graph";
 import type { RelationNotation } from "../core/share/viewUrl";
 import type { Viewport } from "./viewport";
-import { worldToScreen } from "./viewport";
+import { screenToWorld, worldToScreen } from "./viewport";
 import { detailLevelForZoom, type DetailLevel, type DisplayEntity, type DomainBox } from "./display";
 import type { Emphasis } from "./emphasis";
 import type { ColorScheme, Theme } from "./constants";
@@ -50,6 +50,10 @@ const MIN_TEXT_SQUEEZE = 0.66;
 const CORNER_RADIUS = 8;
 const IDLE_BADGE_ALPHA = 0.3;
 const COMPACT_BADGE_ZOOM = 0.75;
+/** Strokes, arrow heads and crow's feet reach less far than this past their line, in pixels at 100%. */
+const LINE_MARGIN = 24;
+/** Side of the squares in which placed badges are looked up: a little wider than a badge at 100%. */
+const OCCUPIED_SQUARE = 64;
 
 export interface Bounds {
   x: number;
@@ -94,8 +98,8 @@ export function createPrintView(zoom: number, overrides: Partial<RenderView> = {
 interface ViewRelation {
   rel: Relation;
   route: RouteResult;
-  /** Screen points ordered parent → child, the direction data flows. */
-  points: Point[];
+  /** True when the route runs parent → child, the direction data flows. */
+  forward: boolean;
   label: string;
   active: boolean;
   hovered: boolean;
@@ -158,12 +162,11 @@ export function render(
     const active = emphasis?.relationIds.has(rel.id) ?? false;
     const hovered = hoveredRelationId === rel.id;
     const flow = view.flows?.get(rel.id) ?? getRelationFlow(rel, schema);
-    const screenPoints = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
     const strong = hovered || (active && isFocusKind);
     relations.push({
       rel,
       route,
-      points: flowsAlongRoute(rel, flow.parentEntityId, flow.parentColumnId) ? screenPoints : screenPoints.reverse(),
+      forward: flowsAlongRoute(rel, flow.parentEntityId, flow.parentColumnId),
       label: flow.label,
       active,
       hovered,
@@ -177,7 +180,13 @@ export function render(
   }
   // Background lines first, so an active line is never crossed out by a dimmed one.
   relations.sort((a, b) => a.alpha - b.alpha);
+  const visibleArea = expandBounds(
+    { x: 0, y: 0, width: canvasWidth, height: canvasHeight },
+    LINE_MARGIN * Math.max(1, viewport.zoom),
+  );
+  const visibleWorld = toWorldBounds(viewport, visibleArea);
   for (const item of relations) {
+    if (!isLineInArea(item.route.points, visibleWorld)) continue;
     withAlpha(ctx, item.alpha, () => drawViewRelationLine(ctx, item, viewport, view.notation));
   }
   // Over the lines, which would otherwise strike through the names.
@@ -204,19 +213,24 @@ export function render(
     const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
     return getRelationPinPairBounds(ctx, rel, route, ends[0], ends[ends.length - 1], schema, viewport);
   });
-  const occupied: Bounds[] = [...labels, ...pins];
+  const occupied = createOccupiedSpace([...labels, ...pins]);
   const badges: Bounds[] = [];
+  const badgeSizes = new Map<string, BadgeSize>();
   // Strongest first, so when two badges collide the relevant one stays.
   for (const item of [...relations].reverse()) {
     const strong = item.alpha === 1;
     if (level === "overview" && !strong) continue;
     if (item.alpha === DIMMED_EDGE_ALPHA) continue;
-    withAlpha(ctx, strong ? 1 : Math.max(item.alpha, IDLE_BADGE_ALPHA), () => {
-      const bounds = drawFlowBadge(ctx, item.points, item.label, viewport, colors, item.color, occupied);
-      if (!bounds) return;
-      occupied.push(bounds);
-      badges.push(bounds);
-    });
+    const size = badgeSizes.get(item.label) ?? measureFlowBadge(ctx, item.label, viewport.zoom);
+    badgeSizes.set(item.label, size);
+    const badge = placeFlowBadge(getScreenPoints(item, viewport), size, occupied);
+    if (!badge) continue;
+    // Also off screen, where it still takes a place that a visible badge has to avoid.
+    occupied.add(badge.bounds);
+    badges.push(badge.bounds);
+    if (!rectsOverlap(badge.bounds, visibleArea)) continue;
+    withAlpha(ctx, strong ? 1 : Math.max(item.alpha, IDLE_BADGE_ALPHA), () =>
+      drawFlowBadge(ctx, badge, size, colors, item.color));
   }
   for (const { rel, route } of pinned) {
     const ends = route.points.map((point) => worldToScreen(viewport, point.x, point.y));
@@ -249,6 +263,28 @@ function isOnScreen(entity: Entity, vp: Viewport, canvasWidth: number, canvasHei
   const margin = 32;
   return x < canvasWidth + margin && y < canvasHeight + margin &&
     x + entity.width * vp.zoom > -margin && y + entity.height * vp.zoom > -margin;
+}
+
+/** The line in screen coordinates, ordered parent → child. */
+function getScreenPoints({ route, forward }: ViewRelation, vp: Viewport): Point[] {
+  const points = route.points.map((point) => worldToScreen(vp, point.x, point.y));
+  return forward ? points : points.reverse();
+}
+
+function toWorldBounds(vp: Viewport, { x, y, width, height }: Bounds): Bounds {
+  return { ...screenToWorld(vp, x, y), width: width / vp.zoom, height: height / vp.zoom };
+}
+
+function isLineInArea(points: readonly Point[], area: Bounds): boolean {
+  for (let i = 1; i < points.length; i++) {
+    const { x: x1, y: y1 } = points[i - 1];
+    const { x: x2, y: y2 } = points[i];
+    // Rounding a sharp corner draws far past the line. These are rare: lines have right angles unless they were moved apart.
+    if (x1 !== x2 && y1 !== y2) return true;
+    const segment = { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+    if (rectsOverlap(segment, area)) return true;
+  }
+  return false;
 }
 
 function getRelationColor(rel: Relation, strong: boolean, print: boolean, colors: ColorScheme): string {
@@ -350,7 +386,8 @@ function drawViewRelationLine(
   vp: Viewport,
   notation: RelationNotation,
 ): void {
-  const { points, rel, route, color, alpha } = item;
+  const { rel, route, color, alpha } = item;
+  const points = getScreenPoints(item, vp);
   const strong = alpha === 1;
   const parentEnd = points[0];
   const childEnd = points[points.length - 1];
@@ -408,61 +445,90 @@ function drawArrowHead(ctx: CanvasRenderingContext2D, points: readonly Point[], 
 /** Positions along the line to try, middle first, before giving up on a crowded badge. */
 const BADGE_POSITIONS = [0.5, 0.38, 0.62, 0.26, 0.74];
 
-function drawFlowBadge(
-  ctx: CanvasRenderingContext2D,
-  points: Point[],
-  label: string,
-  vp: Viewport,
-  colors: ColorScheme,
-  color: string,
-  occupied: readonly Bounds[],
-): Bounds | null {
+interface BadgeSize {
+  font: string;
+  text: string;
+  textWidth: number;
+  width: number;
+  height: number;
+}
+
+interface PlacedBadge {
+  anchor: Point;
+  bounds: Bounds;
+}
+
+function measureFlowBadge(ctx: CanvasRenderingContext2D, label: string, zoom: number): BadgeSize {
   ctx.save();
   try {
-    ctx.font = scaledFontAtLeast(FONTS.columnType, vp.zoom, MIN_OVERVIEW_FONT);
+    const font = scaledFontAtLeast(FONTS.columnType, zoom, MIN_OVERVIEW_FONT);
+    ctx.font = font;
     // The text stops shrinking with the diagram, but the gap between cards does
     // not. A tighter badge leaves both ends of the line visible in it.
-    const compact = vp.zoom < COMPACT_BADGE_ZOOM;
+    const compact = zoom < COMPACT_BADGE_ZOOM;
     const text = compact ? label.replaceAll(" ", "") : label;
     const textWidth = ctx.measureText(text).width;
-    const height = Math.max(16, 20 * vp.zoom);
-    const width = textWidth + height * (compact ? 0.5 : 0.8);
-    for (const position of BADGE_POSITIONS) {
-      const anchor = getPolylinePoint(points, position);
-      if (!anchor) return null;
-      const bounds = { x: anchor.x - width / 2, y: anchor.y - height / 2, width, height };
-      const claimed = expandBounds(bounds, 3);
-      if (occupied.some((other) => rectsOverlap(claimed, other))) continue;
-      ctx.beginPath();
-      ctx.roundRect(bounds.x, bounds.y, width, height, height / 2);
-      // Opaque even when the badge is faint, or the line would run through the text.
-      const alpha = ctx.globalAlpha;
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = colors.entityBg;
-      ctx.fill();
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.fillStyle = color;
-      ctx.textBaseline = "middle";
-      ctx.fillText(text, anchor.x - textWidth / 2, anchor.y);
-      return bounds;
-    }
-    return null;
+    const height = Math.max(16, 20 * zoom);
+    return { font, text, textWidth, width: textWidth + height * (compact ? 0.5 : 0.8), height };
   } finally {
     ctx.restore();
   }
 }
 
+function placeFlowBadge(points: Point[], { width, height }: BadgeSize, occupied: OccupiedSpace): PlacedBadge | null {
+  for (const position of BADGE_POSITIONS) {
+    const anchor = getPolylinePoint(points, position);
+    if (!anchor) return null;
+    const bounds = { x: anchor.x - width / 2, y: anchor.y - height / 2, width, height };
+    if (!occupied.overlaps(expandBounds(bounds, 3))) return { anchor, bounds };
+  }
+  return null;
+}
+
+function drawFlowBadge(
+  ctx: CanvasRenderingContext2D,
+  { anchor, bounds }: PlacedBadge,
+  { font, text, textWidth, width, height }: BadgeSize,
+  colors: ColorScheme,
+  color: string,
+): void {
+  ctx.save();
+  try {
+    ctx.font = font;
+    ctx.beginPath();
+    ctx.roundRect(bounds.x, bounds.y, width, height, height / 2);
+    // Opaque even when the badge is faint, or the line would run through the text.
+    const alpha = ctx.globalAlpha;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = colors.entityBg;
+    ctx.fill();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, anchor.x - textWidth / 2, anchor.y);
+  } finally {
+    ctx.restore();
+  }
+}
+
+/**
+ * A row of dots can lie anywhere between two pixels, so there is one to copy for every quarter of a pixel.
+ * More rows would take longer and not be closer everywhere: without a GPU, Chromium rounds arcs to quarter pixels too.
+ */
+const GRID_ROW_VARIANTS = 4;
+
 function drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport, w: number, h: number, colors: ColorScheme): void {
-  ctx.fillStyle = colors.gridDot;
   const step = GRID_SIZE * vp.zoom;
-  if (step < 5) return; // too zoomed out
+  if (step < 5 || w <= 0) return; // too zoomed out, or hidden: copying from a canvas without width throws
 
   const startX = vp.offsetX % step;
   const startY = vp.offsetY % step;
+  if (typeof OffscreenCanvas === "function" && drawGridRows(ctx, startX, startY, step, w, h, colors)) return;
 
+  ctx.fillStyle = colors.gridDot;
   // 점당 beginPath/fill 대신 한 패스에 누적 후 1회 fill (줌아웃 시 draw call 폭증 방지)
   ctx.beginPath();
   for (let x = startX; x < w; x += step) {
@@ -472,6 +538,50 @@ function drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport, w: number, h: num
     }
   }
   ctx.fill();
+}
+
+/**
+ * Draws a few rows of dots and copies them down the canvas, because an arc for each dot can take longer than the
+ * rest of the picture. Copies go to whole device pixels, so they stay sharp, and each row finds its own place,
+ * so rounding never adds up. Returns false if the browser gives no canvas to copy from.
+ */
+function drawGridRows(
+  ctx: CanvasRenderingContext2D,
+  startX: number,
+  startY: number,
+  step: number,
+  w: number,
+  h: number,
+  colors: ColorScheme,
+): boolean {
+  const { a: scale } = ctx.getTransform();
+  const width = Math.ceil(w * scale);
+  const center = Math.ceil(scale);
+  const height = center * 2 + 1;
+  const rows = new OffscreenCanvas(width, height * GRID_ROW_VARIANTS).getContext("2d");
+  if (!rows) return false;
+
+  rows.fillStyle = colors.gridDot;
+  for (let variant = 0; variant < GRID_ROW_VARIANTS; variant++) {
+    const y = height * variant + center + variant / GRID_ROW_VARIANTS;
+    rows.beginPath();
+    for (let x = startX; x < w; x += step) {
+      rows.moveTo((x + 1) * scale, y);
+      rows.arc(x * scale, y, scale, 0, Math.PI * 2);
+    }
+    rows.fill();
+  }
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (let y = startY; y < h; y += step) {
+    const position = Math.round(y * scale * GRID_ROW_VARIANTS);
+    const pixel = Math.floor(position / GRID_ROW_VARIANTS);
+    const variant = position - pixel * GRID_ROW_VARIANTS;
+    ctx.drawImage(rows.canvas, 0, height * variant, width, height, 0, pixel - center, width, height);
+  }
+  ctx.restore();
+  return true;
 }
 
 interface EntityBackgroundStyle {
@@ -1047,6 +1157,40 @@ function rectsOverlap(a: Bounds, b: Bounds): boolean {
     a.x + a.width > b.x &&
     a.y < b.y + b.height &&
     a.y + a.height > b.y;
+}
+
+interface OccupiedSpace {
+  add(box: Bounds): void;
+  overlaps(box: Bounds): boolean;
+}
+
+/** Boxes by the squares of a grid that they touch, so that a box is only compared with the ones near it. */
+export function createOccupiedSpace(boxes: readonly Bounds[]): OccupiedSpace {
+  const squares = new Map<number, Bounds[]>();
+  const getSquares = ({ x, y, width, height }: Bounds): number[] => {
+    const left = Math.floor(x / OCCUPIED_SQUARE);
+    const top = Math.floor(y / OCCUPIED_SQUARE);
+    const columns = Math.floor((x + width) / OCCUPIED_SQUARE) - left;
+    const rows = Math.floor((y + height) / OCCUPIED_SQUARE) - top;
+    const keys: number[] = [];
+    for (let column = 0; column <= columns; column++) {
+      // Squares far apart may share a key. That only means a few more boxes to compare.
+      for (let row = 0; row <= rows; row++) keys.push((left + column) * 0x10000 + top + row);
+    }
+    return keys;
+  };
+  const add = (box: Bounds) => {
+    for (const key of getSquares(box)) {
+      const square = squares.get(key);
+      if (square) square.push(box);
+      else squares.set(key, [box]);
+    }
+  };
+  boxes.forEach(add);
+  return {
+    add,
+    overlaps: (box) => getSquares(box).some((key) => squares.get(key)?.some((other) => rectsOverlap(box, other))),
+  };
 }
 
 /** Point at a fraction (0–1) of the way along a polyline. */
