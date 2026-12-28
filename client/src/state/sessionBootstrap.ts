@@ -1,5 +1,6 @@
 import type { Dispatch } from "react";
 import type { SessionInfo } from "../core/auth/index";
+import { takeStartupSession } from "../core/startup/index";
 import type { ToastTone } from "../components/Toast";
 import { deriveOAuthAIAccess } from "./reducer";
 import type { Action } from "./types";
@@ -20,7 +21,7 @@ export function bootstrapSession({
   let cancelled = false;
   const requestGeneration = getSessionGeneration();
 
-  const promise = getSessionInfo().then(
+  const promise = (takeStartupSession() ?? getSessionInfo()).then(
     (info) => {
       if (cancelled || requestGeneration !== getSessionGeneration()) return;
       const isAdmin = info.serverReachable && info.editorRole === "admin";

@@ -151,6 +151,12 @@ test("T2-F05-06: client/index.html asset hygiene and optional built client/dist 
     assert.ok(m, "Built client/dist/index.html must link favicon");
     const distAsset = join(CLIENT_DIST_DIR, m[1].replace(/^\/+/, ""));
     assert.ok(existsSync(distAsset), `Built favicon asset missing at ${distAsset}`);
+
+    // The page itself asks for the app, which main.tsx only imports, and leaves the dialogs for later.
+    const scripts = [...distHtml.matchAll(/(?:src|href)="\/(assets\/[^"]+\.js)"/g)].map((match) => match[1]);
+    const code = scripts.map((name) => readFileSync(join(CLIENT_DIST_DIR, name), "utf8")).join("\n");
+    assert.match(code, /Save a new copy with a clear project name/, "The built page must preload the app");
+    assert.doesNotMatch(code, /Paste SQL DDL here/, "The built page must not wait for the DDL dialog");
   }
 });
 

@@ -1,3 +1,4 @@
+import { takeStartupProject } from "../startup/index";
 import { MAX_DOMAIN_LENGTH } from "../model/domains";
 import { REFERENTIAL_ACTIONS } from "../model/types";
 import type {
@@ -167,12 +168,17 @@ export async function listProjects(): Promise<ProjectMeta[]> {
 }
 
 export interface LoadProjectOptions {
-  /** Report a missing session only to the caller, for people who never had one. */
+  /**
+   * For the project that the address bar named at the start. Uses the answer that
+   * is on its way since then, and reports a missing session only to the caller,
+   * because people who open a link may never have had one.
+   */
   quietAuthFailure?: boolean;
 }
 
 export async function loadProject(name: string, options: LoadProjectOptions = {}): Promise<ERDSchema | null> {
-  const res = await request(`/api/projects/${encodeURIComponent(name)}`, {}, !options.quietAuthFailure);
+  const early = options.quietAuthFailure ? takeStartupProject(name) : undefined;
+  const res = await (early ?? request(`/api/projects/${encodeURIComponent(name)}`, {}, !options.quietAuthFailure));
   if (res.status === 401 && options.quietAuthFailure) throw new StorageAuthError();
   if (res.status === 404) {
     loadedProjectVersions.delete(name);
