@@ -1,4 +1,4 @@
-import { getRelationFlow } from "../model/graph";
+import { dropSettledGuesses, getRelationFlow, isGuess } from "../model/graph";
 import { getPrimaryKeyColumns } from "../model/keys";
 import type { Column, Entity, ERDSchema, ReferentialAction, Relation, WrittenName } from "../model/types";
 import { toMysqlDefault, toPostgresDefault } from "./dialectDefaults";
@@ -639,26 +639,6 @@ function getUniquePrefix(type: string): number | null {
   return isLongText(type) || isLongBinary(type) ? 768 : null;
 }
 
-/**
- * Whether the database takes a foreign key between two types. This is for
- * relations that the app guessed from column names: they must not change the
- * types of a table, or make the SQL fail.
- */
-function canRefer(childType: string, parentType: string, dialect: SQLDialect): boolean {
-  const getFamily = (type: string): string => {
-    const integer = getIntegerKind(type);
-    if (integer) return dialect === "mysql" ? integer : "integer";
-    if (dialect === "postgresql" && /^(?:NUMERIC|DECIMAL)\b/i.test(type)) return "numeric";
-    if (/^(?:N?VARCHAR|(?:NATIONAL )?CHAR(?:ACTER)?(?: VARYING)?)\b/i.test(type)) return "text";
-    if (dialect === "postgresql" && /^TEXT$/i.test(type)) return "text";
-    return type.toUpperCase();
-  };
-  const child = getFamily(childType);
-  const parent = getFamily(parentType);
-  if (dialect === "mysql" && [child, parent].some((type) => getUniquePrefix(type) !== null || type === "JSON")) return false;
-  return child === parent || (child === "integer" && parent === "numeric");
-}
-
 interface FormatColumnOptions {
   dialect: SQLDialect;
   mapped: MappedType;
@@ -702,7 +682,7 @@ function formatColumn(col: Column, options: FormatColumnOptions): string {
   return parts.join(" ");
 }
 
-/** A foreign key to write, with the ends found. */
+/** A foreign key, with the ends found. */
 interface ForeignKey {
   relation: Relation;
   child: Entity;
@@ -761,14 +741,13 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
   const quote = (item: WrittenName) => quoteIdentifier(item, dialect);
   const lines: string[] = [];
   const comments: string[] = [];
-  const foreignKeys = findForeignKeys(schema);
-  const keyGroups = groupByForeignKey(foreignKeys.filter(({ relation }) => relation.cardinality !== "N:M" && relation.source !== "inferred"));
+  const confirmed = schema.relations.filter((relation) => !isGuess(relation));
+  const foreignKeys = findForeignKeys({ ...schema, relations: confirmed });
+  const constraints = foreignKeys.filter(({ relation }) => relation.cardinality !== "N:M");
+  const keyGroups = groupByForeignKey(constraints);
   const mappedTypes = new Map(
     schema.entities.flatMap((entity) => entity.columns).map((col) => [col, mapColumnType(col, keyGroups.get(col), dialect)]),
   );
-  const isRefused = ({ relation, childColumn, parentColumn }: ForeignKey) =>
-    relation.source === "inferred" && !canRefer(mappedTypes.get(childColumn)!.type, mappedTypes.get(parentColumn)!.type, dialect);
-  const constraints = foreignKeys.filter((key) => key.relation.cardinality !== "N:M" && !isRefused(key));
   const referredColumns = new Set(constraints.map(({ parentColumn }) => parentColumn));
 
   for (const entity of schema.entities) {
@@ -847,7 +826,7 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     }
   }
 
-  const usedNames = new Set(schema.relations.map((rel) => rel.name?.toLowerCase()));
+  const usedNames = new Set(confirmed.map((rel) => rel.name?.toLowerCase()));
   const writtenNames = new Set<string>();
   const countByStem = new Map<string, number>();
   const uniqueName = (base: string) => {
@@ -863,18 +842,10 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     return name;
   };
 
-  for (const foreignKey of foreignKeys) {
-    const { relation: rel, child, childColumn: childCol, parent, parentColumn: parentCol } = foreignKey;
+  for (const { relation: rel, child, childColumn: childCol, parent, parentColumn: parentCol } of foreignKeys) {
     if (rel.cardinality === "N:M") {
       lines.push(
         `-- N:M between ${quote(child)}.${quote(childCol)} and ${quote(parent)}.${quote(parentCol)}: no foreign key, this needs a join table`,
-      );
-      continue;
-    }
-
-    if (isRefused(foreignKey)) {
-      lines.push(
-        `-- Inferred FK (based on matching column name) left out, the types differ: ${quote(child)}.${quote(childCol)} and ${quote(parent)}.${quote(parentCol)}`,
       );
       continue;
     }
@@ -887,9 +858,6 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
       : { name: uniqueName(hasName ? rel.name! : `fk_${child.name}_${childCol.name}`) });
     if (hasName) writtenNames.add(rel.name!.toLowerCase());
 
-    if (rel.source === "inferred") {
-      lines.push(`-- Inferred FK (based on matching column name)`);
-    }
     let actions = "";
     for (const [event, action] of [["DELETE", rel.onDelete], ["UPDATE", rel.onUpdate]] as const) {
       const reason = dialect === "mysql" ? whyInnoDbRefuses(action, childCol) : null;
@@ -906,5 +874,9 @@ export function generateDDL(schema: ERDSchema, options: GenerateDDLOptions = {})
     lines.push(...comments);
   }
 
-  return lines.join("\n") + "\n";
+  const guesses = findForeignKeys({ ...schema, relations: dropSettledGuesses(schema.relations).filter(isGuess) }).map(
+    ({ child, childColumn, parent, parentColumn }) =>
+      `-- Inferred FK (based on matching column name) left out: ${quote(child)}.${quote(childColumn)} and ${quote(parent)}.${quote(parentColumn)}\n`,
+  );
+  return lines.join("\n") + "\n" + guesses.join("");
 }

@@ -1,4 +1,5 @@
 import { getDefaultWithoutOnUpdate } from "./ddl";
+import { dropSettledGuesses, isGuess } from "../model/graph";
 import type { Cardinality, Column, Entity, ERDSchema, ReferentialActions } from "../model/types";
 
 function normalizeDbmlSingleLine(text: string): string {
@@ -104,17 +105,20 @@ export function generateDBML(schema: ERDSchema): string {
 
   const entityById = new Map<string, Entity>(schema.entities.map((e) => [e.id, e]));
   const refs: string[] = [];
-  for (const rel of schema.relations) {
+  let guesses = "";
+  for (const rel of dropSettledGuesses(schema.relations)) {
     const src = entityById.get(rel.sourceEntityId);
     const tgt = entityById.get(rel.targetEntityId);
     if (!src || !tgt) continue;
     const srcCol = src.columns.find((c) => c.id === rel.sourceColumnId);
     const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
     if (!srcCol || !tgtCol) continue;
-    refs.push(
-      `Ref: ${dbmlIdentifier(src.name)}.${dbmlIdentifier(srcCol.name)} ${refOperator(rel.cardinality)} ${dbmlIdentifier(tgt.name)}.${dbmlIdentifier(tgtCol.name)}${refSettings(rel)}`,
-    );
+    const source = `${dbmlIdentifier(src.name)}.${dbmlIdentifier(srcCol.name)}`;
+    const target = `${dbmlIdentifier(tgt.name)}.${dbmlIdentifier(tgtCol.name)}`;
+    // A guess is N:1, so its source is the child.
+    if (isGuess(rel)) guesses += `// Inferred ref (based on matching column name) left out: ${source} and ${target}\n`;
+    else refs.push(`Ref: ${source} ${refOperator(rel.cardinality)} ${target}${refSettings(rel)}`);
   }
 
-  return [...blocks, ...refs].join("\n\n") + "\n";
+  return [...blocks, ...refs].join("\n\n") + "\n" + guesses;
 }

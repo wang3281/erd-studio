@@ -1,6 +1,7 @@
 import type { AppState, Action } from "./types";
-import type { ERDSchema } from "../core/model/types";
+import type { ERDSchema, Relation } from "../core/model/types";
 import { createSchema } from "../core/model/factory";
+import { dropSettledGuesses } from "../core/model/graph";
 import { recalcEntityDimensions } from "../canvas/measure";
 import { layoutByDomain } from "../core/layout/domain";
 import { loadThemePreference } from "./preferences";
@@ -79,6 +80,14 @@ export function createInitialState(): AppState {
     history: [],
     future: [],
   };
+}
+
+/** Adds relations in place of the guesses between the same columns. */
+function addRelations(state: AppState, added: Relation[]): AppState {
+  const relations = dropSettledGuesses([...state.schema.relations, ...added]);
+  const { selection } = state;
+  const isGone = selection.type === "relation" && !relations.some(({ id }) => id === selection.relationId);
+  return { ...state, schema: { ...state.schema, relations }, selection: isGone ? { type: "none" } : selection };
 }
 
 function reduceCore(state: AppState, action: Action): AppState {
@@ -212,13 +221,7 @@ function reduceCore(state: AppState, action: Action): AppState {
     }
 
     case "ADD_RELATION":
-      return {
-        ...state,
-        schema: {
-          ...state.schema,
-          relations: [...state.schema.relations, action.relation],
-        },
-      };
+      return addRelations(state, [action.relation]);
 
     case "UPDATE_RELATION":
       return {
@@ -266,7 +269,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         schema: recalcAllEntities({
           ...state.schema,
           entities: action.schema.entities,
-          relations: action.schema.relations,
+          relations: dropSettledGuesses(action.schema.relations),
         }),
         selection: { type: "none" },
         mode: "select",
@@ -322,13 +325,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       return { ...state, aiInference: action.state };
 
     case "APPLY_AI_RELATIONS":
-      return {
-        ...state,
-        schema: {
-          ...state.schema,
-          relations: [...state.schema.relations, ...action.relations],
-        },
-      };
+      return addRelations(state, action.relations);
 
     case "SET_SCHEMA_NAME":
       return { ...state, schema: { ...state.schema, name: action.name } };

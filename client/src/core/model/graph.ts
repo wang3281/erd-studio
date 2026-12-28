@@ -32,6 +32,23 @@ export function isRelationVisible(relation: Relation, showInferredRelations: boo
   return showInferredRelations || (relation.source !== "inferred" && relation.source !== "ai");
 }
 
+/** The app made this relation from two equal column names, and nobody has drawn, edited or chosen it. */
+export function isGuess({ source, cardinality, onDelete, onUpdate }: Relation): boolean {
+  return source === "inferred" && cardinality === "N:1" && !onDelete && !onUpdate;
+}
+
+/** The two columns that a relation joins, in either direction. An id can be any text, so it is quoted. */
+function getColumnPair({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }: Relation): string {
+  return [JSON.stringify([sourceEntityId, sourceColumnId]), JSON.stringify([targetEntityId, targetColumnId])].sort().join();
+}
+
+/** Leaves out the guesses that a confirmed relation between the same two columns has settled. */
+export function dropSettledGuesses(relations: readonly Relation[]): Relation[] {
+  if (!relations.some(isGuess)) return [...relations];
+  const settled = new Set(relations.filter((relation) => !isGuess(relation)).map(getColumnPair));
+  return relations.filter((relation) => !isGuess(relation) || !settled.has(getColumnPair(relation)));
+}
+
 const tablesById = new WeakMap<readonly Entity[], ReadonlyMap<string, Entity>>();
 
 /** Built once for every list of tables, since an edit makes a new list. */
