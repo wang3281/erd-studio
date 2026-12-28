@@ -162,23 +162,41 @@ export function domainFromLabel(rawLabel: string): Domain {
 
 export const DOMAIN_SUGGESTIONS: readonly string[] = PRESETS.map((preset) => preset.label);
 
+/** All that the domain of a table depends on. */
+type NamedTable = Pick<Entity, "id" | "name" | "comment" | "domain">;
+
+/** What a table says about its domain by itself. A prefix only counts if other tables share it. */
+type OwnDomain = { domain: Domain } | { prefix: string };
+
+/** By the table object: an edit replaces only the tables it changes. */
+const ownDomains = new WeakMap<NamedTable, OwnDomain>();
+
+function getOwnDomain(entity: NamedTable): OwnDomain {
+  let own = ownDomains.get(entity);
+  if (!own) {
+    own = readOwnDomain(entity);
+    ownDomains.set(entity, own);
+  }
+  return own;
+}
+
+function readOwnDomain(entity: NamedTable): OwnDomain {
+  if (entity.domain?.trim()) return { domain: domainFromLabel(entity.domain) };
+  const tokens = tokenizeName(entity.name);
+  const preset = presetByName(tokens) ?? presetByComment(entity.comment);
+  if (preset) return { domain: toDomain(preset) };
+  return { prefix: tokens.find((token) => !PREFIX_NOISE.has(token)) ?? "" };
+}
+
 /** Map every entity id to its domain. */
-export function resolveDomains(entities: readonly Entity[]): Map<string, Domain> {
+export function resolveDomains(entities: readonly NamedTable[]): Map<string, Domain> {
   const resolved = new Map<string, Domain>();
   const unmatched: Array<{ id: string; prefix: string }> = [];
 
   for (const entity of entities) {
-    if (entity.domain?.trim()) {
-      resolved.set(entity.id, domainFromLabel(entity.domain));
-      continue;
-    }
-    const tokens = tokenizeName(entity.name);
-    const preset = presetByName(tokens) ?? presetByComment(entity.comment);
-    if (preset) {
-      resolved.set(entity.id, toDomain(preset));
-      continue;
-    }
-    unmatched.push({ id: entity.id, prefix: tokens.find((token) => !PREFIX_NOISE.has(token)) ?? "" });
+    const own = getOwnDomain(entity);
+    if ("domain" in own) resolved.set(entity.id, own.domain);
+    else unmatched.push({ id: entity.id, prefix: own.prefix });
   }
 
   const prefixCounts = new Map<string, number>();
