@@ -1,16 +1,10 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { AppProvider } from "./state/AppProvider";
-import App from "./App";
+import "./App.css";
 import "@fontsource-variable/pretendard/dynamic-subset.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 import "./styles/tokens.css";
 import "./index.css";
+import { sendStartupRequests } from "./core/startup/index";
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <AppProvider>
-      <App />
-    </AppProvider>
-  </StrictMode>,
-);
+// The page asks for this small file and for the app at the same time (vite.config.ts).
+sendStartupRequests(window.location.search);
+void import("./start");

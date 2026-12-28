@@ -13,9 +13,7 @@ import { PathBanner } from "./components/PathBanner";
 import { TableDrawer } from "./components/TableDrawer";
 import { Toolbar } from "./components/Toolbar";
 import { StatusBar } from "./components/StatusBar";
-import { DDLImportModal } from "./components/DDLImportModal";
-import { ProjectListModal } from "./components/ProjectListModal";
-import { AIInferModal } from "./components/AIInferModal";
+import { AIInferModal, DDLImportModal, ProjectListModal } from "./components/deferredDialogs";
 import { AISettingsModal } from "./components/AISettingsModal";
 import { ModalFrame } from "./components/ModalFrame";
 import { Toast, type ToastTone } from "./components/Toast";
@@ -49,7 +47,6 @@ import {
   saveSidebarPreference,
   saveThemePreference,
 } from "./state/preferences";
-import "./App.css";
 
 /** On screens this narrow the explorer floats over the canvas. Same breakpoint as in App.css. */
 const NARROW_SCREEN = "(max-width: 960px)";
