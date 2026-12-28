@@ -13,4 +13,6 @@ ERD Studio가 알파 단계에서 지원하는 배포 구성은 HTTPS reverse pr
 
 nginx 템플릿은 HSTS, 제한적인 CSP, frame 차단, content-type 보호 및 referrer/permissions 정책을 추가합니다. 외부 asset이나 analytics를 추가하기 전에 CSP를 검토하세요.
 
+템플릿은 앱의 HTML, JavaScript, CSS, SVG 파일도 압축해서 보냅니다. `/api/`의 `gzip off`는 그대로 두세요. 압축된 응답의 크기로 그 안의 비밀정보를 알아낼 수 있기 때문입니다(BREACH).
+
 저장소에는 실제 인프라 인증정보나 배포 증거가 포함되지 않습니다. 비공개 저장소를 공개하기 전에는 검증된 깨끗한 소스 트리를 새로운 공개 저장소에 squash commit으로 가져오세요. 비공개 저장소의 이력을 공개하면 안 됩니다. 공개 전에 archive에 로컬 데이터베이스, `.env` 파일, artifacts, 개인 하네스 파일 및 비밀정보가 없는지 검사하세요.

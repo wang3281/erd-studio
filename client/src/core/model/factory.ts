@@ -2,8 +2,15 @@ import type { Column, Entity, Relation, ERDSchema, Cardinality, EntityStatus, Re
 import { getHeaderHeight } from "../../canvas/constants";
 
 let counter = 0;
+let idSeparator = "-";
+
+/** A worker counts from 1 again, so its ids need something that sets them apart from those of the page. */
+export function setIdSeparator(separator: string): void {
+  idSeparator = separator;
+}
+
 function generateId(): string {
-  return `${Date.now()}-${++counter}`;
+  return `${Date.now()}${idSeparator}${++counter}`;
 }
 
 const DEFAULT_WIDTH = 220;

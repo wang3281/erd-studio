@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { runNpmAudit } from "../helpers/audit.mjs";
 import { CLIENT_DIR } from "../helpers/paths.mjs";
 import {
@@ -107,4 +108,16 @@ test("T1-F01-06: npm audit --package-lock-only --audit-level=low passes with 0 v
     `Expected 0 vulnerabilities in client/, found ${audit.total}: ${JSON.stringify(audit.counts)} (${audit.advisoryIds.join(", ")})`,
   );
   assert.equal(audit.status, 0, `Expected npm audit exit status 0 in client/, got ${audit.status}`);
+});
+
+test("T1-F01-07: the caches of client typecheck and lint follow contents and installed packages", async () => {
+  const { typecheck, build, lint } = readJson(pkgPath).scripts;
+  // tsc -b trusts file times and does not look at packages, so with a cache it misses errors.
+  assert.doesNotMatch(`${typecheck} && ${build}`, /\btsc\s+(?:-b|--build)\b/);
+  assert.match(lint, /--cache-strategy content --cache-location node_modules\//);
+  const { default: config } = await import(pathToFileURL(join(CLIENT_DIR, "eslint.config.js")).href);
+  assert.ok(config.some(({ settings }) => settings?.installedPackages), "ESLint must drop its cache after an update");
+  // The lint cache looks at one file at a time, so it would hide errors of rules that use the types of other files.
+  const parserOptions = config.map(({ languageOptions }) => languageOptions?.parserOptions);
+  assert.ok(!parserOptions.some((o) => o?.projectService || o?.project), "Type-aware ESLint rules need lint without a cache");
 });

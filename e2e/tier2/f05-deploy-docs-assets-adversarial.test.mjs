@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { gunzipSync, gzipSync } from "node:zlib";
 import {
   CLIENT_DIR,
   CLIENT_DIST_DIR,
@@ -10,6 +15,7 @@ import {
   REPO_ROOT,
 } from "../helpers/paths.mjs";
 import { getTopLevelVersion, gte, readJson } from "../helpers/semver.mjs";
+import { createTempWorkDir, removeTempDir } from "../helpers/server-harness.mjs";
 
 const nginxPath = join(DEPLOY_DIR, "nginx", "erd.conf");
 const systemdPath = join(DEPLOY_DIR, "systemd", "erd-api.service");
@@ -145,5 +151,150 @@ test("T2-F05-06: client/index.html asset hygiene and optional built client/dist 
     assert.ok(m, "Built client/dist/index.html must link favicon");
     const distAsset = join(CLIENT_DIST_DIR, m[1].replace(/^\/+/, ""));
     assert.ok(existsSync(distAsset), `Built favicon asset missing at ${distAsset}`);
+
+    // The page itself asks for the app, which main.tsx only imports, and leaves the dialogs for later.
+    const scripts = [...distHtml.matchAll(/(?:src|href)="\/(assets\/[^"]+\.js)"/g)].map((match) => match[1]);
+    const code = scripts.map((name) => readFileSync(join(CLIENT_DIST_DIR, name), "utf8")).join("\n");
+    assert.match(code, /Save a new copy with a clear project name/, "The built page must preload the app");
+    assert.doesNotMatch(code, /Paste SQL DDL here/, "The built page must not wait for the DDL dialog");
   }
+});
+
+test("T2-F05-07: deploy/nginx/erd.conf compresses static text only, and no location drops headers or catches API paths", () => {
+  const conf = stripNginxComments(readFileSync(nginxPath, "utf8"));
+  const types = [...conf.matchAll(/gzip_types\s+([^;]+);/g)].flatMap((match) => match[1].split(/\s+/));
+  // The mime.types file of the server decides which of the two types JavaScript gets.
+  for (const type of ["text/css", "application/javascript", "text/javascript", "image/svg+xml"]) {
+    assert.ok(types.includes(type), `gzip_types must list ${type}`);
+  }
+  assert.ok(!types.some((type) => type === "*" || type.includes("json")), "nginx must not compress API answers");
+  assert.match(conf, /location\s+\/api\/\s*\{\s*gzip\s+off\s*;/);
+  assert.doesNotMatch(conf, /location\s+~/, "A regular expression wins over location /api/");
+  assert.doesNotMatch(
+    conf.slice(conf.search(/\blocation\b/)),
+    /\badd_header\b/,
+    "add_header in a location drops every security header of the server",
+  );
+});
+
+test("T2-F05-08: nginx with deploy/nginx/erd.conf compresses the app, leaves API answers alone, and keeps every header", {
+  skip: spawnSync("nginx", ["-v"]).error ? "nginx is not installed" : false,
+}, async (t) => {
+  const dir = createTempWorkDir("erd-e2e-nginx-");
+  const files = {
+    "index.html": "<!doctype html><title>app</title>".padEnd(3000),
+    "favicon.svg": "<svg/>".padEnd(3000),
+    "assets/index-a1.js": "let a;".repeat(500),
+    "assets/index-a1.css": "a{top:0}".repeat(500),
+    "assets/font-a1.woff2": "font".repeat(500),
+  };
+  mkdirSync(join(dir, "www", "assets"), { recursive: true });
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, "www", name), text);
+
+  const answer = JSON.stringify({ text: "project ".repeat(500) });
+  const api = http.createServer((req, res) => {
+    const zip = req.url.endsWith("?zip");
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      ETag: '"v1"',
+      "X-Request": `${req.method} ${req.url}`,
+      ...(zip ? { "Content-Encoding": "gzip" } : {}),
+    });
+    res.end(zip ? gzipSync(answer) : answer);
+  }).listen(0, "127.0.0.1");
+  await once(api, "listening");
+
+  // Only the addresses and the TLS lines differ from the template.
+  const site = stripNginxComments(readFileSync(nginxPath, "utf8"))
+    .replace(/listen\s+(\d+)[^;]*;/g, `listen unix:${dir}/$1.sock;`)
+    .replace(/^\s*ssl_.*$/gm, "")
+    .replaceAll("ERD_DOMAIN", "erd.example.com")
+    .replace("/var/www/erd", join(dir, "www"))
+    .replaceAll("127.0.0.1:3001", `127.0.0.1:${api.address().port}`);
+  writeFileSync(join(dir, "nginx.conf"), `
+    daemon off;
+    master_process off;
+    pid nginx.pid;
+    error_log stderr;
+    events {}
+    http {
+      access_log off;
+      ${["client_body", "proxy", "fastcgi", "uwsgi", "scgi"].map((name) => `${name}_temp_path tmp-${name};`).join("\n")}
+      types {
+        text/html html;
+        text/css css;
+        application/javascript js;
+        image/svg+xml svg;
+        font/woff2 woff2;
+      }
+      ${site}
+    }
+  `);
+  const nginx = spawn("nginx", ["-p", dir, "-c", join(dir, "nginx.conf")], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  // t.after does not run when the whole test run is stopped, for example by its time limit.
+  process.once("exit", () => nginx.kill("SIGKILL"));
+  let log = "";
+  nginx.stderr.on("data", (chunk) => (log += chunk));
+  t.after(async () => {
+    if (nginx.exitCode === null && nginx.kill()) await once(nginx, "exit");
+    api.close();
+    removeTempDir(dir);
+  });
+  const socketPath = join(dir, "443.sock");
+  for (let i = 0; i < 100 && !existsSync(socketPath) && nginx.exitCode === null; i++) await sleep(50);
+  assert.ok(existsSync(socketPath) && nginx.exitCode === null, `nginx did not start: ${log}`);
+
+  const securityHeaders = [...site.matchAll(/add_header\s+(\S+)/g)].map((m) => m[1].toLowerCase());
+  assert.equal(securityHeaders.length, 6);
+  const request = async (path, { method = "GET", headers = {} } = {}) => {
+    const req = http.request({ socketPath, path, method, headers: { "Accept-Encoding": "gzip", ...headers } }).end();
+    const [res] = await once(req, "response");
+    const body = Buffer.concat(await res.toArray());
+    for (const name of securityHeaders) assert.ok(res.headers[name], `${method} ${path} lacks ${name}`);
+    return { status: res.statusCode, headers: res.headers, body };
+  };
+
+  for (const [name, text] of Object.entries(files)) {
+    const res = await request(`/${name}`);
+    assert.equal(res.status, 200, name);
+    if (name.endsWith(".woff2")) {
+      assert.equal(res.headers["content-encoding"], undefined, name);
+      assert.equal(res.body.toString(), text);
+    } else {
+      assert.equal(res.headers["content-encoding"], "gzip", name);
+      assert.equal(res.headers.vary, "Accept-Encoding", name);
+      assert.equal(gunzipSync(res.body).toString(), text);
+      const plain = await request(`/${name}`, { headers: { "Accept-Encoding": "identity" } });
+      assert.equal(plain.body.toString(), text);
+      // A load balancer in front that names itself in Via gets the small version too.
+      assert.equal((await request(`/${name}`, { headers: { Via: "1.1 proxy" } })).headers["content-encoding"], "gzip");
+    }
+    assert.equal((await request(`/${name}`, { headers: { "If-None-Match": res.headers.etag } })).status, 304, name);
+    assert.equal(
+      res.headers["cache-control"],
+      name.startsWith("assets/") ? "max-age=2592000" : name === "favicon.svg" ? "max-age=86400" : "no-cache",
+      name,
+    );
+  }
+  for (const path of ["/assets/index-old.js", "/assets/index-old", "/assets/"]) {
+    const res = await request(path);
+    assert.ok(res.status === 404 || res.status === 403, `${path} answered ${res.status}`);
+    assert.equal(res.headers["cache-control"], undefined);
+  }
+
+  for (const path of ["/api/projects", "/api/projects/shop.js", "/api/projects/a%20b.CSS", "/api/presence/logo.svg"]) {
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      const res = await request(path, { method });
+      assert.equal(res.headers["x-request"], `${method} ${path}`);
+      assert.equal(res.headers["content-encoding"], undefined);
+      assert.equal(res.headers.etag, '"v1"');
+      assert.equal(res.body.toString(), answer);
+    }
+  }
+  const zipped = await request("/api/projects/plain?zip");
+  assert.equal(zipped.headers["content-encoding"], "gzip");
+  assert.equal(zipped.headers.etag, '"v1"');
+  assert.equal(gunzipSync(zipped.body).toString(), answer, "An answer that the server compressed must pass unchanged");
 });

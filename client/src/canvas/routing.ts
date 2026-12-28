@@ -1,6 +1,6 @@
 import type { ERDSchema, Entity, Relation } from "../core/model/types";
 import { ROW_HEIGHT, getHeaderHeight } from "./constants";
-import { createObstacles, type Obstacles } from "./obstacles";
+import { countBelow, countUpTo, createObstacles, type Obstacles } from "./obstacles";
 
 /** The parts of a schema that geometry needs; also satisfied by a display projection. */
 type DiagramSchema = Pick<ERDSchema, "entities" | "relations">;
@@ -10,10 +10,18 @@ export const ENDPOINT_OFFSET_STEP = 8;
 export const EDGE_LANE_GAP = 8;
 export const LANE_OCCUPANCY_PENALTY = 60;
 
+/** After this many blocked lanes, the tables in the way are looked up for all lanes at once. */
+const MAX_LANE_CHECKS = 24;
+
 const SELF_LOOP_SIZE = 48;
 const MAX_ENDPOINT_SPREAD = ROW_HEIGHT - 8;
 
-export type Side = "left" | "right" | "top" | "bottom";
+const SIDES = ["left", "right", "top", "bottom"] as const;
+
+export type Side = (typeof SIDES)[number];
+
+/** Which way a line leaves a table on each side. */
+const OUTWARD: Record<Side, 1 | -1> = { left: -1, right: 1, top: -1, bottom: 1 };
 
 export interface Point {
   x: number;
@@ -24,6 +32,20 @@ export interface RouteResult {
   srcSide: Side;
   tgtSide: Side;
   points: Point[];
+}
+
+/** Where a line ends: a table, its index in the schema and the row of the column, or -1. */
+interface Port {
+  entity: Entity;
+  table: number;
+  row: number;
+}
+
+/** A relation whose tables both exist. */
+interface Connection {
+  relId: string;
+  source: Port;
+  target: Port;
 }
 
 /** How many lines already run in each lane, by lane number. */
@@ -74,55 +96,68 @@ export function getAllRelationRoutes(schema: DiagramSchema): Map<string, RouteRe
   const routes = new Map<string, RouteResult>();
   const occupiedLanes = createOccupiedLanes();
   const obstacles = createObstacles(schema.entities);
-  for (const rel of schema.relations) {
-    const r = getRelationRoute(rel, schema, occupiedLanes, obstacles);
-    if (r) {
-      routes.set(rel.id, r);
-      recordRouteLanes(r.points, occupiedLanes);
-    }
+  const connections = findConnections(schema, obstacles);
+  for (const connection of connections) {
+    const route = getConnectionRoute(connection, occupiedLanes, obstacles);
+    routes.set(connection.relId, route);
+    recordRouteLanes(route.points, occupiedLanes);
   }
-  applyEndpointOffsets(routes, schema, obstacles);
-  nudgeOverlappingMidSegments(routes, schema, obstacles);
+  // Lines that share a row or a lane are placed next to each other in this order.
+  connections.sort(compareIds);
+  applyEndpointOffsets(routes, schema, connections);
+  nudgeOverlappingMidSegments(routes, connections, obstacles);
   return routes;
 }
 
+function findConnections(schema: DiagramSchema, obstacles: Obstacles): Connection[] {
+  const connections: Connection[] = [];
+  for (const rel of schema.relations) {
+    const source = findPort(schema, obstacles, rel.sourceEntityId, rel.sourceColumnId);
+    const target = findPort(schema, obstacles, rel.targetEntityId, rel.targetColumnId);
+    if (source && target) connections.push({ relId: rel.id, source, target });
+  }
+  return connections;
+}
+
+function findPort({ entities }: DiagramSchema, obstacles: Obstacles, entityId: string, columnId: string): Port | null {
+  const table = obstacles.indexOf(entityId);
+  if (table < 0) return null;
+  const entity = entities[table];
+  return { entity, table, row: findRow(entity, columnId) };
+}
+
+function findRow({ columns }: Entity, columnId: string): number {
+  for (let i = 0; i < columns.length; i++) if (columns[i].id === columnId) return i;
+  return -1;
+}
+
+function compareIds(a: Connection, b: Connection): number {
+  return a.relId.localeCompare(b.relId);
+}
+
 interface EndpointRef {
-  relId: string;
+  route: RouteResult;
   which: "src" | "tgt";
-  side: Side;
 }
 
 export function applyEndpointOffsets(
   routes: Map<string, RouteResult>,
   schema: DiagramSchema,
-  obstacles: Obstacles = createObstacles(schema.entities),
+  connections: readonly Connection[] = findConnections(schema, createObstacles(schema.entities)).sort(compareIds),
 ): void {
-  const groups = new Map<string, EndpointRef[]>();
+  const groups = new Map<number, EndpointRef[]>();
+  const getKey = ({ table, row }: Port, side: Side) =>
+    ((row + 1) * SIDES.length + SIDES.indexOf(side)) * schema.entities.length + table;
 
-  for (const rel of schema.relations) {
-    const route = routes.get(rel.id);
+  for (const { relId, source, target } of connections) {
+    const route = routes.get(relId);
     if (!route) continue;
-    const srcEntity = obstacles.find(rel.sourceEntityId);
-    const tgtEntity = obstacles.find(rel.targetEntityId);
-    if (!srcEntity || !tgtEntity) continue;
-    const srcColIdx = srcEntity.columns.findIndex((c) => c.id === rel.sourceColumnId);
-    const tgtColIdx = tgtEntity.columns.findIndex((c) => c.id === rel.targetColumnId);
-
-    pushGroup(groups, endpointKey(rel.sourceEntityId, route.srcSide, srcColIdx), {
-      relId: rel.id,
-      which: "src",
-      side: route.srcSide,
-    });
-    pushGroup(groups, endpointKey(rel.targetEntityId, route.tgtSide, tgtColIdx), {
-      relId: rel.id,
-      which: "tgt",
-      side: route.tgtSide,
-    });
+    pushGroup(groups, getKey(source, route.srcSide), { route, which: "src" });
+    pushGroup(groups, getKey(target, route.tgtSide), { route, which: "tgt" });
   }
 
   for (const refs of groups.values()) {
     if (refs.length < 2) continue;
-    refs.sort((a, b) => a.relId.localeCompare(b.relId));
     const n = refs.length;
     for (let i = 0; i < n; i++) {
       const rawOffset = ENDPOINT_OFFSET_STEP * (2 * i - (n - 1));
@@ -131,83 +166,63 @@ export function applyEndpointOffsets(
         ? rawOffset * (MAX_ENDPOINT_SPREAD / rawSpread)
         : rawOffset;
       if (offset === 0) continue;
-      const ref = refs[i];
-      const route = routes.get(ref.relId);
-      if (!route) continue;
-      shiftEndpoint(route, ref.which, ref.side, offset);
+      shiftEndpoint(refs[i].route, refs[i].which, offset);
     }
   }
 }
 
-export function nudgeOverlappingMidSegments(
+function nudgeOverlappingMidSegments(
   routes: Map<string, RouteResult>,
-  schema: DiagramSchema,
-  obstacles: Obstacles = createObstacles(schema.entities),
+  connections: readonly Connection[],
+  obstacles: Obstacles,
 ): void {
-  const groups = new Map<string, Array<{ rel: Relation; route: RouteResult; segment: MiddleSegment }>>();
+  const groups = { horizontal: new Map<number, Connection[]>(), vertical: new Map<number, Connection[]>() };
 
-  for (const rel of schema.relations) {
-    if (rel.sourceEntityId === rel.targetEntityId) continue;
-    const route = routes.get(rel.id);
+  for (const connection of connections) {
+    if (connection.source.table === connection.target.table) continue;
+    const route = routes.get(connection.relId);
     if (!route) continue;
     const segment = getMiddleSegment(route.points);
-    if (!segment) continue;
-    const key = middleSegmentLaneKey(segment);
-    const group = groups.get(key);
-    const item = { rel, route, segment };
-    if (group) group.push(item);
-    else groups.set(key, [item]);
+    if (segment) pushGroup(groups[segment.orientation], Math.round(segment.position), connection);
   }
 
-  for (const group of groups.values()) {
+  for (const group of [...groups.horizontal.values(), ...groups.vertical.values()]) {
     if (group.length < 2) continue;
-    group.sort((a, b) => a.rel.id.localeCompare(b.rel.id));
     const midpoint = (group.length - 1) / 2;
 
     for (let i = 0; i < group.length; i++) {
-      const { rel, route, segment } = group[i];
+      const { relId, source, target } = group[i];
       const offset = (i - midpoint) * EDGE_LANE_GAP;
       if (offset === 0) continue;
-
-      const candidate = route.points.map((point) => ({ ...point }));
-      shiftMiddleSegment(candidate, segment, offset);
-      if (obstacles.blocks(candidate, rel.sourceEntityId, rel.targetEntityId)) continue;
-      route.points = candidate;
+      const { points } = routes.get(relId)!;
+      const { orientation, position } = getMiddleSegment(points)!;
+      moveMiddleSegment(points, orientation, position + offset);
+      if (obstacles.blocks(points, source.table, target.table)) moveMiddleSegment(points, orientation, position);
     }
   }
 }
 
-function endpointKey(entityId: string, side: Side, colIdx: number): string {
-  return `${entityId}::${side}::${colIdx}`;
-}
-
-function pushGroup(map: Map<string, EndpointRef[]>, key: string, ref: EndpointRef): void {
+function pushGroup<T>(map: Map<number, T[]>, key: number, item: T): void {
   const list = map.get(key);
-  if (list) list.push(ref);
-  else map.set(key, [ref]);
+  if (list) list.push(item);
+  else map.set(key, [item]);
 }
 
-function shiftEndpoint(route: RouteResult, which: "src" | "tgt", side: Side, offset: number): void {
-  const pts = route.points;
-  if (pts.length < 2) return;
-  const idxEnd = which === "src" ? 0 : pts.length - 1;
-  const idxStub = which === "src" ? 1 : pts.length - 2;
-  const idxBend = which === "src" ? 2 : pts.length - 3;
-  const isHorizontalSide = side === "left" || side === "right";
-  if (isHorizontalSide) {
-    const shouldShiftBend = pts[idxBend] && pts[idxBend].y === pts[idxStub].y;
-    pts[idxEnd] = { x: pts[idxEnd].x, y: pts[idxEnd].y + offset };
-    pts[idxStub] = { x: pts[idxStub].x, y: pts[idxStub].y + offset };
-    if (shouldShiftBend) {
-      pts[idxBend] = { x: pts[idxBend].x, y: pts[idxBend].y + offset };
-    }
+function shiftEndpoint({ points, srcSide, tgtSide }: RouteResult, which: "src" | "tgt", offset: number): void {
+  if (points.length < 2) return;
+  const isSource = which === "src";
+  const end = points[isSource ? 0 : points.length - 1];
+  const stub = points[isSource ? 1 : points.length - 2];
+  const bend = points[isSource ? 2 : points.length - 3];
+  const side = isSource ? srcSide : tgtSide;
+  if (side === "left" || side === "right") {
+    if (bend && bend.y === stub.y) bend.y += offset;
+    end.y += offset;
+    stub.y += offset;
   } else {
-    const shouldShiftBend = pts[idxBend] && pts[idxBend].x === pts[idxStub].x;
-    pts[idxEnd] = { x: pts[idxEnd].x + offset, y: pts[idxEnd].y };
-    pts[idxStub] = { x: pts[idxStub].x + offset, y: pts[idxStub].y };
-    if (shouldShiftBend) {
-      pts[idxBend] = { x: pts[idxBend].x + offset, y: pts[idxBend].y };
-    }
+    if (bend && bend.x === stub.x) bend.x += offset;
+    end.x += offset;
+    stub.x += offset;
   }
 }
 
@@ -217,49 +232,33 @@ export function getRelationRoute(
   occupiedLanes: OccupiedLanes = createOccupiedLanes(),
   obstacles: Obstacles = createObstacles(schema.entities),
 ): RouteResult | null {
-  const srcEntity = obstacles.find(rel.sourceEntityId);
-  const tgtEntity = obstacles.find(rel.targetEntityId);
-  if (!srcEntity || !tgtEntity) return null;
+  const [connection] = findConnections({ ...schema, relations: [rel] }, obstacles);
+  return connection ? getConnectionRoute(connection, occupiedLanes, obstacles) : null;
+}
 
-  const srcColIdx = srcEntity.columns.findIndex((c) => c.id === rel.sourceColumnId);
-  const tgtColIdx = tgtEntity.columns.findIndex((c) => c.id === rel.targetColumnId);
-
-  if (srcEntity.id === tgtEntity.id) {
-    return buildSelfRelationRoute(srcEntity, srcColIdx, tgtColIdx);
+function getConnectionRoute(
+  { source, target }: Connection,
+  occupiedLanes: OccupiedLanes,
+  obstacles: Obstacles,
+): RouteResult {
+  if (source.table === target.table) {
+    return buildSelfRelationRoute(source.entity, source.row, target.row);
   }
 
-  const primarySides = chooseSides(srcEntity, tgtEntity);
-  const primary = tryRouteWithSides(
-    srcEntity,
-    tgtEntity,
-    srcColIdx,
-    tgtColIdx,
-    obstacles,
-    primarySides.srcSide,
-    primarySides.tgtSide,
-    occupiedLanes,
-  );
+  const primarySides = chooseSides(source.entity, target.entity);
+  const primary = tryRouteWithSides(source, target, primarySides, occupiedLanes, obstacles);
   if (primary) {
     return { ...primarySides, points: primary };
   }
 
-  const secondarySides = flipSides(srcEntity, tgtEntity, primarySides.srcSide);
-  const secondary = tryRouteWithSides(
-    srcEntity,
-    tgtEntity,
-    srcColIdx,
-    tgtColIdx,
-    obstacles,
-    secondarySides.srcSide,
-    secondarySides.tgtSide,
-    occupiedLanes,
-  );
+  const secondarySides = flipSides(source.entity, target.entity, primarySides.srcSide);
+  const secondary = tryRouteWithSides(source, target, secondarySides, occupiedLanes, obstacles);
   if (secondary) {
     return { ...secondarySides, points: secondary };
   }
 
-  const srcPt = getConnectionPoint(srcEntity, srcColIdx, primarySides.srcSide);
-  const tgtPt = getConnectionPoint(tgtEntity, tgtColIdx, primarySides.tgtSide);
+  const srcPt = getConnectionPoint(source.entity, source.row, primarySides.srcSide);
+  const tgtPt = getConnectionPoint(target.entity, target.row, primarySides.tgtSide);
   return {
     ...primarySides,
     points: buildDirectRoute(srcPt, tgtPt, primarySides.srcSide, primarySides.tgtSide),
@@ -267,109 +266,125 @@ export function getRelationRoute(
 }
 
 function tryRouteWithSides(
-  srcEntity: Entity,
-  tgtEntity: Entity,
-  srcColIdx: number,
-  tgtColIdx: number,
-  obstacles: Obstacles,
-  srcSide: Side,
-  tgtSide: Side,
+  { entity: srcEntity, table: src, row: srcRow }: Port,
+  { entity: tgtEntity, table: tgt, row: tgtRow }: Port,
+  { srcSide, tgtSide }: { srcSide: Side; tgtSide: Side },
   occupiedLanes: OccupiedLanes,
+  obstacles: Obstacles,
 ): Point[] | null {
-  const srcPt = getConnectionPoint(srcEntity, srcColIdx, srcSide);
-  const tgtPt = getConnectionPoint(tgtEntity, tgtColIdx, tgtSide);
-  const direct = buildDirectRoute(srcPt, tgtPt, srcSide, tgtSide);
+  const srcPt = getConnectionPoint(srcEntity, srcRow, srcSide);
+  const tgtPt = getConnectionPoint(tgtEntity, tgtRow, tgtSide);
+  const isHorizontal = srcSide === "left" || srcSide === "right";
 
-  if (!obstacles.blocks(direct, srcEntity.id, tgtEntity.id)) {
-    return direct;
-  }
+  // `u` runs along the parts of the line that leave and arrive, `v` across them.
+  const along = isHorizontal ? obstacles.alongX : obstacles.alongY;
+  const across = isHorizontal ? obstacles.alongY : obstacles.alongX;
+  const srcU = isHorizontal ? srcPt.x : srcPt.y;
+  const srcV = isHorizontal ? srcPt.y : srcPt.x;
+  const tgtU = isHorizontal ? tgtPt.x : tgtPt.y;
+  const tgtV = isHorizontal ? tgtPt.y : tgtPt.x;
+  const leaveU = srcU + OUTWARD[srcSide] * STUB_LENGTH;
+  const arriveU = tgtU + OUTWARD[tgtSide] * STUB_LENGTH;
+  const middleU = (leaveU + arriveU) / 2;
 
-  // A detour leaves and arrives like the direct route, so it has the same first and last corner.
-  const corners: [Point, Point] = [direct[1], direct[direct.length - 2]];
-  if (
-    obstacles.blocks([srcPt, corners[0]], srcEntity.id, tgtEntity.id) ||
-    obstacles.blocks([corners[1], tgtPt], srcEntity.id, tgtEntity.id)
-  ) {
+  // A detour leaves and arrives like the direct route.
+  const srcStrip = along.getStrip(srcV);
+  const tgtStrip = along.getStrip(tgtV);
+  if (along.isBlocked(srcStrip, srcU, leaveU, src, tgt) || along.isBlocked(tgtStrip, arriveU, tgtU, src, tgt)) {
     return null;
   }
-
-  const isHorizontal = srcSide === "left" || srcSide === "right";
-  let best: { points: Point[]; cost: number; lane: number } | null = null;
-  for (const lane of obstacles.lanes(isHorizontal ? "y" : "x", corners, srcEntity.id, tgtEntity.id)) {
-    const points = isHorizontal
-      ? buildHorizontalDetour(srcPt, tgtPt, srcSide, tgtSide, lane)
-      : buildVerticalDetour(srcPt, tgtPt, srcSide, tgtSide, lane);
-    const length = polylineLength(points);
-    // The lanes that follow are at least as long, apart from rounding.
-    if (best && length > best.cost + 1) break;
-    const cost = length + LANE_OCCUPANCY_PENALTY * occupiedNeighborCount(points, occupiedLanes);
-    // Of several that cost the same, the topmost or leftmost lane is used.
-    if (best && (cost > best.cost || (cost === best.cost && lane > best.lane))) continue;
-    // Both corners reach every lane, so only the part along the lane can be blocked.
-    if (!obstacles.blocks([points[2], points[3]], srcEntity.id, tgtEntity.id)) best = { points, cost, lane };
+  if (
+    !along.isBlocked(srcStrip, leaveU, middleU, src, tgt) &&
+    !along.isBlocked(tgtStrip, middleU, arriveU, src, tgt) &&
+    !across.isBlocked(across.getStrip(middleU), srcV, tgtV, src, tgt)
+  ) {
+    return buildDirectRoute(srcPt, tgtPt, srcSide, tgtSide);
   }
-  return best?.points ?? null;
+
+  // It runs along a lane that both of its corners reach straight.
+  const { lanes } = along;
+  const fromSrc = across.findReach(across.getStrip(leaveU), srcV, src, tgt);
+  const fromTgt = across.findReach(across.getStrip(arriveU), tgtV, src, tgt);
+  const first = countUpTo(lanes, Math.max(fromSrc.min, fromTgt.min));
+  const last = countBelow(lanes, Math.min(fromSrc.max, fromTgt.max)) - 1;
+
+  const leaving = Math.abs(leaveU - srcU);
+  const alongLane = Math.abs(arriveU - leaveU);
+  const arriving = Math.abs(tgtU - arriveU);
+  const occupied = isHorizontal ? occupiedLanes.horizontal : occupiedLanes.vertical;
+
+  let best = -1;
+  let bestCost = Infinity;
+  let blockedLanes = 0;
+  let tablesInLanes: Int32Array | null = null;
+  const wayRound = (lane: number) => Math.abs(lanes[lane] - srcV) + Math.abs(lanes[lane] - tgtV);
+  let above = Math.min(Math.max(countBelow(lanes, srcV), first), last + 1);
+  let below = above - 1;
+  for (;;) {
+    while (below >= first && tablesInLanes?.[below]) below--;
+    while (above <= last && tablesInLanes?.[above]) above++;
+    if (below < first && above > last) break;
+    // Away from a corner the way round only gets longer, so take the nearer side each time.
+    const isAboveNearer = below < first || (above <= last && wayRound(above) < wayRound(below));
+    const lane = isAboveNearer ? above++ : below--;
+    const laneV = lanes[lane];
+    // Added up from end to end, because rounding can decide between two lanes.
+    const length = leaving + Math.abs(laneV - srcV) + alongLane + Math.abs(tgtV - laneV) + arriving;
+    // The lanes that follow are at least as long, apart from rounding.
+    if (length > bestCost + 1) break;
+    const cost = length + LANE_OCCUPANCY_PENALTY * countLinesNear(laneV, occupied);
+    // Of several that cost the same, the topmost or leftmost lane is used.
+    if (cost > bestCost || (cost === bestCost && lane > best)) continue;
+    // Both corners reach every lane, so only the part along the lane can be blocked.
+    if (!along.isLaneBlocked(lane, leaveU, arriveU, src, tgt)) {
+      best = lane;
+      bestCost = cost;
+    } else if (++blockedLanes === MAX_LANE_CHECKS) {
+      tablesInLanes = along.countInLanes(leaveU, arriveU, src, tgt);
+    }
+  }
+  if (best < 0) return null;
+  return isHorizontal
+    ? buildHorizontalDetour(srcPt, tgtPt, srcSide, tgtSide, lanes[best])
+    : buildVerticalDetour(srcPt, tgtPt, srcSide, tgtSide, lanes[best]);
 }
 
-function occupiedNeighborCount(points: Point[], occupiedLanes: OccupiedLanes): number {
-  const segment = getMiddleSegment(points);
-  if (!segment) return 0;
-  const lane = segment.orientation === "horizontal"
-    ? Math.round(segment.start.y / EDGE_LANE_GAP)
-    : Math.round(segment.start.x / EDGE_LANE_GAP);
-  let count = 0;
-  for (const neighbor of [lane - 1, lane, lane + 1]) {
-    count += occupiedLanes[segment.orientation].get(neighbor) ?? 0;
-  }
-  return count;
+/** How many lines run in the lane at this position or right next to it. */
+function countLinesNear(position: number, occupied: ReadonlyMap<number, number>): number {
+  const lane = Math.round(position / EDGE_LANE_GAP);
+  return (occupied.get(lane - 1) ?? 0) + (occupied.get(lane) ?? 0) + (occupied.get(lane + 1) ?? 0);
 }
 
 function recordRouteLanes(points: Point[], occupiedLanes: OccupiedLanes): void {
   const segment = getMiddleSegment(points);
   if (!segment) return;
-  const lane = segment.orientation === "horizontal"
-    ? Math.round(segment.start.y / EDGE_LANE_GAP)
-    : Math.round(segment.start.x / EDGE_LANE_GAP);
+  const lane = Math.round(segment.position / EDGE_LANE_GAP);
   const lanes = occupiedLanes[segment.orientation];
   lanes.set(lane, (lanes.get(lane) ?? 0) + 1);
 }
 
 interface MiddleSegment {
-  index: number;
-  start: Point;
-  end: Point;
   orientation: "horizontal" | "vertical";
+  /** Where it runs: its y when horizontal, its x when vertical. */
+  position: number;
 }
 
 function getMiddleSegment(points: Point[]): MiddleSegment | null {
   if (points.length < 6) return null;
-  const index = 2;
-  const start = points[index];
-  const end = points[index + 1];
-  if (!start || !end) return null;
-  if (start.y === end.y) {
-    return { index, start, end, orientation: "horizontal" };
-  }
-  if (start.x === end.x) {
-    return { index, start, end, orientation: "vertical" };
-  }
+  const start = points[2];
+  const end = points[3];
+  if (start.y === end.y) return { orientation: "horizontal", position: start.y };
+  if (start.x === end.x) return { orientation: "vertical", position: start.x };
   return null;
 }
 
-function middleSegmentLaneKey(segment: MiddleSegment): string {
-  const coord = segment.orientation === "horizontal" ? segment.start.y : segment.start.x;
-  return `${segment.orientation}:${Math.round(coord)}`;
-}
-
-function shiftMiddleSegment(points: Point[], segment: MiddleSegment, offset: number): void {
-  const start = points[segment.index];
-  const end = points[segment.index + 1];
-  if (segment.orientation === "horizontal") {
-    points[segment.index] = { x: start.x, y: start.y + offset };
-    points[segment.index + 1] = { x: end.x, y: end.y + offset };
+function moveMiddleSegment(points: Point[], orientation: MiddleSegment["orientation"], position: number): void {
+  if (orientation === "horizontal") {
+    points[2].y = position;
+    points[3].y = position;
   } else {
-    points[segment.index] = { x: start.x + offset, y: start.y };
-    points[segment.index + 1] = { x: end.x + offset, y: end.y };
+    points[2].x = position;
+    points[3].x = position;
   }
 }
 
@@ -499,14 +514,4 @@ function buildVerticalDetour(srcPt: Point, tgtPt: Point, srcSide: Side, tgtSide:
     { x: tgtPt.x, y: ty },
     tgtPt,
   ];
-}
-
-function polylineLength(points: Point[]): number {
-  let total = 0;
-
-  for (let i = 0; i < points.length - 1; i++) {
-    total += Math.abs(points[i + 1].x - points[i].x) + Math.abs(points[i + 1].y - points[i].y);
-  }
-
-  return total;
 }

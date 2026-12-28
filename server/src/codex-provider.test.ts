@@ -348,8 +348,10 @@ async function recordCodexRequests(t: TestContext, model: string | undefined, fi
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
-      if (req.method !== "POST" || !req.url?.endsWith("/responses")) {
-        res.writeHead(404, { "content-type": "application/json" }).end("{}");
+      const isResponses = req.url?.endsWith("/responses");
+      if (req.method !== "POST" || !isResponses) {
+        // Codex tries a WebSocket first. A 426 makes it use POST at once, a 404 only after 6 seconds of retries.
+        res.writeHead(isResponses ? 426 : 404, { "content-type": "application/json" }).end("{}");
         return;
       }
       const item = answers[Math.min(requests.length, answers.length - 1)];
