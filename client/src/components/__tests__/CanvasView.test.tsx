@@ -6,6 +6,7 @@ import type { AppState } from "../../state/types";
 import { useDiagram } from "../../diagram/useDiagram";
 import { CanvasView } from "../CanvasView";
 import { createColumn, createEntity, createRelation } from "../../core/model/factory";
+import type { Relation } from "../../core/model/types";
 
 function Canvas({ state }: { state: AppState }) {
   const diagram = useDiagram(state);
@@ -88,5 +89,32 @@ describe("CanvasView 빈 상태 버튼 권한", () => {
     expect(outline).toContain("<li>Table t1, 2 columns: id INT, parent_id INT</li>");
     expect(outline).toContain("<li>Table t2, 2 columns: id INT, parent_id INT. Refers to t0, t1</li>");
     expect(outline).toContain("<li>Table t3, 2 columns: id INT, parent_id INT. Refers to t2</li>");
+  });
+
+  it("counts columns and relations too, so that few tables with many columns get one piece of text each", () => {
+    const state = createInitialState();
+    const entities = Array.from({ length: 100 }, (_, i) => createEntity({
+      name: `t${i}`,
+      columns: Array.from({ length: 39 }, (_, j) => createColumn({ name: `c${j}`, type: "INT" })),
+    }));
+    const relation = createRelation({
+      sourceEntityId: entities[1].id,
+      sourceColumnId: entities[1].columns[1].id,
+      targetEntityId: entities[0].id,
+      targetColumnId: entities[0].columns[0].id,
+      cardinality: "N:1",
+    });
+    const outlineWith = (relations: Relation[]) => {
+      const html = renderCanvas({ ...state, schema: { ...state.schema, entities, relations } });
+      return html.slice(html.indexOf('aria-label="ER diagram schema contents"')).split("</nav>")[0];
+    };
+
+    const detailed = outlineWith([]);
+    expect(detailed.match(/<li>/g)).toHaveLength(4000);
+    expect(detailed).toContain("<li>Column t99.c38, INT</li>");
+
+    const compact = outlineWith([relation]);
+    expect(compact.match(/<li>/g)).toHaveLength(100);
+    expect(compact).toMatch(/<li>Table t1, 39 columns: c0 INT, .*, c38 INT\. Refers to t0<\/li>/);
   });
 });

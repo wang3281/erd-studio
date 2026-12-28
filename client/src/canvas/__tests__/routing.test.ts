@@ -261,6 +261,27 @@ describe("getRelationRoute", () => {
     expect(new Set(sourceYs).size).toBe(relations.length);
   });
 
+  it("나란히 놓이는 관계선은 목록 순서와 상관없이 id 순서를 따른다", () => {
+    const source = makeEntity("source", 80, 80);
+    // The middle parts are 0.4 px apart, which still counts as the same place.
+    const targets = [makeEntity("targetA", 519.6, 80), makeEntity("targetB", 520.4, 260)];
+    const relations = targets.map((target, i) => ({
+      ...createRelation({
+        sourceEntityId: source.id,
+        sourceColumnId: source.columns[1].id,
+        targetEntityId: target.id,
+        targetColumnId: target.columns[0].id,
+        cardinality: "N:1",
+      }),
+      id: ["second", "first"][i],
+    }));
+
+    const routes = getAllRelationRoutes({ entities: [source, ...targets], relations });
+    const [first, second] = ["first", "second"].map((id) => routes.get(id)!.points);
+    expect(first[0].y).toBeLessThan(second[0].y);
+    expect(first[2].x).toBeLessThan(second[2].x);
+  });
+
   it("겹치는 중간 관계선 lane을 entity 충돌 없이 분리한다", () => {
     const sourceA = makeEntity("sourceA", 80, 80);
     const targetA = makeEntity("targetA", 540, 80);

@@ -55,7 +55,7 @@ An empty canvas offers a seven-table e-commerce sample (`이커머스 샘플 보
 |---|---|
 | Show one business domain | Pick chips in the left sidebar. Domains are guessed from table names and comments; set `Domain` in a table's 편집 (edit) tab to override. |
 | Hide single tables | Clear their checkbox in the sidebar. |
-| Change the amount of detail | Zoom: names below 50%, keys and status columns up to 100%, every column with its type above. Or pin a level with 간략 / PK·FK / 전체. |
+| Change the amount of detail | Zoom: names below 50%, keys and status columns up to 100%, every column with its type above. Or pin a level with 간략 / PK·FK / 전체. Below about 18%, rows are too small to read, and pinned levels show names only. |
 | Focus on a table | Click it. Its details open on the right, related tables stay bright, and everything else is dimmed. |
 | Find a join path | `Shift`+click two tables, or start from 관계 흐름 (relations) in the right panel. |
 | Share the view | 공유 (share) copies the current link. Save the project to the server first, or nobody else can open it. |

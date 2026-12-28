@@ -48,7 +48,7 @@ export function blankCopyData(sql: string): string {
       const lastLine = COPY_END.exec(sql);
       if (!lastLine) break;
       end = lastLine.index + lastLine[0].length;
-      parts.push(sql.slice(done, lineEnd), sql.slice(lineEnd, end).replace(/[^\r\n]/g, " "));
+      parts.push(sql.slice(done, lineEnd), sql.slice(lineEnd, end).replace(/[^\r\n]+/g, (row) => " ".repeat(row.length)));
       done = end;
     }
     if (end < 0) break;

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useRef } from "react";
 import { useAppState, useAppDispatch } from "./state/hooks";
+import { isSameContent } from "./state/reducer";
 import { bootstrapSession, handleAuthFailEvent } from "./state/sessionBootstrap";
 import { AppHeader } from "./components/AppHeader";
 import { CanvasControls } from "./components/CanvasControls";
@@ -12,9 +13,7 @@ import { PathBanner } from "./components/PathBanner";
 import { TableDrawer } from "./components/TableDrawer";
 import { Toolbar } from "./components/Toolbar";
 import { StatusBar } from "./components/StatusBar";
-import { DDLImportModal } from "./components/DDLImportModal";
-import { ProjectListModal } from "./components/ProjectListModal";
-import { AIInferModal } from "./components/AIInferModal";
+import { AIInferModal, DDLImportModal, ProjectListModal } from "./components/deferredDialogs";
 import { AISettingsModal } from "./components/AISettingsModal";
 import { ModalFrame } from "./components/ModalFrame";
 import { Toast, type ToastTone } from "./components/Toast";
@@ -48,7 +47,6 @@ import {
   saveSidebarPreference,
   saveThemePreference,
 } from "./state/preferences";
-import "./App.css";
 
 /** On screens this narrow the explorer floats over the canvas. Same breakpoint as in App.css. */
 const NARROW_SCREEN = "(max-width: 960px)";
@@ -376,7 +374,7 @@ function AppInner() {
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
       await saveProject(snapshot);
-      const unchanged = schemaRef.current === snapshot;
+      const unchanged = isSameContent(schemaRef.current, snapshot);
       dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
       if (documentGenerationRef.current === docGen && unchanged) {
         showToast("Saved", "success");
@@ -422,7 +420,7 @@ function AppInner() {
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
       await saveProject({ ...snapshot, name }, { createOnly: true });
-      const unchanged = schemaRef.current === snapshot;
+      const unchanged = isSameContent(schemaRef.current, snapshot);
       dispatch({ type: "MARK_SAVED", savedSchema: snapshot, name, documentGeneration: docGen });
       if (documentGenerationRef.current === docGen) {
         if (unchanged) {
@@ -581,7 +579,7 @@ function AppInner() {
       saveProject(snapshot)
         .then(
           () => {
-            const unchanged = schemaRef.current === snapshot;
+            const unchanged = isSameContent(schemaRef.current, snapshot);
             dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
             if (documentGenerationRef.current === docGen && unchanged) {
               showToast("Auto-saved", "info");

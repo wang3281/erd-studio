@@ -36,6 +36,8 @@ interface ToolbarButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   tooltip: string;
   shortcut?: string;
   active?: boolean;
+  /** Turns the icon into a spinner. */
+  busy?: boolean;
 }
 
 function ToolbarButton({
@@ -44,6 +46,7 @@ function ToolbarButton({
   tooltip,
   shortcut,
   active,
+  busy,
   className,
   ...buttonProps
 }: ToolbarButtonProps) {
@@ -51,10 +54,10 @@ function ToolbarButton({
 
   return (
     <Tooltip label={tooltip} shortcut={shortcut}>
-      <button {...buttonProps} className={classes} aria-label={label} aria-pressed={active === undefined ? undefined : active}>
+      <button {...buttonProps} className={classes} aria-label={label} aria-pressed={active === undefined ? undefined : active} aria-busy={busy}>
         {icon ? (
           <ToolbarIcon>
-            <Icon name={icon} />
+            {busy ? <span className="ai-spinner" /> : <Icon name={icon} />}
           </ToolbarIcon>
         ) : null}
         <span>{label}</span>
@@ -81,6 +84,7 @@ export function Toolbar({
     ? "Checking saved-project server"
     : "Unavailable offline — export JSON to keep this draft";
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [creatingImage, setCreatingImage] = useState(false);
   const [exportMenuPosition, setExportMenuPosition] = useState({ top: 0, left: 0 });
   const exportRef = useRef<HTMLDivElement>(null);
 
@@ -225,15 +229,26 @@ export function Toolbar({
   };
 
   const handleExportPNG = async () => {
-    const blob = await exportToImage(state.schema, state.theme, state.view.notation);
-    if (!blob) return;
+    if (creatingImage) return;
+    // The page stays usable while the image is created, so the focus cannot wait for it.
+    closeExportMenuAndRestoreFocus();
+    if (state.schema.entities.length === 0) {
+      onNotify?.("The diagram is empty, so there is no image to export", "warning");
+      return;
+    }
+    setCreatingImage(true);
+    const blob = await exportToImage(state.schema, state.theme, state.view.notation).catch(() => null);
+    setCreatingImage(false);
+    if (!blob) {
+      onNotify?.("Failed to create the PNG image", "danger");
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = `${state.schema.name || "erd"}.png`;
     anchor.click();
     URL.revokeObjectURL(url);
-    closeExportMenuAndRestoreFocus();
   };
 
   const handleImport = () => {
@@ -439,14 +454,17 @@ export function Toolbar({
         <ToolbarButton
           icon="export"
           label="Export"
-          tooltip="Download the current diagram"
+          tooltip={creatingImage ? "Creating the PNG image…" : "Download the current diagram"}
+          busy={creatingImage}
           onClick={() => setShowExportMenu((open) => !open)}
           aria-expanded={showExportMenu}
           aria-haspopup="menu"
         />
         {showExportMenu && (
           <div className="export-menu" role="menu" aria-label="Export options" style={exportMenuPosition}>
-            <button onClick={handleExportPNG} role="menuitem">PNG (.png)</button>
+            <button onClick={() => void handleExportPNG()} role="menuitem" aria-disabled={creatingImage}>
+              {creatingImage ? "Creating PNG…" : "PNG (.png)"}
+            </button>
             <button onClick={handleExportJSON} role="menuitem">JSON (.json)</button>
             <button onClick={() => handleExportDDL("postgresql")} role="menuitem">DDL - PostgreSQL (.sql)</button>
             <button onClick={() => handleExportDDL("mysql")} role="menuitem">DDL - MySQL (.sql)</button>

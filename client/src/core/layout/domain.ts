@@ -35,7 +35,12 @@ export function layoutByDomain(
   groups.forEach((group, index) => {
     for (const entity of group.entities) clusterOf.set(entity.id, index);
   });
-  const clusters = groups.map((group) => layoutCluster(group.entities, relations));
+  const innerRelations = groups.map((): Relation[] => []);
+  for (const relation of relations) {
+    const cluster = clusterOf.get(relation.sourceEntityId);
+    if (cluster !== undefined && cluster === clusterOf.get(relation.targetEntityId)) innerRelations[cluster].push(relation);
+  }
+  const clusters = groups.map((group, index) => layoutCluster(group.entities, innerRelations[index]));
   const placed = new Map<string, { x: number; y: number }>();
 
   const framed = clusters.map((cluster) => ({
@@ -73,6 +78,7 @@ function packShelves(boxes: ReadonlyArray<{ width: number; height: number }>): A
     let y = 0;
     let shelfHeight = 0;
     let usedWidth = 0;
+    let size = 0;
     for (const box of boxes) {
       if (x > 0 && x + box.width > limit) {
         x = 0;
@@ -82,9 +88,11 @@ function packShelves(boxes: ReadonlyArray<{ width: number; height: number }>): A
       corners.push({ x, y });
       usedWidth = Math.max(usedWidth, x + box.width);
       shelfHeight = Math.max(shelfHeight, box.height);
+      size = Math.max(usedWidth / TARGET_ASPECT, y + shelfHeight);
+      // More boxes never make it smaller, so this width has already lost.
+      if (size >= bestSize) break;
       x += box.width + GROUP_GAP;
     }
-    const size = Math.max(usedWidth / TARGET_ASPECT, y + shelfHeight);
     if (size < bestSize) {
       best = corners;
       bestSize = size;
@@ -136,28 +144,29 @@ function orderByAffinity(
   relations: Relation[],
   clusterOf: ReadonlyMap<string, number>,
 ): number[] {
-  const links = Array.from({ length: count }, () => new Array<number>(count).fill(0));
+  /** For each cluster, the one at the other end of each of its links. */
+  const links = Array.from({ length: count }, (): number[] => []);
   for (const relation of relations) {
     const a = clusterOf.get(relation.sourceEntityId);
     const b = clusterOf.get(relation.targetEntityId);
     if (a === undefined || b === undefined || a === b) continue;
-    links[a][b] += 1;
-    links[b][a] += 1;
+    links[a].push(b);
+    links[b].push(a);
   }
 
-  const remaining = new Set(Array.from({ length: count }, (_, index) => index));
+  const remaining = new Set(links.keys());
   const order: number[] = [];
-  const score = links.map((row) => row.reduce((sum, value) => sum + value, 0));
+  const score = links.map((others) => others.length);
   while (remaining.size > 0) {
     let best = -1;
     for (const index of remaining) {
       if (best === -1 || score[index] > score[best]) best = index;
     }
     remaining.delete(best);
+    // All links count for the first cluster, only those to placed clusters for the others.
+    if (order.length === 0) score.fill(0);
     order.push(best);
-    for (const index of remaining) {
-      score[index] = order.reduce((sum, placedIndex) => sum + links[index][placedIndex], 0);
-    }
+    for (const index of links[best]) score[index] += 1;
   }
   return order;
 }

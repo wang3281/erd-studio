@@ -1,4 +1,4 @@
-import type { ERDSchema, Relation } from "./types";
+import type { Entity, ERDSchema, Relation } from "./types";
 
 /**
  * Direction and reachability over relations.
@@ -18,12 +18,30 @@ export interface RelationFlow {
 
 type GraphSchema = Pick<ERDSchema, "entities" | "relations">;
 
+/** Enough to walk from table to table, which does not look at the direction of a relation. */
+export interface TableGraph {
+  entities: readonly Pick<Entity, "id">[];
+  relations: Relation[];
+}
+
 export interface RelationVisibility {
   showInferredRelations?: boolean;
 }
 
 export function isRelationVisible(relation: Relation, showInferredRelations: boolean): boolean {
   return showInferredRelations || (relation.source !== "inferred" && relation.source !== "ai");
+}
+
+const tablesById = new WeakMap<readonly Entity[], ReadonlyMap<string, Entity>>();
+
+/** Built once for every list of tables, since an edit makes a new list. */
+export function getTablesById(entities: readonly Entity[]): ReadonlyMap<string, Entity> {
+  let byId = tablesById.get(entities);
+  if (!byId) {
+    byId = new Map(entities.map((entity) => [entity.id, entity]));
+    tablesById.set(entities, byId);
+  }
+  return byId;
 }
 
 export function getRelationFlow(relation: Relation, schema?: GraphSchema): RelationFlow {
@@ -52,8 +70,8 @@ export function getRelationFlow(relation: Relation, schema?: GraphSchema): Relat
       // can go either way, so look at which column is the FK. Without that mark,
       // the end that is a primary key is the one referred to.
       if (relation.source !== "manual") return { ...asTargetParent, label: "1 : 1" };
-      const column = (entityId: string, columnId: string) => schema?.entities
-        .find((entity) => entity.id === entityId)?.columns
+      const tables = schema && getTablesById(schema.entities);
+      const column = (entityId: string, columnId: string) => tables?.get(entityId)?.columns
         .find((candidate) => candidate.id === columnId);
       const target = column(relation.targetEntityId, relation.targetColumnId);
       const source = column(relation.sourceEntityId, relation.sourceColumnId);
@@ -99,7 +117,7 @@ export interface Subgraph {
   relationIds: Set<string>;
 }
 
-function buildAdjacency(schema: GraphSchema, showInferredRelations: boolean) {
+function buildAdjacency(schema: TableGraph, showInferredRelations: boolean) {
   const adjacency = new Map<string, Array<{ relationId: string; otherId: string }>>();
   const entityIds = new Set(schema.entities.map((entity) => entity.id));
   const push = (from: string, relationId: string, otherId: string) => {
@@ -120,7 +138,7 @@ function buildAdjacency(schema: GraphSchema, showInferredRelations: boolean) {
 
 /** Tables within `depth` hops of a table, and the relations walked to reach them. */
 export function getNeighborhood(
-  schema: GraphSchema,
+  schema: TableGraph,
   entityId: string,
   depth: number,
   { showInferredRelations = true }: RelationVisibility = {},
@@ -152,7 +170,7 @@ export interface JoinPath extends Subgraph {
 
 /** Fewest-join path between two tables, ignoring relation direction. Null when unconnected. */
 export function findJoinPath(
-  schema: GraphSchema,
+  schema: TableGraph,
   fromId: string,
   toId: string,
   { showInferredRelations = true }: RelationVisibility = {},
