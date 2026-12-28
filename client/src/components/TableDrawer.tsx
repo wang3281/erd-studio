@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SQLDialect } from "../core/generator/ddl";
 import type { Column, Entity } from "../core/model/types";
-import { getTableLinks, type TableLink } from "../core/model/graph";
+import { getTableLinks, getTablesById, type TableLink } from "../core/model/graph";
 import { MAX_FOCUS_DEPTH } from "../core/share/viewUrl";
 import { getColors } from "../canvas/constants";
 import { useAppDispatch, useAppState } from "../state/hooks";
@@ -148,7 +148,9 @@ function TableDetails({
       >
         {tab === "columns" && <ColumnList columns={entity.columns} selectedColumnId={selectedColumnId} />}
         {tab === "flow" && <RelationFlowPanel entity={entity} onSelectTable={onSelectTable} onStartPath={onStartPath} />}
-        {tab === "edit" && <div lang="en"><EntityEditor entityId={entity.id} /></div>}
+        {tab === "edit" && (
+          <div lang="en"><EntityEditor entity={entity} canEdit={isEditor} domainLabel={domain?.label} /></div>
+        )}
       </div>
 
       {tab !== "edit" && (
@@ -179,7 +181,12 @@ function TableDetails({
   );
 }
 
-function ColumnList({ columns, selectedColumnId }: { columns: Column[]; selectedColumnId: string | null }) {
+// The lists below are memoized because the drawer renders again with every step of the camera.
+
+const ColumnList = memo(function ColumnList({ columns, selectedColumnId }: {
+  columns: Column[];
+  selectedColumnId: string | null;
+}) {
   const selectedRef = useRef<HTMLLIElement>(null);
   useEffect(() => {
     selectedRef.current?.scrollIntoView({ block: "nearest" });
@@ -208,7 +215,7 @@ function ColumnList({ columns, selectedColumnId }: { columns: Column[]; selected
       })}
     </ul>
   );
-}
+});
 
 function RelationFlowPanel({
   entity,
@@ -219,9 +226,12 @@ function RelationFlowPanel({
   onSelectTable: (entityId: string) => void;
   onStartPath: (entityId: string) => void;
 }) {
-  const { schema, view, ui } = useAppState();
+  const { schema: { entities, relations }, view, ui: { showInferredRelations } } = useAppState();
   const dispatch = useAppDispatch();
-  const { upstream, downstream } = getTableLinks(schema, entity.id, { showInferredRelations: ui.showInferredRelations });
+  const { upstream, downstream } = useMemo(
+    () => getTableLinks({ entities, relations }, entity.id, { showInferredRelations }),
+    [entities, relations, entity.id, showInferredRelations],
+  );
   const depths = Array.from({ length: MAX_FOCUS_DEPTH }, (_, index) => index + 1);
 
   return (
@@ -239,8 +249,8 @@ function RelationFlowPanel({
           </button>
         ))}
       </div>
-      <LinkList title="부모 테이블" hint="이 테이블이 참조하는 곳 (Upstream)" links={upstream} onSelectTable={onSelectTable} />
-      <LinkList title="자식 테이블" hint="이 테이블을 참조하는 곳 (Downstream)" links={downstream} onSelectTable={onSelectTable} />
+      <LinkList title="부모 테이블" hint="이 테이블이 참조하는 곳 (Upstream)" entities={entities} links={upstream} onSelectTable={onSelectTable} />
+      <LinkList title="자식 테이블" hint="이 테이블을 참조하는 곳 (Downstream)" entities={entities} links={downstream} onSelectTable={onSelectTable} />
       <button type="button" className="path-start" onClick={() => onStartPath(entity.id)}>
         <Icon name="path" />여기서 조인 경로 찾기
       </button>
@@ -249,15 +259,16 @@ function RelationFlowPanel({
   );
 }
 
-function LinkList({ title, hint, links, onSelectTable }: {
+const LinkList = memo(function LinkList({ title, hint, entities, links, onSelectTable }: {
   title: string;
   hint: string;
+  entities: Entity[];
   links: TableLink[];
   onSelectTable: (entityId: string) => void;
 }) {
-  const { schema } = useAppState();
+  const tables = getTablesById(entities);
   const describe = (entityId: string, columnId: string) => {
-    const entity = schema.entities.find((candidate) => candidate.id === entityId);
+    const entity = tables.get(entityId);
     return { entity, column: entity?.columns.find((candidate) => candidate.id === columnId)?.name ?? "?" };
   };
 
@@ -272,7 +283,7 @@ function LinkList({ title, hint, links, onSelectTable }: {
           {links.map(({ relation, flow, entityId }) => {
             const child = describe(flow.childEntityId, flow.childColumnId);
             const parent = describe(flow.parentEntityId, flow.parentColumnId);
-            const target = schema.entities.find((candidate) => candidate.id === entityId);
+            const target = tables.get(entityId);
             return (
               <li key={relation.id}>
                 <button type="button" onClick={() => onSelectTable(entityId)}>
@@ -292,4 +303,4 @@ function LinkList({ title, hint, links, onSelectTable }: {
       )}
     </section>
   );
-}
+});

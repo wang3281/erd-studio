@@ -1,5 +1,6 @@
 import { MAX_DOMAIN_LENGTH } from "../model/domains";
 import { REFERENTIAL_ACTIONS } from "../model/types";
+import { createProjectChange } from "./projectChange";
 import type {
   Cardinality, Column, ERDSchema, Entity, EntityStatus, ReferentialAction, Relation,
 } from "../model/types";
@@ -67,6 +68,16 @@ export class StorageConflictError extends Error {
 
 const loadedProjectVersions = new Map<string, string>();
 const listedProjectVersions = new Map<string, string>();
+/** What the server has of the project that was opened or saved last. A save then sends only what changed. */
+let storedProject: { name: string; validator: string; lists: Pick<ERDSchema, "entities" | "relations"> } | null = null;
+
+/**
+ * After this many failed changes in a row, every save sends the whole project until
+ * the page is loaded again. An older server does not know PATCH, and a proxy or
+ * firewall may not let it through.
+ */
+const MAX_FAILED_CHANGES = 2;
+let failedChanges = 0;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -193,6 +204,9 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
   const validator = validatorFromResponse(res, data);
   if (validator) {
     loadedProjectVersions.set(name, validator);
+    // Not the sanitized lists, because what they left out is still on the server.
+    const { entities, relations = [] } = schema as ERDSchema;
+    storedProject = { name, validator, lists: { entities, relations } };
     if (listedProjectVersions.has(name)) {
       listedProjectVersions.set(name, validator);
     }
@@ -200,6 +214,20 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
     loadedProjectVersions.delete(name);
   }
   return sanitizedSchema;
+}
+
+/** The answer to a change, or null if the whole project should be sent instead. */
+async function sendChange(path: string, headers: Headers, body: string): Promise<Response | null> {
+  failedChanges++;
+  const res = await request(path, { method: "PATCH", headers, body });
+  // Errors that a PUT would get as well.
+  if (res.ok || res.status === 401 || res.status === 409 || res.status === 413) {
+    failedChanges = 0;
+    return res;
+  }
+  // The database is busy, or a gateway gave up although the server may have stored
+  // the change. Another request would only wait again, or report a conflict with it.
+  return res.status >= 502 ? res : null;
 }
 
 export async function saveProject(schema: ERDSchema, options?: SaveProjectOptions): Promise<void> {
@@ -212,11 +240,20 @@ export async function saveProject(schema: ERDSchema, options?: SaveProjectOption
     headers.set("If-None-Match", "*");
   }
 
-  const res = await request(`/api/projects/${encodeURIComponent(schema.name)}`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify({ schema, expectedUpdatedAt }),
-  });
+  const path = `/api/projects/${encodeURIComponent(schema.name)}`;
+  const schemaJson = JSON.stringify(schema);
+  const pendingChange = failedChanges < MAX_FAILED_CHANGES
+    && storedProject?.name === schema.name && storedProject.validator === expectedUpdatedAt
+    ? createProjectChange(storedProject.lists, schema, schemaJson)
+    : null;
+  // Unless this save succeeds, the next one sends the whole project.
+  storedProject = null;
+  const change = await pendingChange;
+  let res = change && await sendChange(path, headers, change);
+  if (!res) {
+    const expected = expectedUpdatedAt ? `,"expectedUpdatedAt":${JSON.stringify(expectedUpdatedAt)}` : "";
+    res = await request(path, { method: "PUT", headers, body: `{"schema":${schemaJson}${expected}}` });
+  }
   if (res.status === 401) throw new StorageAuthError();
   if (res.status === 409) {
     const data = (await res.json().catch(() => null)) as {
@@ -239,6 +276,7 @@ export async function saveProject(schema: ERDSchema, options?: SaveProjectOption
   const validator = validatorFromResponse(res, data);
   if (validator) {
     loadedProjectVersions.set(schema.name, validator);
+    storedProject = { name: schema.name, validator, lists: schema };
     if (listedProjectVersions.has(schema.name)) {
       listedProjectVersions.set(schema.name, validator);
     }
@@ -435,8 +473,27 @@ function validateSchemaStructure(value: unknown, { limitSize }: { limitSize: boo
   return null;
 }
 
+function isSameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  let count = 0;
+  for (const key in b) {
+    if (!isSameData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
+    count++;
+  }
+  return Object.keys(a).length === count;
+}
+
+/** Prefers the object that was read, so that a save can tell that the server already has it. */
+function keepIfClean<T extends object>(read: T, sanitized: T): T {
+  return isSameData(read, sanitized) ? read : sanitized;
+}
+
 function sanitizeSchema(schema: ERDSchema): ERDSchema {
-  const entities = Array.isArray(schema.entities) ? schema.entities.map(sanitizeEntity) : [];
+  const entities = Array.isArray(schema.entities)
+    ? schema.entities.map((entity) => keepIfClean(entity, sanitizeEntity(entity)))
+    : [];
   const columnIdsByEntity = new Map(entities.map((entity) => [
     entity.id,
     new Set(entity.columns.map((column) => column.id)),
@@ -448,7 +505,7 @@ function sanitizeSchema(schema: ERDSchema): ERDSchema {
       const sourceColumns = columnIdsByEntity.get(relation.sourceEntityId);
       const targetColumns = columnIdsByEntity.get(relation.targetEntityId);
       if (sourceColumns?.has(relation.sourceColumnId) === true && targetColumns?.has(relation.targetColumnId) === true) {
-        relations.push(sanitizeRelation(relation));
+        relations.push(keepIfClean(relation, sanitizeRelation(relation)));
       }
     }
   }

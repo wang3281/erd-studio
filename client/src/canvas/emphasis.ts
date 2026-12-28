@@ -1,6 +1,5 @@
-import type { ERDSchema } from "../core/model/types";
 import type { Domain } from "../core/model/domains";
-import { findJoinPath, getNeighborhood, isRelationVisible, type JoinPath } from "../core/model/graph";
+import { findJoinPath, getNeighborhood, isRelationVisible, type JoinPath, type TableGraph } from "../core/model/graph";
 import type { Selection } from "../state/types";
 
 /**
@@ -14,7 +13,7 @@ export interface Emphasis {
 }
 
 export interface EmphasisInput {
-  schema: Pick<ERDSchema, "entities" | "relations">;
+  schema: TableGraph;
   selection: Selection;
   depth: number;
   path: { fromId: string; toId: string | null } | null;

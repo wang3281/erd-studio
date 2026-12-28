@@ -42,6 +42,15 @@ const RELATION_PIN_MIN_ZOOM = 0.6;
 /** Text never gets smaller than this; what no longer fits is dropped instead. */
 const MIN_ROW_FONT = 9;
 const MIN_OVERVIEW_FONT = 10;
+/**
+ * Rows less tall than this on screen, in pixels, are left out. It is the height of a small letter at
+ * MIN_ROW_FONT, so below it every line of text covers part of the next one.
+ */
+const MIN_READABLE_ROW = 5;
+/** A card without its rows can be taller than the screen, so its name keeps to this many pixels at the top. */
+const MAX_NAME_AREA = 48;
+/** While the top of such a card is above this line, the name waits here, just below the canvas controls. */
+const NAME_EDGE = 48;
 /** Cards narrower than this on screen show no text. */
 const MIN_OVERVIEW_TEXT_WIDTH = 34;
 const OVERVIEW_LINE_HEIGHT = 1.08;
@@ -133,7 +142,10 @@ export function render(
   // 호출부(CanvasView)가 hitTest와 공유하는 캐시를 주입하면 재계산을 생략한다.
   const routes = precomputedRoutes ?? getAllRelationRoutes(schema);
 
-  const { emphasis, focusIds, level } = view;
+  const { emphasis, focusIds } = view;
+  // A level that does not follow the zoom asks for rows even where they are too small. The card keeps its size.
+  const withoutRows = view.level !== "overview" && ROW_HEIGHT * viewport.zoom < MIN_READABLE_ROW;
+  const level = withoutRows ? "overview" : view.level;
   for (const box of view.domainBoxes) drawDomainBox(ctx, box, viewport, view.theme);
 
   // Layer 2: entity backgrounds (boxes, shadows, borders, header fills)
@@ -200,11 +212,14 @@ export function render(
     highlightedColumns.add(`${rel.targetEntityId}:${rel.targetColumnId}`);
   }
   for (const entity of visibleEntities) {
-    withAlpha(ctx, entityAlpha(entity), () =>
-      drawEntityForeground(ctx, entity, viewport, level, colors, highlightedColumns));
-    if (entity.id === view.pickedColumn?.entityId) {
-      outlineColumn(ctx, entity, view.pickedColumn.columnId, viewport, colors);
-    }
+    const pickedColumnId = entity.id === view.pickedColumn?.entityId ? view.pickedColumn.columnId : undefined;
+    // Without rows the frame can lie where the name is, so the name goes on top of it.
+    if (pickedColumnId && withoutRows) outlineColumn(ctx, entity, pickedColumnId, viewport, colors);
+    withAlpha(ctx, entityAlpha(entity), () => {
+      if (withoutRows) drawEntityOverview(ctx, entity, viewport, colors, MAX_NAME_AREA);
+      else drawEntityForeground(ctx, entity, viewport, level, colors, highlightedColumns);
+    });
+    if (pickedColumnId && !withoutRows) outlineColumn(ctx, entity, pickedColumnId, viewport, colors);
   }
 
   // Layer 5: cardinality badges and endpoint names
@@ -657,10 +672,13 @@ function drawEntityOverview(
   entity: DisplayEntity,
   vp: Viewport,
   colors: ColorScheme,
+  maxHeight = Infinity,
 ): void {
-  const { x: sx, y: sy } = worldToScreen(vp, entity.position.x, entity.position.y);
+  const { x: sx, y: cardTop } = worldToScreen(vp, entity.position.x, entity.position.y);
   const w = entity.width * vp.zoom;
-  const h = entity.height * vp.zoom;
+  const h = Math.min(entity.height * vp.zoom, maxHeight);
+  // Not lower than the end of the card. Without a limit this is always the top of the card.
+  const sy = Math.max(cardTop, Math.min(NAME_EDGE, cardTop + (entity.height * vp.zoom - h)));
   if (w < MIN_OVERVIEW_TEXT_WIDTH) return;
 
   const pad = Math.max(3, ENTITY_PADDING * vp.zoom);

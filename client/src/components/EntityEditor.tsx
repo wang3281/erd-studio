@@ -1,23 +1,26 @@
-import { useId, useState } from "react";
-import { useAppState, useAppDispatch } from "../state/hooks";
+import { memo, useId, useState } from "react";
+import { useAppDispatch } from "../state/hooks";
+import type { Column, Entity } from "../core/model/types";
 import { createColumn } from "../core/model/factory";
-import { DOMAIN_SUGGESTIONS, MAX_DOMAIN_LENGTH, resolveDomains } from "../core/model/domains";
+import { DOMAIN_SUGGESTIONS, MAX_DOMAIN_LENGTH } from "../core/model/domains";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { COLORS } from "../canvas/constants";
 import { MAX_COLUMNS_PER_ENTITY } from "../core/storage/index";
 
-export function EntityEditor({ entityId }: { entityId: string }) {
-  const state = useAppState();
+interface EntityEditorProps {
+  entity: Entity;
+  canEdit: boolean;
+  /** Label of the domain the table has now. */
+  domainLabel: string | undefined;
+}
+
+/** Takes what it shows as props, because the app state also changes with every step of the camera. */
+export const EntityEditor = memo(function EntityEditor({ entity, canEdit, domainLabel }: EntityEditorProps) {
+  const entityId = entity.id;
   const dispatch = useAppDispatch();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [columnSearch, setColumnSearch] = useState({ entityId, value: "" });
   const domainListId = useId();
-  const entity = state.schema.entities.find((e) => e.id === entityId);
-
-  if (!entity) return null;
-  const autoDomain = resolveDomains(state.schema.entities.map((item) =>
-    item.id === entityId ? { ...item, domain: undefined } : item)).get(entityId)?.label;
-  const canEdit = state.isEditor;
   const columnQuery = columnSearch.entityId === entityId ? columnSearch.value : "";
   const normalizedQuery = columnQuery.trim().toLocaleLowerCase();
   const filteredColumns = normalizedQuery
@@ -66,7 +69,7 @@ export function EntityEditor({ entityId }: { entityId: string }) {
           Domain (도메인)
           <input
             value={entity.domain ?? ""}
-            placeholder={`자동: ${autoDomain}`}
+            placeholder={entity.domain ? undefined : `자동: ${domainLabel}`}
             maxLength={MAX_DOMAIN_LENGTH}
             list={domainListId}
             onChange={(e) => dispatch({ type: "UPDATE_ENTITY", entityId, changes: { domain: e.target.value || undefined } })}
@@ -108,65 +111,7 @@ export function EntityEditor({ entityId }: { entityId: string }) {
 
         <h4>Columns</h4>
         {filteredColumns.map((col) => (
-          <div key={col.id} className="column-editor-block">
-            <div className="column-row">
-              <input
-                value={col.name}
-                placeholder="name"
-                aria-label={`${col.name || "column"} name`}
-                onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { name: e.target.value } })}
-              />
-              <input
-                value={col.type}
-                placeholder="type"
-                aria-label={`${col.name || "column"} type`}
-                onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { type: e.target.value } })}
-              />
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={col.isPrimaryKey}
-                  onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { isPrimaryKey: e.target.checked } })}
-                />
-                PK
-              </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={!col.nullable}
-                  onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { nullable: !e.target.checked } })}
-                />
-                NN
-              </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={!!col.isUnique}
-                  onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { isUnique: e.target.checked } })}
-                />
-                UQ
-              </label>
-              <label className="checkbox-label" title="Auto increment">
-                <input
-                  type="checkbox"
-                  checked={!!col.isAutoIncrement}
-                  onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { isAutoIncrement: e.target.checked } })}
-                />
-                AI
-              </label>
-              <button className="btn-danger" onClick={() => dispatch({ type: "DELETE_COLUMN", entityId, columnId: col.id })} aria-label={`Delete column ${col.name || "untitled"}`}>
-                x
-              </button>
-            </div>
-            <div className="column-comment-row">
-              <input
-                value={col.comment ?? ""}
-                placeholder="논리명 (comment)"
-                aria-label={`${col.name || "column"} comment`}
-                onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { comment: e.target.value || undefined } })}
-              />
-            </div>
-          </div>
+          <ColumnFields key={col.id} entityId={entityId} col={col} />
         ))}
         {filteredColumns.length === 0 && (
           <p className="column-search-empty">No matching columns.</p>
@@ -207,4 +152,70 @@ export function EntityEditor({ entityId }: { entityId: string }) {
       />
     </>
   );
-}
+});
+
+/** Most letters typed change one column, and a table can have hundreds. */
+const ColumnFields = memo(function ColumnFields({ entityId, col }: { entityId: string; col: Column }) {
+  const dispatch = useAppDispatch();
+  return (
+    <div className="column-editor-block">
+      <div className="column-row">
+        <input
+          value={col.name}
+          placeholder="name"
+          aria-label={`${col.name || "column"} name`}
+          onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { name: e.target.value } })}
+        />
+        <input
+          value={col.type}
+          placeholder="type"
+          aria-label={`${col.name || "column"} type`}
+          onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { type: e.target.value } })}
+        />
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={col.isPrimaryKey}
+            onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { isPrimaryKey: e.target.checked } })}
+          />
+          PK
+        </label>
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={!col.nullable}
+            onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { nullable: !e.target.checked } })}
+          />
+          NN
+        </label>
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={!!col.isUnique}
+            onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { isUnique: e.target.checked } })}
+          />
+          UQ
+        </label>
+        <label className="checkbox-label" title="Auto increment">
+          <input
+            type="checkbox"
+            checked={!!col.isAutoIncrement}
+            onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { isAutoIncrement: e.target.checked } })}
+          />
+          AI
+        </label>
+        <button className="btn-danger" onClick={() => dispatch({ type: "DELETE_COLUMN", entityId, columnId: col.id })} aria-label={`Delete column ${col.name || "untitled"}`}>
+          x
+        </button>
+      </div>
+      <div className="column-comment-row">
+        <input
+          value={col.comment ?? ""}
+          placeholder="논리명 (comment)"
+          aria-label={`${col.name || "column"} comment`}
+          onChange={(e) => dispatch({ type: "UPDATE_COLUMN", entityId, columnId: col.id, changes: { comment: e.target.value || undefined } })}
+        />
+      </div>
+    </div>
+  );
+});
