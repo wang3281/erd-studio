@@ -300,6 +300,19 @@ describe("storage", () => {
     expect(cleaned.relations[0]).not.toHaveProperty("onDelete");
   });
 
+  it("importFromJSON keeps a guessed relation a guess, unless somebody has edited it", () => {
+    const { schema } = parseDDL("CREATE TABLE users (user_id BIGINT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);");
+    expect(importFromJSON(exportToJSON(schema)).schema.relations).toMatchObject([{ source: "inferred" }]);
+
+    schema.relations[0].onDelete = "CASCADE";
+    const sql = generateDDL(importFromJSON(exportToJSON(schema)).schema, { dialect: "mysql" });
+    expect(sql.match(/^ALTER TABLE .*/gm)).toEqual([
+      "ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;",
+    ]);
+    expect(sql.match(/^ {2}user_id \w+/gm)).toEqual(["  user_id BIGINT", "  user_id BIGINT"]);
+    expect(sql).not.toContain("Inferred");
+  });
+
   it("importFromJSON - invalid", () => {
     const result = importFromJSON("not json");
     expect(result.error).not.toBeNull();

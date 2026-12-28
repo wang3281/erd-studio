@@ -1432,7 +1432,7 @@ ALTER TABLE photos ADD CONSTRAINT fk_b FOREIGN KEY (profile_id) REFERENCES profi
       CREATE TABLE adjust (id int NOT NULL, user_id int(11) NOT NULL DEFAULT -1, PRIMARY KEY (id));
       CREATE TABLE events (id int NOT NULL, user_id text, PRIMARY KEY (id));`;
     const leftOut = (table: string) =>
-      `-- Inferred FK (based on matching column name) left out, the types differ: ${table}.user_id and users.user_id`;
+      `-- Inferred FK (based on matching column name) left out: ${table}.user_id and users.user_id`;
 
     const mysql = convert(ddl, "mysql").sql;
     expect(mysql).toContain("  user_id int(11) NOT NULL AUTO_INCREMENT PRIMARY KEY\n");
@@ -1440,16 +1440,25 @@ ALTER TABLE photos ADD CONSTRAINT fk_b FOREIGN KEY (profile_id) REFERENCES profi
     expect(mysql).toContain("  user_id int(11) NOT NULL DEFAULT -1\n");
     expect(mysql).toContain("  user_id text\n");
     expect(mysql).toContain(leftOut("logs"));
+    expect(mysql).toContain(leftOut("adjust"));
     expect(mysql).toContain(leftOut("events"));
-    expect(mysql.match(/^ALTER TABLE .*/gm)).toEqual([
-      "ALTER TABLE adjust ADD CONSTRAINT fk_adjust_user_id FOREIGN KEY (user_id) REFERENCES users (user_id);",
-    ]);
+    expect(mysql).not.toContain("ALTER TABLE");
 
     const postgres = convert(ddl, "postgresql").sql;
     expect(postgres).toContain("  user_id NUMERIC(20) DEFAULT NULL\n");
     expect(postgres).toContain(leftOut("logs"));
+    expect(postgres).toContain(leftOut("adjust"));
     expect(postgres).toContain(leftOut("events"));
-    expect(postgres.match(/^ALTER TABLE /gm)).toHaveLength(1);
+    expect(postgres).not.toContain("ALTER TABLE");
+  });
+
+  it.each(["postgresql", "mysql"] as const)("reads a relation that was only guessed as a guess again (%s)", (dialect) => {
+    const { sql, omitted } = convert(`CREATE TABLE users (user_id int PRIMARY KEY);
+      CREATE TABLE orders (id int PRIMARY KEY, user_id int, total int DEFAULT abs(1));`, dialect);
+    expect(sql).not.toContain("ADD CONSTRAINT");
+    expect(sql.match(/^--.*/gm)).toEqual(["-- Inferred FK (based on matching column name) left out: orders.user_id and users.user_id"]);
+    expect(omitted).toEqual(["total"]);
+    expect(parseDDL(sql).schema.relations.map(({ source }) => source)).toEqual(["inferred"]);
   });
 
   it("keeps the decimals of a NUMERIC column that is connected to an auto-increment column", () => {
