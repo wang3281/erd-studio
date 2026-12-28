@@ -3,11 +3,12 @@ import { getRelationFlow } from "../core/model/graph";
 import type { Entity, Relation } from "../core/model/types";
 
 /**
- * With more tables than this, each one is a single piece of text. The browser
- * lays all of it out again whenever a dialog closes or a panel opens, which
- * took seconds with an element for every column of 2,000 tables.
+ * Above either limit, each table is a single piece of text. The browser goes
+ * through every element again whenever a dialog opens or closes, which takes
+ * one to two frames for 4,000 items (tables, columns and relations).
  */
 const MAX_DETAILED_TABLES = 200;
+const MAX_DETAILED_ITEMS = 4000;
 
 /** Text version of the diagram for assistive technology, since a canvas has no readable content. */
 export const SchemaOutline = memo(function SchemaOutline({
@@ -23,13 +24,19 @@ export const SchemaOutline = memo(function SchemaOutline({
     <nav className="sr-only" aria-label="ER diagram schema contents">
       <h2>{name}</h2>
       <ul>
-        {entities.length > MAX_DETAILED_TABLES
+        {isTooLargeForDetail(entities, relations)
           ? describeTables(entities, relations).map(({ id, text }) => <li key={id}>{text}</li>)
           : <DetailedItems entities={entities} relations={relations} />}
       </ul>
     </nav>
   );
 });
+
+function isTooLargeForDetail(entities: Entity[], relations: Relation[]): boolean {
+  if (entities.length > MAX_DETAILED_TABLES) return true;
+  const columnCount = entities.reduce((count, entity) => count + entity.columns.length, 0);
+  return entities.length + columnCount + relations.length > MAX_DETAILED_ITEMS;
+}
 
 function DetailedItems({ entities, relations }: { entities: Entity[]; relations: Relation[] }) {
   return (

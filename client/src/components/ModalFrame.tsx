@@ -1,8 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { applyInertToSiblings } from "../hooks/inertSiblings";
 
-interface ModalFrameProps {
+interface ModalFrameProps extends Pick<HTMLAttributes<HTMLDivElement>, "onDragOver" | "onDragLeave" | "onDrop"> {
   ariaLabelledBy: string;
   ariaDescribedBy?: string;
   className?: string;
@@ -16,6 +16,7 @@ export function ModalFrame({
   className,
   onClose,
   children,
+  ...dropHandlers
 }: ModalFrameProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -37,6 +38,7 @@ export function ModalFrame({
     <div
       ref={overlayRef}
       className="modal-overlay"
+      {...dropHandlers}
       onMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
         // The press would take the focus away again right after it was given back.
