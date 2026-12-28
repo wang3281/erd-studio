@@ -340,3 +340,141 @@ test("looking at the sample leaves nothing behind", async ({ page }) => {
   await expect(page.getByRole("status")).toContainText("Entities: 0");
   await expect(page.getByRole("region", { name: "Unsaved draft" })).toHaveCount(0);
 });
+
+/** Moves the camera with the wheel, one step at a time. */
+async function pan(page: Page, steps: number, pauseMs: number) {
+  const box = (await page.locator(".canvas-container > canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < steps; i++) {
+    await page.mouse.wheel(0, 40);
+    await page.waitForTimeout(pauseMs);
+  }
+}
+
+/** How often this tab wrote a draft to IndexedDB, and where the camera was in the last one. */
+async function countDraftWrites(page: Page) {
+  await page.addInitScript(() => {
+    const written: string[] = [];
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      written.push((args[0] as { schemaJSON: string }).schemaJSON);
+      return put.apply(this, args);
+    };
+    Object.assign(window, { written });
+  });
+  return () => page.evaluate(() => {
+    const { written } = window as unknown as { written: string[] };
+    const { viewport } = JSON.parse(written.at(-1) ?? "{}") as { viewport?: { y: number } };
+    return { count: written.length, cameraY: viewport?.y };
+  });
+}
+
+test("moving the camera writes no draft, and where it ended up is kept when the page is hidden or left", async ({ page, context }) => {
+  const writes = await countDraftWrites(page);
+  await page.goto("/");
+  await addEntity(page);
+  await expect.poll(async () => (await writes()).count).toBe(1);
+  await page.waitForTimeout(500);
+  const start = (await writes()).cameraY!;
+
+  await pan(page, 3, 1_200);
+  expect(await writes()).toEqual({ count: 1, cameraY: start });
+
+  // Playwright's tabs are never hidden. This is what a page gets when another tab is opened, and when it is back.
+  const setVisibility = (value: "hidden" | "visible", lastStep = 0) => page.evaluate(([state, deltaY]) => {
+    if (deltaY) document.querySelector(".canvas-container > canvas")!.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, [value, lastStep] as const);
+  await setVisibility("hidden");
+  await expect.poll(writes).toEqual({ count: 2, cameraY: start - 120 });
+  await page.waitForTimeout(200);
+  await setVisibility("visible");
+  await setVisibility("hidden");
+  await page.waitForTimeout(1_200);
+  expect((await writes()).count).toBe(2);
+
+  // Hidden so soon after the last step of a pan that the app gets to it afterwards.
+  await setVisibility("visible");
+  await setVisibility("hidden", 40);
+  await expect.poll(writes).toEqual({ count: 3, cameraY: start - 160 });
+  await setVisibility("visible");
+
+  await pan(page, 1, 100);
+  await page.close({ runBeforeUnload: false });
+  const next = await context.newPage();
+  await next.goto("/");
+  await expect(bannerOf(next)).toContainText("(1 table)");
+  const stored = await next.evaluate(() => new Promise<number>((resolve) => {
+    const request = indexedDB.open("erd-studio", 1);
+    request.onsuccess = () => {
+      const all = request.result.transaction("drafts").objectStore("drafts").getAll();
+      all.onsuccess = () => {
+        request.result.close();
+        resolve((JSON.parse((all.result[0] as { schemaJSON: string }).schemaJSON) as { viewport: { y: number } }).viewport.y);
+      };
+    };
+  }));
+  expect(stored).toBe(start - 200);
+});
+
+test("an edit is backed up while the camera keeps moving", async ({ page }) => {
+  const writes = await countDraftWrites(page);
+  await page.goto("/");
+  await addEntity(page);
+  await pan(page, 16, 100);
+  expect((await writes()).count).toBe(1);
+});
+
+test("after a save only an edit made meanwhile is unsaved, not a camera move", async ({ page }) => {
+  let answer = () => {};
+  await page.route("**/api/auth/me", (route) => route.fulfill({
+    json: { ok: true, canEdit: true, editorRole: "editor", canUseAI: false, user: null },
+  }));
+  await page.route("**/api/projects/**", async (route) => {
+    await new Promise<void>((resolve) => { answer = resolve; });
+    await route.fulfill({
+      headers: { ETag: '"2026-11-01T13:00:00.000Z"' },
+      json: { updatedAt: "2026-11-01T13:00:00.000Z" },
+    });
+  });
+  const status = page.locator(".statusbar-persistence");
+  const message = page.locator(".toast-text");
+  // Dispatched, because the Save As dialog lies over the canvas while it saves.
+  const moveCamera = async () => {
+    await page.locator(".canvas-container > canvas").dispatchEvent("wheel", { deltaY: 40 });
+    await page.waitForTimeout(100);
+  };
+  await page.goto("/");
+  await expect(status).toHaveText("New draft — Save As required");
+  await addEntity(page);
+  await page.getByRole("button", { name: "Save As", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Save As", exact: true });
+  await dialog.getByRole("textbox", { name: "Project name", exact: true }).fill("shop");
+  await dialog.getByRole("button", { name: "Save Copy", exact: true }).click();
+  await expect(status).toHaveText("Saving…");
+  await moveCamera();
+  answer();
+  await expect(status).toHaveText("Saved");
+  await expect(dialog).toHaveCount(0);
+  await expect(message).toHaveText('Saved as "shop"');
+
+  const save = page.locator(".toolbar").getByRole("button", { name: "Save", exact: true });
+  await addEntity(page);
+  await save.click();
+  await expect(status).toHaveText("Saving…");
+  await moveCamera();
+  answer();
+  await expect(status).toHaveText("Saved");
+  await expect(message).toHaveText("Saved");
+  await expect.poll(() => readDraftSlot(page)).toBeNull();
+
+  await addEntity(page);
+  await save.click();
+  await expect(status).toHaveText("Saving…");
+  await addEntity(page);
+  await moveCamera();
+  answer();
+  await expect(status).toHaveText("Unsaved changes");
+  await expect.poll(() => readDraftSlot(page), { timeout: 5_000 }).toEqual(["table_1 table_2 table_3 table_4"]);
+});

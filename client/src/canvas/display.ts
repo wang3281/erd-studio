@@ -42,6 +42,86 @@ export interface DisplaySchema {
   relations: Relation[];
 }
 
+interface Card {
+  /** Ids of the columns that relations are attached to, which decide together with the table what is shown. */
+  linkedColumns: ReadonlySet<string>;
+  shown: DisplayEntity;
+}
+
+/**
+ * The cards of the last projection at each level, by the table they show. An
+ * edit replaces only the tables it changes, so all others keep their card. Only
+ * the last ones are kept, as the undo history holds many versions of a table.
+ */
+const lastCards = new Map<DetailLevel, Map<Entity, Card>>();
+const NO_COLUMNS: ReadonlySet<string> = new Set();
+
+function getCards({ entities, relations }: DisplaySchema, level: "overview" | "keys"): DisplayEntity[] {
+  const last = lastCards.get(level);
+  const cards = new Map<Entity, Card>();
+  const linkedByTable = level === "keys" ? getLinkedColumns(relations) : null;
+  const shown = entities.map((entity) => {
+    const linkedColumns = linkedByTable?.get(entity.id) ?? NO_COLUMNS;
+    let card = last?.get(entity);
+    if (!card || !isSameSet(card.linkedColumns, linkedColumns)) {
+      card = {
+        linkedColumns,
+        shown: level === "keys" ? createKeysCard(entity, linkedColumns) : createOverviewCard(entity),
+      };
+    }
+    cards.set(entity, card);
+    return card.shown;
+  });
+  lastCards.set(level, cards);
+  return shown;
+}
+
+function createOverviewCard(entity: Entity): DisplayEntity {
+  return {
+    ...entity,
+    columns: [],
+    hiddenColumnCount: entity.columns.length,
+    height: Math.min(entity.height, OVERVIEW_CARD_HEIGHT),
+  };
+}
+
+function createKeysCard(entity: Entity, linkedColumns: ReadonlySet<string>): DisplayEntity {
+  const columns = entity.columns.filter((column) =>
+    column.isPrimaryKey ||
+    column.isForeignKey ||
+    linkedColumns.has(column.id) ||
+    isStatusColumn(column));
+  const hiddenColumnCount = entity.columns.length - columns.length;
+  if (hiddenColumnCount === 0) return entity;
+  return {
+    ...entity,
+    columns,
+    hiddenColumnCount,
+    height: getHeaderHeight(!!entity.comment) + ROW_HEIGHT * columns.length + FOOTER_HEIGHT,
+  };
+}
+
+/** Ids of the columns at either end of a relation, by table id. */
+function getLinkedColumns(relations: Relation[]): ReadonlyMap<string, ReadonlySet<string>> {
+  const linkedColumns = new Map<string, Set<string>>();
+  const link = (entityId: string, columnId: string) => {
+    const columnIds = linkedColumns.get(entityId);
+    if (columnIds) columnIds.add(columnId);
+    else linkedColumns.set(entityId, new Set([columnId]));
+  };
+  for (const relation of relations) {
+    link(relation.sourceEntityId, relation.sourceColumnId);
+    link(relation.targetEntityId, relation.targetColumnId);
+  }
+  return linkedColumns;
+}
+
+function isSameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
 /**
  * Project the model to what the canvas shows. Routing, hit testing and drawing
  * all take this projection, so lines and click targets match the visible card.
@@ -58,46 +138,10 @@ export function buildDisplaySchema(
     ? entities
     : entities.filter((entity) => !hiddenEntityIds.has(entity.id));
   const visibleIds = new Set(visible.map((entity) => entity.id));
-  const shownRelations = relations.filter(
-    (relation) => visibleIds.has(relation.sourceEntityId) && visibleIds.has(relation.targetEntityId),
-  );
-  if (level === "full") return { entities: visible, relations: shownRelations };
-
-  if (level === "overview") {
-    return {
-      entities: visible.map((entity) => ({
-        ...entity,
-        columns: [],
-        hiddenColumnCount: entity.columns.length,
-        height: Math.min(entity.height, OVERVIEW_CARD_HEIGHT),
-      })),
-      relations: shownRelations,
-    };
-  }
-
-  const linkedColumns = new Set<string>();
-  for (const relation of shownRelations) {
-    linkedColumns.add(`${relation.sourceEntityId}:${relation.sourceColumnId}`);
-    linkedColumns.add(`${relation.targetEntityId}:${relation.targetColumnId}`);
-  }
-  return {
-    entities: visible.map((entity) => {
-      const columns = entity.columns.filter((column) =>
-        column.isPrimaryKey ||
-        column.isForeignKey ||
-        linkedColumns.has(`${entity.id}:${column.id}`) ||
-        isStatusColumn(column));
-      const hiddenColumnCount = entity.columns.length - columns.length;
-      if (hiddenColumnCount === 0) return entity;
-      return {
-        ...entity,
-        columns,
-        hiddenColumnCount,
-        height: getHeaderHeight(!!entity.comment) + ROW_HEIGHT * columns.length + FOOTER_HEIGHT,
-      };
-    }),
-    relations: shownRelations,
-  };
+  const isShown = (relation: Relation) => visibleIds.has(relation.sourceEntityId) && visibleIds.has(relation.targetEntityId);
+  const shownRelations = relations.every(isShown) ? relations : relations.filter(isShown);
+  const shown = { entities: visible, relations: shownRelations };
+  return level === "full" ? shown : { ...shown, entities: getCards(shown, level) };
 }
 
 export interface DomainBox {
