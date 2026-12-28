@@ -50,6 +50,8 @@ test("a request without a session is refused before its body is read", { timeout
     const cases = [
       { method: "PUT", path: "/api/projects/shop", origin: ORIGIN, status: 401 },
       { method: "PUT", path: "/api/projects/shop", origin: "https://elsewhere.example", status: 403 },
+      { method: "PATCH", path: "/api/projects/shop", origin: ORIGIN, status: 401 },
+      { method: "PATCH", path: "/api/projects/shop", origin: "https://elsewhere.example", status: 403 },
       { method: "DELETE", path: "/api/projects/shop", origin: ORIGIN, status: 401 },
       { method: "POST", path: "/api/ai/chat/completions", origin: ORIGIN, status: 401 },
       { method: "POST", path: "/api/presence/shop", origin: ORIGIN, status: 401 },

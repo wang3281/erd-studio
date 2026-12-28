@@ -618,6 +618,14 @@ kbd {
   font-size: var(--font-size-sm);
 }
 
+.preview-problems {
+  font-size: var(--font-size-sm);
+}
+
+.preview-problems[aria-busy="true"] {
+  opacity: 0.48;
+}
+
 .preview-errors,
 .preview-warnings {
   display: flex;
@@ -652,6 +660,83 @@ kbd {
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   line-height: var(--line-height-normal);
+}
+
+.ddl-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border: var(--border-width-hairline) solid var(--color-border-default);
+  border-radius: var(--radius-2);
+  background: var(--color-bg-surface);
+}
+
+.ddl-card:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ddl-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ddl-card-summary {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.ddl-card-summary strong {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ddl-card pre {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-normal);
+  text-overflow: ellipsis;
+}
+
+.ddl-card-note {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.ddl-drop-target {
+  border-color: var(--color-border-focus);
+  box-shadow: var(--focus-ring);
+}
+
+.ddl-progress,
+.ddl-file-problem {
+  margin-top: var(--space-5);
+  font-size: var(--font-size-sm);
+}
+
+.ddl-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-text-muted);
+}
+
+.ddl-progress .ai-spinner {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
 }
 
 /* ---- DDL Smart Merge: Diff Preview ------------------------------------- */
