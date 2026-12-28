@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveDomains } from "../../core/model/domains";
 import { createEcommerceSample } from "../../core/samples/ecommerce";
 import { createColumn, createEntity } from "../../core/model/factory";
+import type { Relation } from "../../core/model/types";
 import { recalcEntityDimensions } from "../measure";
 import { buildDisplaySchema, detailLevelForZoom, getDomainBoxes, isStatusColumn, resolveDetailLevel } from "../display";
 
@@ -54,6 +55,31 @@ describe("buildDisplaySchema", () => {
     expect(shown.entities).toHaveLength(6);
     expect(shown.relations.some((relation) =>
       relation.sourceEntityId === orders.id || relation.targetEntityId === orders.id)).toBe(false);
+  });
+
+  it.each(["overview", "keys", "full"] as const)("keeps the cards of tables that did not change at the level %s", (level) => {
+    const before = buildDisplaySchema(entities, sample.relations, level);
+    const edited = entities.map((entity) => entity === orders ? { ...entity, comment: "주문서" } : entity);
+    const after = buildDisplaySchema(edited, sample.relations, level);
+
+    expect(after.entities.filter((card, index) => card !== before.entities[index]).map((card) => card.comment)).toEqual(["주문서"]);
+    expect(after.relations).toBe(before.relations);
+  });
+
+  it("changes the card of an unchanged table when other columns get a relation", () => {
+    const table = createEntity({ name: "t", columns: ["a", "b", "c"].map((name) => createColumn({ name, type: "TEXT" })) });
+    const linkTo = (index: number) => ({
+      ...sample.relations[0], sourceEntityId: table.id, sourceColumnId: table.columns[index].id, targetEntityId: orders.id,
+    });
+    const shown = (relations: Relation[], hidden: string[] = []) =>
+      buildDisplaySchema([table, orders], relations, "keys", new Set(hidden)).entities[0].columns.map((column) => column.name);
+
+    expect(shown([])).toEqual([]);
+    expect(shown([linkTo(0)])).toEqual(["a"]);
+    expect(shown([linkTo(1)])).toEqual(["b"]);
+    expect(shown([linkTo(1), linkTo(2)])).toEqual(["b", "c"]);
+    expect(shown([linkTo(1), linkTo(2)], [orders.id])).toEqual([]);
+    expect(shown([linkTo(0)])).toEqual(["a"]);
   });
 });
 

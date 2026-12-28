@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useRef } from "react";
 import { useAppState, useAppDispatch } from "./state/hooks";
+import { isSameContent } from "./state/reducer";
 import { bootstrapSession, handleAuthFailEvent } from "./state/sessionBootstrap";
 import { AppHeader } from "./components/AppHeader";
 import { CanvasControls } from "./components/CanvasControls";
@@ -376,7 +377,7 @@ function AppInner() {
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
       await saveProject(snapshot);
-      const unchanged = schemaRef.current === snapshot;
+      const unchanged = isSameContent(schemaRef.current, snapshot);
       dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
       if (documentGenerationRef.current === docGen && unchanged) {
         showToast("Saved", "success");
@@ -422,7 +423,7 @@ function AppInner() {
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
       await saveProject({ ...snapshot, name }, { createOnly: true });
-      const unchanged = schemaRef.current === snapshot;
+      const unchanged = isSameContent(schemaRef.current, snapshot);
       dispatch({ type: "MARK_SAVED", savedSchema: snapshot, name, documentGeneration: docGen });
       if (documentGenerationRef.current === docGen) {
         if (unchanged) {
@@ -581,7 +582,7 @@ function AppInner() {
       saveProject(snapshot)
         .then(
           () => {
-            const unchanged = schemaRef.current === snapshot;
+            const unchanged = isSameContent(schemaRef.current, snapshot);
             dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
             if (documentGenerationRef.current === docGen && unchanged) {
               showToast("Auto-saved", "info");

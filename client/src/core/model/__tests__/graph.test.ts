@@ -54,6 +54,18 @@ describe("getRelationFlow", () => {
     source.columns[0].isPrimaryKey = true;
     expect(getRelationFlow(relation, schema).parentEntityId).toBe(target.id);
   });
+
+  it("does not search the list of tables for every 1:1 relation", () => {
+    const pairs = Array.from({ length: 50 }, () => pair("1:1", "target"));
+    let reads = 0;
+    const entities = pairs.flatMap(({ schema }) => schema.entities)
+      .map(({ id: entityId, ...entity }) => ({ ...entity, get id() { reads++; return entityId; } }));
+    const relations = pairs.map(({ relation }) => relation);
+
+    expect(relations.map((relation) => getRelationFlow(relation, { entities, relations }).parentEntityId))
+      .toEqual(pairs.map(({ source }) => source.id));
+    expect(reads).toBe(entities.length);
+  });
 });
 
 describe("getTableLinks", () => {

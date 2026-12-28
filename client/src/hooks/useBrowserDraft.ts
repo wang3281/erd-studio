@@ -42,6 +42,8 @@ interface Work {
  *
  * - Dirty schemas are written after a short debounce and flushed on pagehide,
  *   to a record that belongs to this page session.
+ * - Moving the camera is not a change of the document. Where it is gets written
+ *   along with the next edit, and when the page is hidden or left.
  * - A successful server save removes that record.
  * - Drafts of tabs that are gone are offered for restore: what this tab was
  *   showing before a reload first, then newest first. They stay untouched until
@@ -55,8 +57,11 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
   /** Lets go of this tab's record. Null until something is written to it. */
   const releaseRef = useRef<(() => void) | null>(null);
   const { schema, documentGeneration } = state;
+  const { entities, relations, name } = schema;
   const { dirty, saveState, hasPersistedProject } = state.persistence;
   const latest = useRef<Work>({ schema, hasPersistedProject, dirty, documentGeneration });
+  /** What was stored last, including where the camera was. */
+  const storedRef = useRef<ERDSchema | null>(null);
   const timerRef = useRef<number | null>(null);
   // Serialize storage operations so a delete never races an earlier write.
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -92,8 +97,16 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
 
   const writeNow = useCallback(() => {
     const work = latest.current;
-    return write({ schema: work.schema, fromServerProject: work.hasPersistedProject });
+    return write({ schema: work.schema, fromServerProject: work.hasPersistedProject }).then((ok) => {
+      if (ok) storedRef.current = work.schema;
+      return ok;
+    });
   }, [write]);
+
+  const writeSoon = useCallback(() => {
+    cancelWrite();
+    timerRef.current = window.setTimeout(() => void writeNow(), BROWSER_DRAFT_DEBOUNCE_MS);
+  }, [cancelWrite, writeNow]);
 
   /** Offers unsaved work that is about to leave the canvas. What comes next gets a record of its own. */
   const setAside = useCallback((work: Work) => {
@@ -148,9 +161,14 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
   }, [schema, hasPersistedProject, dirty, documentGeneration]);
 
   useEffect(() => {
-    cancelWrite();
-    if (dirty) timerRef.current = window.setTimeout(() => void writeNow(), BROWSER_DRAFT_DEBOUNCE_MS);
-  }, [cancelWrite, dirty, schema, writeNow]);
+    if (dirty) writeSoon();
+    else cancelWrite();
+  }, [cancelWrite, dirty, entities, name, relations, writeSoon]);
+
+  // The last step of a pan can arrive after the write that hiding the page causes.
+  useEffect(() => {
+    if (dirty && document.visibilityState === "hidden") writeSoon();
+  }, [dirty, schema, writeSoon]);
 
   useEffect(() => {
     // Written even if nothing changed since the last time: where locks are
@@ -159,6 +177,7 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
       const { dirty: unsaved, schema: work, hasPersistedProject: fromServerProject } = latest.current;
       if (unsaved && !isBlankDraft({ schema: work, fromServerProject })) {
         const key = keyRef.current;
+        storedRef.current = work;
         saveTabDraftKey(key);
         if (!saveDraftOnLeave(key, work, { fromServerProject })) void saveBrowserDraft(key, work, { fromServerProject });
       }
@@ -172,7 +191,9 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
       void writeNow().then((ok) => ok && forgetDraftOnLeave(key)); // takes the lock again
     };
     const onVisibility = () => {
-      if (document.visibilityState === "hidden" && timerRef.current !== null) void writeNow();
+      if (document.visibilityState !== "hidden") return;
+      const { dirty: unsaved, schema: work } = latest.current;
+      if (timerRef.current !== null || (unsaved && work !== storedRef.current)) void writeNow();
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
