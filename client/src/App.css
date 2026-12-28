@@ -718,6 +718,24 @@ kbd {
   background: var(--color-bg-warning-soft);
 }
 
+.row-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* The names of rows that are not drawn yet, each where its row will be: a name and the empty line
+   after it are as high as a row with its gap. `content-visibility: auto` would hide them from screen
+   readers. Ligatures take most of the time that the browser needs for thousands of names. */
+.row-group-text {
+  padding: calc((var(--row-height) - var(--space-3)) / 4) var(--space-3);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  line-height: calc((var(--row-height) + var(--space-3)) / 2);
+  white-space: pre-line;
+}
+
 .diff-row {
   display: flex;
   flex-wrap: wrap;
