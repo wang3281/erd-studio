@@ -81,6 +81,8 @@ Login attempts are limited per client address, so the server has to know the rea
 
 Name only the proxy. Ranges with a prefix length, `linklocal` and `uniquelocal` work too, for a proxy whose address changes, but every machine in them can send a made-up `X-Forwarded-For` and so guess passwords without the limit. The server says so at startup. For the same reason, let only the proxy reach the port of the server.
 
+The server compresses the answer of `GET /api/projects/:name` itself when the client accepts gzip and the project is larger than about 14 KB, so the proxy needs no rule for it. It must pass `Accept-Encoding` on, as nginx does by default.
+
 ### Limits
 
 - Ten wrong passwords a minute per IPv4 address or IPv6 `/64`, and fifty per IPv6 `/48`.
