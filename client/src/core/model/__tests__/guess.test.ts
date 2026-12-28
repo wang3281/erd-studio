@@ -50,7 +50,7 @@ describe("dropSettledGuesses", () => {
   it("gives back a copy when there is no guess", () => {
     const relations = [relate(ORDERS, USERS, { source: "ddl" }), relate(ORDERS, USERS, { source: "manual" })];
     const kept = dropSettledGuesses(relations);
-    expect(kept).toEqual(relations);
+    expect(kept.map((relation) => relations.indexOf(relation))).toEqual([0, 1]);
     expect(kept).not.toBe(relations);
   });
 
@@ -64,10 +64,24 @@ describe("dropSettledGuesses", () => {
     expect(dropSettledGuesses(relations)).toEqual(relations);
   });
 
+  it("tells columns apart whose ids differ in case", () => {
+    const relations = [relate(ORDERS, USERS), relate(["Orders", "User_id"], USERS, { source: "ddl" })];
+    expect(dropSettledGuesses(relations)).toEqual(relations);
+  });
+
   it("does not take a column of one end for a column of the other", () => {
     // An id of a column is unique in its table only.
     const relations = [relate(["a", "1"], ["b", "2"]), relate(["a", "2"], ["b", "1"], { source: "ddl" })];
     expect(dropSettledGuesses(relations)).toEqual(relations);
+  });
+
+  it("does not look at the columns when there is no guess", () => {
+    const reads = new Set<PropertyKey>();
+    const declared = new Proxy(relate(ORDERS, USERS, { source: "ddl" }), {
+      get(relation, key) { reads.add(key); return Reflect.get(relation, key); },
+    });
+    dropSettledGuesses([declared]);
+    expect([...reads].filter((key) => String(key).endsWith("Id"))).toEqual([]);
   });
 
   it("does not compare every guess with every relation", () => {

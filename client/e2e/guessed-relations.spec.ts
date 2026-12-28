@@ -123,6 +123,13 @@ test("a picture has the guesses only if they were shown when it was started", as
   const withoutGuess = await exportFile(page, "PNG (.png)");
   expect(shown.equals(withoutGuess)).toBe(false);
   expect(hidden.equals(withoutGuess)).toBe(true);
+
+  // A file can hold a guess beside a declared relation. The canvas shows both, and so does the picture.
+  const declared = relate("orders", { id: "declared", source: "ddl" });
+  await openFile(page, [GUESS, declared]);
+  const both = await exportFile(page, "PNG (.png)");
+  await openFile(page, [declared]);
+  expect(both.equals(await exportFile(page, "PNG (.png)"))).toBe(false);
 });
 
 test("AI is not told about guesses, so it can confirm one", async ({ page }) => {

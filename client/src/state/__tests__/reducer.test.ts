@@ -180,6 +180,11 @@ describe("guessed relations", () => {
     expect(history(select(other), add(relation)).selection).toEqual(other);
   });
 
+  it("make way for all the suggestions that are applied at once", () => {
+    const relations = [guess, otherGuess].map((relation) => createRelation({ ...relation, source: "ai" }));
+    expect(history(open(guess, otherGuess), { type: "APPLY_AI_RELATIONS", relations }).schema.relations).toEqual(relations);
+  });
+
   it("become foreign keys while an edit says more than the guess did", () => {
     const edited = history(open(guess), edit({ onDelete: "CASCADE" }));
     expect(edited.schema.relations).toEqual([{ ...guess, onDelete: "CASCADE" }]);

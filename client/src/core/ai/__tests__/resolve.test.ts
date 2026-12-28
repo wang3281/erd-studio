@@ -129,6 +129,10 @@ describe("resolveAISuggestions", () => {
     expect(findDuplicates({ ...guess, source: "ai" })).toEqual([true, true]);
     // Somebody has edited this one.
     expect(findDuplicates({ ...guess, onDelete: "CASCADE" })).toEqual([true, true]);
+
+    // A drawn relation comes after the guesses.
+    const drawn: Relation = { ...guess, id: "r2", source: "manual" };
+    expect(resolveAISuggestions([makeSuggestion()], [users, orders], [guess, drawn])[0].duplicate).toBe(true);
   });
 
   it("case-insensitive name matching", () => {

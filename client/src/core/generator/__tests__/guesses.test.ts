@@ -155,6 +155,20 @@ describe("a guessed relation that somebody has edited", () => {
     expect(convert("BIGINT", "postgresql", { onDelete: "CASCADE" }).edited).toContain(foreignKey);
     expect(convert("INT", "mysql", { onDelete: "CASCADE" }).edited).toContain(foreignKey);
   });
+
+  it("is a relation in every format", () => {
+    const { schema } = parseDDL("CREATE TABLE users (user_id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);");
+    const edit = (changes: Partial<Relation>) => ({ ...schema, relations: [{ ...schema.relations[0], ...changes }] });
+
+    const cascading = edit({ onDelete: "CASCADE" });
+    expect(generateDBML(cascading).match(/^(?:Ref|\/\/).*/gm)).toEqual(["Ref: orders.user_id > users.user_id [delete: cascade]"]);
+    expect(generateMermaid(cascading).match(/^.*(?:--|%%).*/gm)).toEqual(['  orders }o--|| users : "user_id"']);
+    for (const dialect of ["postgresql", "mysql"] as const) {
+      expect(generateDDL(edit({ cardinality: "N:M" }), { dialect }).match(/^(?:--|ALTER).*/gm)).toEqual([
+        "-- N:M between orders.user_id and users.user_id: no foreign key, this needs a join table",
+      ]);
+    }
+  });
 });
 
 describe("guessed relations between tables with hostile names", () => {
