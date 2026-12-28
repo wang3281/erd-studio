@@ -18,9 +18,27 @@ Project reads are private by default:
 | GET | `/api/projects` | Editor session, or anonymous when `PROJECT_READ_ACCESS=public` |
 | GET | `/api/projects/:name` | Editor session, or anonymous when `PROJECT_READ_ACCESS=public` |
 | PUT | `/api/projects/:name` | Same-origin editor/admin session |
+| PATCH | `/api/projects/:name` | Same-origin editor/admin session |
 | DELETE | `/api/projects/:name` | Same-origin editor/admin session |
 | POST | `/api/presence/:name` | Same-origin heartbeat that returns who is viewing a project; editor session, or anonymous when `PROJECT_READ_ACCESS=public`. Kept in memory only |
 | POST | `/api/ai/chat/completions` | Same-origin admin session or enabled OAuth AI grant; Codex remains local-admin only |
+
+`PATCH` saves only what changed. It needs the `If-Match` of the version that the change builds on, and a body with `change` and `sha256`:
+
+```json
+{
+  "change": {
+    "version": 1,
+    "name": "shop",
+    "entities": [[0, 7], { "id": "t8", "name": "orders", "columns": 7, "position": { "x": 300, "y": 0 }, "width": 220, "height": 96 }, [8, 12]],
+    "relations": [[0, 19]],
+    "viewport": { "x": 0, "y": 0, "zoom": 1 }
+  },
+  "sha256": "…"
+}
+```
+
+`change` is the new project, but in its two lists `[start, count]` stands for items of the stored list. Every other item is written out. A number in place of the `columns` of a table means the columns of the stored table at that position. A stored item can be used once. `sha256` is the checksum of the new project as `JSON.stringify` writes it, in UTF-8. The server stores the new project in the same form as after a `PUT`, with the same checks, limits and conflict answer. If the result has another checksum, it stores nothing and answers `422`, and the client sends the whole project with `PUT`.
 
 OAuth and editor sessions use separate cookies. The editor cookie is `erd-editor-session` for local HTTP development and `__Host-erd-editor-session` for secure production. The OAuth session cookie remains separate.
 
@@ -63,11 +81,13 @@ Login attempts are limited per client address, so the server has to know the rea
 
 Name only the proxy. Ranges with a prefix length, `linklocal` and `uniquelocal` work too, for a proxy whose address changes, but every machine in them can send a made-up `X-Forwarded-For` and so guess passwords without the limit. The server says so at startup. For the same reason, let only the proxy reach the port of the server.
 
+The server compresses the answer of `GET /api/projects/:name` itself when the client accepts gzip and the project is larger than about 14 KB, so the proxy needs no rule for it. It must pass `Accept-Encoding` on, as nginx does by default.
+
 ### Limits
 
 - Ten wrong passwords a minute per IPv4 address or IPv6 `/64`, and fifty per IPv6 `/48`.
 - With `PROJECT_READ_ACCESS=public`, 120 opened projects a minute per IPv4 address or IPv6 `/64` for people who are not signed in as editors.
-- `PUT /api/projects/:name` takes a body of up to 17 MB. The project in it can have up to 16,000,000 bytes as JSON without spaces. Other requests take much less. The origin and the session are checked before a body is read.
+- `PUT /api/projects/:name` takes a body of up to 17 MB. The project in it can have up to 16,000,000 bytes as JSON without spaces. `PATCH` has the same two limits, for its body and for the project that it leads to. Other requests take much less. The origin and the session are checked before a body is read.
 - A request must arrive completely within 120 seconds.
 
 ## Run and verify

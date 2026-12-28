@@ -1,6 +1,10 @@
-import type { FastifyInstance } from "fastify";
-import type { ProjectStore } from "../db.js";
+import { webcrypto } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type { ProjectStore, UpsertProjectOptions } from "../db.js";
 import { clientAddressKey, createLoginRateLimiter, editorsOnly, ensureEditor, sameOriginOnly } from "../auth.js";
+import { applyProjectChange } from "../project-change.js";
 
 interface RouteOptions {
   db: ProjectStore;
@@ -16,11 +20,38 @@ interface PutBody {
   expectedUpdatedAt?: unknown;
 }
 
+interface PatchBody {
+  change: unknown;
+  sha256: unknown;
+}
+
+interface OpenedProject {
+  name: string;
+  etag: string;
+  outsideChanges: number;
+  body: Buffer;
+  /** Made for the first reader that takes gzip. Resolves to undefined when that fails. */
+  gzipped?: Promise<Buffer | undefined>;
+}
+
 /** Room for 2,000 tables with 40,000 columns and a short comment on each. */
 const DEFAULT_MAX_SCHEMA_BYTES = 16_000_000;
 /** Room for the rest of the request. Its JSON should be compact, as the client sends it. */
 const PROJECT_BODY_HEADROOM = 1024 * 1024;
 const DEFAULT_MAX_ANONYMOUS_READS = 120;
+/** A smaller answer arrives in the first round trip anyway. */
+const MIN_GZIP_BYTES = 14_000;
+const GZIP_OPTIONS = {
+  // The default, 6, makes projects a quarter smaller still, but takes more than twice the time.
+  level: 3,
+  // zlib waits for the event loop after each chunk. The default is 16 KB, which takes
+  // several times longer on a busy server.
+  chunkSize: 256 * 1024,
+};
+/** Half of Node's thread pool, which logins need too. Each one also keeps a whole project in memory. */
+const MAX_COMPRESSIONS = 2;
+
+const gzipAsync = promisify(gzip);
 
 export const NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
 
@@ -130,6 +161,18 @@ function parseIfMatch(value: string | string[] | undefined): ParsedPrecondition 
   return { kind: "tags", tags };
 }
 
+/** RFC 9110, section 12.5.3. A client that prefers "identity" gets the answer as it is. */
+function acceptsGzip(acceptEncoding: string | undefined): boolean {
+  const weights = new Map<string, number>();
+  for (const part of (acceptEncoding ?? "").toLowerCase().split(",")) {
+    const [coding = "", ...parameters] = part.split(";").map((text) => text.trim());
+    const weight = parameters.find((text) => text.startsWith("q="));
+    weights.set(coding, weight === undefined ? 1 : Number(weight.slice(2)));
+  }
+  const gzipWeight = weights.get("gzip") ?? weights.get("x-gzip") ?? weights.get("*") ?? 0;
+  return gzipWeight > 0 && gzipWeight >= (weights.get("identity") ?? 0);
+}
+
 function validateProjectSchema(schemaValue: unknown, expectedName: string): string | null {
   if (schemaValue === null || typeof schemaValue !== "object" || Array.isArray(schemaValue)) {
     return "invalid schema";
@@ -171,6 +214,11 @@ function validateProjectSchema(schemaValue: unknown, expectedName: string): stri
   return null;
 }
 
+/** Computed on another thread, so that a large project does not keep the server busy for longer. */
+async function sha256(text: string): Promise<string> {
+  return Buffer.from(await webcrypto.subtle.digest("SHA-256", Buffer.from(text))).toString("hex");
+}
+
 function isJson(text: string): boolean {
   try {
     JSON.parse(text);
@@ -193,7 +241,65 @@ export function registerProjectRoutes(
   const anonymousReads = createLoginRateLimiter({ windowMs: 60_000, maxAttempts: maxAnonymousReads });
   // The answer for the last project that was opened. Many requests for one large
   // project share it, instead of each keeping the server busy and a copy in memory.
-  let lastRead: { name: string; etag: string; outsideChanges: number; body: Buffer } | undefined;
+  let lastRead: OpenedProject | undefined;
+  // The projects that are being compressed, by name. Readers that open several large
+  // projects at once would otherwise push each other's out of lastRead, and every
+  // request would read and compress its project again.
+  const compressing = new Map<string, OpenedProject>();
+  // Not the size of the map: a save takes the project out of it, but its compression goes on.
+  let runningCompressions = 0;
+
+  function compress(project: OpenedProject): Promise<Buffer | undefined> {
+    compressing.set(project.name, project);
+    runningCompressions += 1;
+    return gzipAsync(project.body, GZIP_OPTIONS)
+      .catch((err: unknown) => {
+        app.log.warn({ err }, "could not compress a project; it is sent as it is");
+        return undefined;
+      })
+      .finally(() => {
+        runningCompressions -= 1;
+        if (compressing.get(project.name) === project) compressing.delete(project.name);
+      });
+  }
+
+  /** After a save or a delete. Its time and version can be the same as before. */
+  function forget(name: string): void {
+    if (lastRead?.name === name) lastRead = undefined;
+    compressing.delete(name);
+  }
+
+  // Both ways to save go through these two, so that they accept and store the same.
+  /** The JSON to store, or undefined after answering why the schema is not accepted. */
+  const toSchemaJson = (schema: unknown, name: string, reply: FastifyReply): string | undefined => {
+    const schemaError = validateProjectSchema(schema, name);
+    if (schemaError) {
+      reply.code(400).send({ ok: false, error: schemaError });
+      return undefined;
+    }
+    const schemaJson = JSON.stringify(schema);
+    if (Buffer.byteLength(schemaJson, "utf8") > maxSchemaBytes) {
+      reply.code(413).send({ ok: false, error: "schema too large" });
+      return undefined;
+    }
+    return schemaJson;
+  };
+  const save = (name: string, schemaJson: string, options: UpsertProjectOptions, reply: FastifyReply) => {
+    const result = db.upsertProject(name, schemaJson, options);
+    if (!result.ok) {
+      return reply.code(409).send({
+        ok: false,
+        error: result.reason === "already_exists"
+          ? "project already exists"
+          : "project was modified by another editor",
+        currentUpdatedAt: result.currentUpdatedAt,
+        currentVersion: result.currentVersion,
+      });
+    }
+    forget(name);
+    reply.header("ETag", etagFor(result.updatedAt, result.version));
+    return { ok: true, updatedAt: result.updatedAt, version: result.version };
+  };
 
   app.get("/projects", async (req, reply) => {
     if (readAccess === "private" && !ensureEditor(req, reply)) return;
@@ -211,12 +317,12 @@ export function registerProjectRoutes(
     if (!current) {
       return reply.code(404).send({ ok: false, error: "not found" });
     }
+    const etag = etagFor(current.updatedAt, current.version);
     const outsideChanges = db.getOutsideChanges();
-    if (
-      lastRead?.name !== name ||
-      lastRead.etag !== etagFor(current.updatedAt, current.version) ||
-      lastRead.outsideChanges !== outsideChanges
-    ) {
+    let project = [lastRead, compressing.get(name)].find((opened) =>
+      opened?.name === name && opened.etag === etag && opened.outsideChanges === outsideChanges
+    );
+    if (!project) {
       const row = db.getProjectContent(name);
       if (!row) {
         return reply.code(404).send({ ok: false, error: "not found" });
@@ -225,7 +331,7 @@ export function registerProjectRoutes(
         return reply.code(500).send({ ok: false, error: "corrupt schema" });
       }
       const { updatedAt, version } = row;
-      lastRead = {
+      project = {
         name,
         etag: etagFor(updatedAt, version),
         outsideChanges,
@@ -236,8 +342,20 @@ export function registerProjectRoutes(
         ]),
       };
     }
-    reply.header("ETag", lastRead.etag);
-    return reply.type("application/json; charset=utf-8").send(lastRead.body);
+    lastRead = project;
+    reply.header("ETag", project.etag);
+    reply.header("Vary", "Accept-Encoding");
+    reply.type("application/json; charset=utf-8");
+    if (
+      project.body.length < MIN_GZIP_BYTES ||
+      !acceptsGzip(req.headers["accept-encoding"]) ||
+      (!project.gzipped && runningCompressions >= MAX_COMPRESSIONS)
+    ) {
+      return reply.send(project.body);
+    }
+    const gzipped = await (project.gzipped ??= compress(project));
+    if (!gzipped) return reply.send(project.body);
+    return reply.header("Content-Encoding", "gzip").send(gzipped);
   });
 
   app.put<{ Params: { name: string }; Body: PutBody }>(
@@ -258,15 +376,8 @@ export function registerProjectRoutes(
         return reply.code(400).send({ ok: false, error: "schema required" });
       }
 
-      const schemaError = validateProjectSchema(body.schema, name);
-      if (schemaError) {
-        return reply.code(400).send({ ok: false, error: schemaError });
-      }
-
-      const schemaJson = JSON.stringify(body.schema);
-      if (Buffer.byteLength(schemaJson, "utf8") > maxSchemaBytes) {
-        return reply.code(413).send({ ok: false, error: "schema too large" });
-      }
+      const schemaJson = toSchemaJson(body.schema, name, reply);
+      if (schemaJson === undefined) return reply;
 
       const ifMatch = parseIfMatch(req.headers["if-match"]);
       if (ifMatch?.kind === "invalid") {
@@ -287,25 +398,58 @@ export function registerProjectRoutes(
         ? body.expectedUpdatedAt
         : undefined;
 
-      const result = db.upsertProject(name, schemaJson, {
+      return save(name, schemaJson, {
         createOnly,
         requireExists: wildcardIfMatch,
         expectedValidators,
         expectedValidator,
-      });
-      if (!result.ok) {
+      }, reply);
+    },
+  );
+
+  // Changes a stored project. After an answer that a PUT would not get, the client
+  // sends the whole project instead.
+  app.patch<{ Params: { name: string }; Body: PatchBody }>(
+    "/projects/:name",
+    {
+      bodyLimit: maxSchemaBytes + PROJECT_BODY_HEADROOM,
+      onRequest: [sameOriginOnly(appBaseUrl), editorsOnly],
+    },
+    async (req, reply) => {
+      const name = req.params.name;
+      if (!NAME_RE.test(name)) {
+        return reply.code(400).send({ ok: false, error: "invalid name" });
+      }
+      const body = req.body;
+      if (!body || typeof body !== "object" || typeof body.sha256 !== "string") {
+        return reply.code(400).send({ ok: false, error: "change and sha256 required" });
+      }
+      const ifMatch = parseIfMatch(req.headers["if-match"]);
+      if (ifMatch?.kind === "invalid") {
+        return reply.code(400).send({ ok: false, error: "invalid If-Match header" });
+      }
+      if (!ifMatch || ifMatch.kind === "wildcard") {
+        return reply.code(428).send({ ok: false, error: "specific If-Match required" });
+      }
+
+      const stored = db.getProject(name);
+      const validator = stored ? validatorFor(stored.updatedAt, stored.version) : undefined;
+      if (!stored || !validator || !ifMatch.tags.includes(validator)) {
         return reply.code(409).send({
           ok: false,
-          error: result.reason === "already_exists"
-            ? "project already exists"
-            : "project was modified by another editor",
-          currentUpdatedAt: result.currentUpdatedAt,
-          currentVersion: result.currentVersion,
+          error: "project was modified by another editor",
+          currentUpdatedAt: stored?.updatedAt ?? null,
+          currentVersion: stored?.version ?? null,
         });
       }
-      lastRead = undefined;
-      reply.header("ETag", etagFor(result.updatedAt, result.version));
-      return { ok: true, updatedAt: result.updatedAt, version: result.version };
+      const schema = applyProjectChange(stored.schemaJson, body.change);
+      const schemaJson = schema && toSchemaJson(schema, name, reply);
+      if (schemaJson === undefined) return reply;
+      if (schemaJson === null || await sha256(schemaJson) !== body.sha256) {
+        return reply.code(422).send({ ok: false, error: "change does not fit the stored project" });
+      }
+      // Checks the version again, because other requests were served in the meantime.
+      return save(name, schemaJson, { expectedValidators: [validator] }, reply);
     },
   );
 
@@ -336,7 +480,7 @@ export function registerProjectRoutes(
           currentVersion: result.currentVersion,
         });
       }
-      lastRead = undefined;
+      forget(name);
       return { ok: true };
     },
   );
