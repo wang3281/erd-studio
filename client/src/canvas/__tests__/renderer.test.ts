@@ -639,6 +639,67 @@ describe("render - 화면 상태별 라벨", () => {
   });
 });
 
+describe("render - 고정한 보기에서 너무 낮아진 행", () => {
+  /** A row is 28 units high, so here it is 5 pixels. */
+  const limit = 5 / 28;
+  const below = limit - 0.001;
+  const { schema, relation, source, target } = buildTwoEntitySchema();
+  source.width = target.width = 400;
+  target.position.x = 800;
+  source.columns.push(...Array.from({ length: 498 }, (_, i) => createColumn({ name: `column_${i}`, type: "INT", isForeignKey: true })));
+  source.height = 40 + 28 * 500;
+  const draw = (level: RenderView["level"], zoom: number, hoveredRelationId?: string, offsetY = 0) => {
+    const { ctx, fillText, roundRect } = createMockContext();
+    const rect = vi.fn();
+    Object.assign(ctx, { rect });
+    const pickedColumn = { entityId: source.id, columnId: source.columns[9].id };
+    const badges = render(
+      ctx, schema, { offsetX: 0, offsetY, zoom }, { type: "none" }, 1200, 800,
+      COLORS, true, hoveredRelationId, undefined, createPrintView(zoom, { print: false, level, pickedColumn }),
+    );
+    return { badges, rect, roundRect, fillText, texts: fillText.mock.calls.map(([text, , y]) => ({ text, y: Number(y) })) };
+  };
+
+  it.each(["keys", "full"] as const)("%s: 5픽셀보다 낮은 행은 그리지 않고 이름만 남긴다", (level) => {
+    expect(draw(level, below).texts.map(({ text }) => text)).toEqual(["orders", "500 columns", "customers"]);
+    expect(draw(level, limit).texts.length).toBeGreaterThan(500);
+  });
+
+  it("카드 크기는 그대로 두고, 화면보다 긴 카드에서도 이름은 위쪽에 둔다", () => {
+    const top = 80 * below + 100;
+    const { roundRect, texts } = draw("full", below, undefined, 100);
+    expect(roundRect).toHaveBeenCalledWith(80 * below, top, source.width * below, source.height * below, 6 * below);
+    expect(texts[0].y).toBeGreaterThan(top);
+    expect(texts[0].y).toBeLessThan(top + 48);
+    // A picture of a large diagram asks for the overview itself, and keeps the name in the middle.
+    expect(draw("overview", below).texts[0].y).toBeGreaterThan(source.height * below / 2);
+  });
+
+  it("카드 위쪽이 화면 밖에 있어도 이름은 화면 안에 남고, 카드가 끝나면 함께 나간다", () => {
+    const bottom = (80 + source.height) * below;
+    const nameAt = (offsetY: number) => draw("full", below, undefined, offsetY).texts.find(({ text }) => text === "orders")?.y ?? NaN;
+    // The middle of the card is on screen, its top is far above it.
+    expect(nameAt(-bottom / 2)).toBeGreaterThan(48);
+    expect(nameAt(-bottom / 2)).toBeLessThan(96);
+    expect(nameAt(20 - bottom)).toBeLessThan(20);
+    // The overview itself does not move its names.
+    expect(draw("overview", below, undefined, -bottom / 2).texts[0].y).toBeLessThan(48);
+  });
+
+  it("새 관계를 시작한 컬럼의 테두리는 행이 있던 자리에 남고, 이름을 가리지 않는다", () => {
+    const { rect, fillText } = draw("full", below);
+    expect(rect).toHaveBeenCalledExactlyOnceWith(
+      80 * below + 1, expect.closeTo((80 + 40 + 28 * 9) * below), source.width * below - 2, 28 * below);
+    expect(rect.mock.invocationCallOrder[0]).toBeLessThan(fillText.mock.invocationCallOrder[0]);
+  });
+
+  it("관계 배지는 간략 화면처럼 강조한 선에만 붙인다", () => {
+    expect(draw("full", limit).badges).toHaveLength(1);
+    expect(draw("full", below).badges).toHaveLength(0);
+    expect(draw("full", below, relation.id).badges).toHaveLength(1);
+  });
+});
+
 describe("render - 화면 밖의 관계", () => {
   type Points = RouteResult["points"];
   /** One line per list of points, drawn on a canvas of 800 × 600. */
