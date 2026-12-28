@@ -11,4 +11,6 @@ ERD Studio's supported alpha deployment is a static Vite build and one Fastify/S
 
 The nginx template adds HSTS, a restrictive CSP, frame blocking, content-type protection, and referrer/permissions policies. Review the CSP before adding third-party assets or analytics.
 
+It also compresses the HTML, JavaScript, CSS, and SVG files of the app. Keep `gzip off` for `/api/`: the size of a compressed answer can give away a secret in it (BREACH).
+
 The repository does not include live infrastructure credentials or deployment evidence. Before making a private repository public, export a verified clean source tree as a new squash commit into a new public repository; do not expose the private repository's history. Inspect the archive for local databases, `.env` files, artifacts, personal harness files, and secrets before publishing it.
