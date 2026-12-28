@@ -1752,6 +1752,22 @@ code {
   text-overflow: ellipsis;
 }
 
+/* A list that leaves out rows counts on 30px for each. Two lines of a name fit in that, and a longer one
+   ends in "…" there. Of enlarged text, only one line may fit. */
+.tree[data-partial] :is(.tree-label, code) {
+  display: -webkit-box;
+  max-height: max(1lh, round(down, 30px, 1lh));
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* The space for rows left out changes at once. Where less motion is preferred, every style without a
+   transition of its own gets a very short one, and the list would be in the wrong place for a frame. */
+.tree[data-partial] li {
+  transition-property: none;
+}
+
 .tree-table button > span {
   overflow: hidden;
   color: var(--color-text-muted);
