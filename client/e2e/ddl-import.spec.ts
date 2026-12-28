@@ -9,6 +9,8 @@ function largeDDL(...tables: string[]): string {
 async function openDialog(page: Page) {
   await page.getByRole("button", { name: "DDL Import", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Import DDL", exact: true });
+  // An open dialog takes the focus in the next frame. A paste before that would go to this button.
+  await expect(dialog.getByRole("button", { name: "Show Example", exact: true })).toBeFocused();
   return {
     dialog,
     field: dialog.getByRole("textbox", { name: "DDL input", exact: true }),
