@@ -3,7 +3,12 @@ import type { ERDSchema, Relation } from "../core/model/types";
 import type { ColumnDiff, EntityDiff, SchemaDiff } from "../core/merge";
 import { applyDiff, findLostRelations } from "../core/merge";
 import { ModalFrame } from "./ModalFrame";
+import { RowList } from "./RowList";
 import { toggleHardDeleteId } from "./diffPreviewState";
+
+// What App.css makes of a row with one line of text.
+const TABLE_ROW_HEIGHT = 52;
+const RELATION_ROW_HEIGHT = 37;
 
 interface DiffPreviewModalProps {
   current: ERDSchema;
@@ -24,7 +29,6 @@ export function DiffPreviewModal({
 }: DiffPreviewModalProps) {
   // Per-entity opt-in for hard delete (instead of deprecated marking).
   const [hardDeleteIds, setHardDeleteIds] = useState<Set<string>>(new Set());
-  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
 
   const added = useMemo(() => diff.entities.filter((e) => e.kind === "added"), [diff]);
   const modified = useMemo(() => diff.entities.filter((e) => e.kind === "modified"), [diff]);
@@ -46,15 +50,6 @@ export function DiffPreviewModal({
     () => findLostRelations(current, diff, removeEntityIds),
     [current, diff, removeEntityIds],
   );
-
-  const toggleExpand = (key: string) => {
-    setExpandedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
 
   const toggleHardDelete = (id: string) => {
     setHardDeleteIds((prev) => toggleHardDeleteId(prev, id));
@@ -105,27 +100,29 @@ export function DiffPreviewModal({
               The merge removes a column or table that these relations need. To keep them, go back
               and leave it in the DDL.
             </p>
-            {lostRelations.map(({ relation, key }) => (
-              <div key={relation.id} className="diff-row diff-row-removed">
-                <span className="diff-row-name">− {formatRelKey(key)}</span>
-              </div>
-            ))}
+            <RowList items={lostRelations} rowHeight={RELATION_ROW_HEIGHT} text={({ key }) => `− ${formatRelKey(key)}`}>
+              {({ relation, key }) => (
+                <div key={relation.id} className="diff-row diff-row-removed">
+                  <span className="diff-row-name">− {formatRelKey(key)}</span>
+                </div>
+              )}
+            </RowList>
           </DiffSection>
         )}
 
         {added.length > 0 && (
           <DiffSection title={`Added (${added.length})`} variant="added">
-            {added.map((e) => (
-              <EntityRow key={e.key} entity={e} expanded={expandedKeys.has(e.key)} onToggle={() => toggleExpand(e.key)} />
-            ))}
+            <RowList items={added} rowHeight={TABLE_ROW_HEIGHT} text={(e) => e.displayName}>
+              {(e) => <EntityRow key={e.key} entity={e} />}
+            </RowList>
           </DiffSection>
         )}
 
         {modified.length > 0 && (
           <DiffSection title={`Modified (${modified.length})`} variant="modified">
-            {modified.map((e) => (
-              <EntityRow key={e.key} entity={e} expanded={expandedKeys.has(e.key)} onToggle={() => toggleExpand(e.key)} />
-            ))}
+            <RowList items={modified} rowHeight={TABLE_ROW_HEIGHT} text={(e) => e.displayName}>
+              {(e) => <EntityRow key={e.key} entity={e} />}
+            </RowList>
           </DiffSection>
         )}
 
@@ -136,28 +133,31 @@ export function DiffPreviewModal({
               : `Removed (${removed.length}) - kept on canvas as deprecated`}
             variant="removed"
           >
-            {removed.map((e) => (
-              <RemovedEntityRow
-                key={e.key}
-                entity={e}
-                expanded={expandedKeys.has(e.key)}
-                onToggleExpand={() => toggleExpand(e.key)}
-                hardDelete={hardDeleteIds.has(e.currentEntity.id)}
-                onToggleHardDelete={() => toggleHardDelete(e.currentEntity.id)}
-                allowHardDelete={!isPartialImport}
-              />
-            ))}
+            <RowList items={removed} rowHeight={TABLE_ROW_HEIGHT} text={(e) => e.displayName}>
+              {(e) => (
+                <RemovedEntityRow
+                  key={e.key}
+                  entity={e}
+                  hardDelete={hardDeleteIds.has(e.currentEntity.id)}
+                  onToggleHardDelete={() => toggleHardDelete(e.currentEntity.id)}
+                  allowHardDelete={!isPartialImport}
+                />
+              )}
+            </RowList>
           </DiffSection>
         )}
 
         {(relAdded.length > 0 || relModified.length > 0 || relRemoved.length > 0) && (
           <DiffSection title={`Relations (+${relAdded.length} / ~${relModified.length} / −${relRemoved.length})`} variant="neutral">
-            {relAdded.map((r) => (
-              <div key={`add-${r.key}`} className="diff-row diff-row-added">
-                <span className="diff-row-name">+ {formatRelKey(r.key)}</span>
-                {r.unmapped && <span className="diff-row-meta diff-stat-warn">unmapped: {r.unmapped}</span>}
-              </div>
-            ))}
+            <RowList items={relAdded} rowHeight={RELATION_ROW_HEIGHT} text={(r) => `+ ${formatRelKey(r.key)}`}>
+              {(r) => (
+                <div key={`add-${r.key}`} className="diff-row diff-row-added">
+                  <span className="diff-row-name">+ {formatRelKey(r.key)}</span>
+                  {r.unmapped && <span className="diff-row-meta diff-stat-warn">unmapped: {r.unmapped}</span>}
+                </div>
+              )}
+            </RowList>
+            {/* Not a RowList: whether the actions need a line of their own is not known before the row is drawn. */}
             {relModified.map((r) => (
               <div key={`mod-${r.key}`} className="diff-row diff-row-modified">
                 <span className="diff-row-name">~ {formatRelKey(r.key)}</span>
@@ -166,11 +166,13 @@ export function DiffPreviewModal({
                 </span>
               </div>
             ))}
-            {relRemoved.map((r) => (
-              <div key={`rm-${r.key}`} className="diff-row diff-row-removed">
-                <span className="diff-row-name">− {formatRelKey(r.key)}</span>
-              </div>
-            ))}
+            <RowList items={relRemoved} rowHeight={RELATION_ROW_HEIGHT} text={(r) => `− ${formatRelKey(r.key)}`}>
+              {(r) => (
+                <div key={`rm-${r.key}`} className="diff-row diff-row-removed">
+                  <span className="diff-row-name">− {formatRelKey(r.key)}</span>
+                </div>
+              )}
+            </RowList>
           </DiffSection>
         )}
 
@@ -225,13 +227,8 @@ function DiffSection({ title, variant, children }: DiffSectionProps) {
   );
 }
 
-interface EntityRowProps {
-  entity: EntityDiff;
-  expanded: boolean;
-  onToggle: () => void;
-}
-
-function EntityRow({ entity, expanded, onToggle }: EntityRowProps) {
+function EntityRow({ entity }: { entity: EntityDiff }) {
+  const [expanded, setExpanded] = useState(false);
   const cls =
     entity.kind === "added"
       ? "diff-row diff-row-added"
@@ -244,7 +241,7 @@ function EntityRow({ entity, expanded, onToggle }: EntityRowProps) {
       <button
         type="button"
         className="diff-row-toggle"
-        onClick={onToggle}
+        onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
       >
         <span className="diff-row-name">{entity.displayName}</span>
@@ -266,8 +263,6 @@ function EntityRow({ entity, expanded, onToggle }: EntityRowProps) {
 
 interface RemovedEntityRowProps {
   entity: Extract<EntityDiff, { kind: "removed" }>;
-  expanded: boolean;
-  onToggleExpand: () => void;
   hardDelete: boolean;
   onToggleHardDelete: () => void;
   allowHardDelete: boolean;
@@ -275,19 +270,18 @@ interface RemovedEntityRowProps {
 
 function RemovedEntityRow({
   entity,
-  expanded,
-  onToggleExpand,
   hardDelete,
   onToggleHardDelete,
   allowHardDelete,
 }: RemovedEntityRowProps) {
+  const [expanded, setExpanded] = useState(false);
   const cur = entity.currentEntity;
   return (
     <div className="diff-row diff-row-removed">
       <button
         type="button"
         className="diff-row-toggle"
-        onClick={onToggleExpand}
+        onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
       >
         <span className="diff-row-name">{entity.displayName}</span>
