@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEntity } from "../factory";
+import type { Entity } from "../types";
 import { domainFromLabel, groupByDomain, MAX_DOMAIN_LENGTH, resolveDomains, tokenizeName } from "../domains";
 
 function labelsOf(tables: Array<{ name: string; comment?: string; domain?: string }>): string[] {
@@ -40,6 +41,20 @@ describe("resolveDomains", () => {
   it("keeps the color of a custom domain stable and bounds its length", () => {
     expect(domainFromLabel("물류센터")).toEqual(domainFromLabel("물류센터"));
     expect(domainFromLabel("가".repeat(200)).key).toHaveLength(MAX_DOMAIN_LENGTH);
+  });
+
+  it("reads the name of a table once, and again only after an edit", () => {
+    let reads = 0;
+    const table = (name: string) => ({ ...createEntity({ name }), get name() { reads++; return name; } });
+    const [course, lesson] = [table("tb_lms_course"), table("tb_lms_lesson")];
+    const labels = (entities: Entity[]) => [...resolveDomains(entities).values()].map((domain) => domain.label);
+
+    expect(labels([course, lesson])).toEqual(["lms", "lms"]);
+    expect(labels([course, lesson])).toEqual(["lms", "lms"]);
+    expect(reads).toBe(2);
+    // The first table did not change, but no longer shares its prefix.
+    expect(labels([course, table("tb_hr_lesson")])).toEqual(["기타", "기타"]);
+    expect(reads).toBe(3);
   });
 
   it("splits names on case, digits stay attached, plurals collapse", () => {
