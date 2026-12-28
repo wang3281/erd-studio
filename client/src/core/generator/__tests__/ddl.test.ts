@@ -1128,6 +1128,16 @@ describe("generateDDL keys, names and actions", () => {
     expect(ddl).toContain("-- N:M between users.id and orders.id");
   });
 
+  it("does not change types for N:M", () => {
+    const { schema } = parseDDL("CREATE TABLE a (id INT PRIMARY KEY); CREATE TABLE b (id BIGINT PRIMARY KEY);");
+    const [a, b] = schema.entities;
+    const relation = createRelation({
+      sourceEntityId: a.id, sourceColumnId: a.columns[0].id, targetEntityId: b.id, targetColumnId: b.columns[0].id,
+      cardinality: "N:M", source: "manual",
+    });
+    expect(generateDDL({ ...schema, relations: [relation] }, { dialect: "mysql" }).match(/^ {2}id \w+/gm)).toEqual(["  id INT", "  id BIGINT"]);
+  });
+
   it("gives generated constraints names of their own", () => {
     const [parent, child] = [users(), orders()];
     const other = createEntity({ name: "accounts", columns: users().columns });

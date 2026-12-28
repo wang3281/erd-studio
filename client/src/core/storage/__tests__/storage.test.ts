@@ -301,7 +301,7 @@ describe("storage", () => {
   });
 
   it("importFromJSON keeps a guessed relation a guess, unless somebody has edited it", () => {
-    const { schema } = parseDDL("CREATE TABLE users (user_id BIGINT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);");
+    const { schema } = parseDDL("CREATE TABLE users (user_id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);");
     expect(importFromJSON(exportToJSON(schema)).schema.relations).toMatchObject([{ source: "inferred" }]);
 
     schema.relations[0].onDelete = "CASCADE";
@@ -309,8 +309,7 @@ describe("storage", () => {
     expect(sql.match(/^ALTER TABLE .*/gm)).toEqual([
       "ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;",
     ]);
-    expect(sql.match(/^ {2}user_id \w+/gm)).toEqual(["  user_id BIGINT", "  user_id BIGINT"]);
-    expect(sql).not.toContain("Inferred");
+    expect(sql).not.toContain("left out");
   });
 
   it("importFromJSON - invalid", () => {

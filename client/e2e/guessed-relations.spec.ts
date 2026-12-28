@@ -90,6 +90,17 @@ test("a relation can be drawn over a guess once, and not over any other relation
   expect(await readSources(page)).toEqual(["inferred", "ddl", "ai", "inferred"]);
 });
 
+test("a text export names the guesses, also while they are hidden, and says nothing about it", async ({ page }) => {
+  await page.goto("/");
+  await openFile(page, [GUESS]);
+  await expect(toolbar(page, "Inferred")).toHaveAttribute("aria-pressed", "false");
+  for (const format of ["DDL - PostgreSQL (.sql)", "DDL - MySQL (.sql)", "Mermaid (.mmd)", "DBML (.dbml)"]) {
+    const text = String(await exportFile(page, format));
+    expect(text.match(/left out: .*$/gm)).toEqual(["left out: orders.user_id and users.user_id"]);
+    expect(await page.locator(".toast").allTextContents()).toEqual([]);
+  }
+});
+
 test("a picture has the guesses only if they were shown when it was started", async ({ page }) => {
   let release = () => {};
   const released = new Promise<void>((resolve) => { release = resolve; });

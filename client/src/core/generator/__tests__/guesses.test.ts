@@ -3,7 +3,7 @@ import { createColumn, createEntity, createRelation, createSchema } from "../../
 import type { ERDSchema, Relation } from "../../model/types";
 import { parseDDL } from "../../parser";
 import { generateDBML } from "../dbml";
-import { generateDDL } from "../ddl";
+import { generateDDL, type SQLDialect } from "../ddl";
 import { generateMermaid } from "../mermaid";
 
 const SQL_NOTE = "-- Inferred FK (based on matching column name) left out: ";
@@ -88,6 +88,7 @@ describe.each(OUTPUTS)("guessed relations in $format", ({ generate, note, guesse
       CREATE TABLE logs (id int PRIMARY KEY, "user id" int REFERENCES Users ("user id"));
       CREATE TABLE carts (id int PRIMARY KEY, "user id" int);
       CREATE TABLE visits (id int PRIMARY KEY, "user id" int);
+      COMMENT ON TABLE visits IS 'Page views';
     `);
     const [declared, first, second, cart, visit] = schema.relations;
     const drawn = createRelation({ ...cart, source: "manual" });
@@ -125,10 +126,34 @@ describe.each(OUTPUTS)("guessed relations in $format", ({ generate, note, guesse
         const [child, parent] = [nameOf(guess.sourceEntityId, guess.sourceColumnId), nameOf(guess.targetEntityId, guess.targetColumnId)];
         return child && parent ? `${note}${child} and ${parent}\n` : "";
       });
-      // An inferred relation that somebody has edited counts as declared.
-      const relations = confirmed.map((relation) => (relation.source === "inferred" ? { ...relation, source: "ddl" as const } : relation));
-      expect(generate(schema)).toBe(generate({ ...schema, relations }) + comments.join(""));
+      expect(generate(schema)).toBe(generate({ ...schema, relations: confirmed }) + comments.join(""));
     }
+  });
+});
+
+describe("a guessed relation that somebody has edited", () => {
+  const convert = (childType: string, dialect: SQLDialect, changes: Partial<Relation>) => {
+    const { schema } = parseDDL(`CREATE TABLE users (user_id INT PRIMARY KEY);
+      CREATE TABLE events (id INT PRIMARY KEY, user_id ${childType});`);
+    const [guess] = schema.relations;
+    const generate = (relation: Relation) => generateDDL({ ...schema, relations: [relation] }, { dialect });
+    return { edited: generate({ ...guess, ...changes }), untouched: generate(guess) };
+  };
+
+  it.each(["TEXT", "VARCHAR(20)", "UUID"])("stays a comment if no foreign key can join %s and INT", (childType) => {
+    for (const dialect of ["postgresql", "mysql"] as const) {
+      for (const changes of [{ onDelete: "CASCADE" }, { cardinality: "1:1" }] satisfies Partial<Relation>[]) {
+        const { edited, untouched } = convert(childType, dialect, changes);
+        expect(untouched).toContain(`\n${SQL_NOTE}events.user_id and users.user_id\n`);
+        expect(edited).toBe(untouched.replace(" left out: ", " left out, the types differ: "));
+      }
+    }
+  });
+
+  it("becomes a foreign key between types that fit", () => {
+    const foreignKey = "ALTER TABLE events ADD CONSTRAINT fk_events_user_id FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;";
+    expect(convert("BIGINT", "postgresql", { onDelete: "CASCADE" }).edited).toContain(foreignKey);
+    expect(convert("INT", "mysql", { onDelete: "CASCADE" }).edited).toContain(foreignKey);
   });
 });
 
@@ -143,11 +168,14 @@ describe("guessed relations between tables with hostile names", () => {
   const schema = {
     ...createSchema({ name: "hostile" }),
     entities: [users, orders, ...hostile],
-    relations: hostile.map((entity) => createRelation({
-      sourceEntityId: entity.id, sourceColumnId: entity.columns[0].id,
-      targetEntityId: users.id, targetColumnId: users.columns[0].id,
-      cardinality: "N:1", source: "inferred",
-    })),
+    relations: hostile.map((child, i) => {
+      const parent = hostile.at(i - 1)!;
+      return createRelation({
+        sourceEntityId: child.id, sourceColumnId: child.columns[0].id,
+        targetEntityId: parent.id, targetColumnId: parent.columns[0].id,
+        cardinality: "N:1", source: "inferred",
+      });
+    }),
   };
 
   it.each(OUTPUTS)("take one line each in $format", ({ generate, note }) => {
