@@ -877,6 +877,11 @@ kbd {
   font-size: var(--font-size-xs);
 }
 
+.diff-delete-all {
+  align-self: flex-end;
+  padding: 0 var(--space-3);
+}
+
 .diff-pill {
   display: inline-flex;
   align-items: center;

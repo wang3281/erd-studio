@@ -2,7 +2,7 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
-## 0.1.0-alpha.4 — 2026-12-27
+## 0.1.0-alpha.4 — 2026-12-29
 
 ### Upgrading from 0.1.0-alpha.3
 
@@ -18,7 +18,9 @@ All notable changes will be documented in this file. The project follows Semanti
 - With an `https://` address in `APP_BASE_URL`, sign-in cookies work over HTTPS only, even with `COOKIE_SECURE=false`. If you had it that way, everybody has to sign in again once, and scripts that sign in must use the `https://` address too.
 - If you use the systemd unit with a copy of `.env.example`, remove `NODE_ENV=development` from it. That line switched off the checks of production mode, and is no longer in `.env.example`. Before you remove it, set `COOKIE_SECURE=true` and an `https://` address in `APP_BASE_URL`, because the server does not start in production mode without them. Other spellings such as `NODE_ENV=Production` now count as production mode too.
 - Databases of older versions may be readable for every user of the machine. The server says so at startup. `chmod 600` on the database, and on the `-wal` and `-shm` files next to it, stops that.
-- If you copied the nginx example, add its new `location /api/projects` block and the `large_client_header_buffers` line. Without them nginx still refuses to save projects over 8 MB, and to open links that name hundreds of hidden tables.
+- If you copied the nginx example, add its new `location /api/projects` block and the `large_client_header_buffers` line. Without them nginx still refuses to save projects over 8 MB, and to open links that name hundreds of hidden tables. The example now also compresses the files of the app, and keeps them in the browser by their folder `/assets/` instead of their file extension.
+- Smart Merge now removes a foreign key that the SQL no longer has, if the SQL creates its table. If you keep the foreign keys in another file, import both files as one text.
+- If a diagram has some relations twice because its own SQL export was imported again, delete one of the two. This version no longer makes such pairs, but does not take existing ones apart.
 
 ### Added
 
@@ -27,6 +29,8 @@ All notable changes will be documented in this file. The project follows Semanti
 - Relations keep `ON DELETE` and `ON UPDATE`. The relation editor shows and changes them, Smart Merge shows when they differ, and the SQL and DBML exports write them. (#60)
 - The SELECT query to copy can be written for PostgreSQL or MySQL. The browser remembers the choice. (#60)
 - `TRUST_PROXY` for the server. It warns at startup if that names whole networks, because every machine in them could avoid the login limit. (#60, #62)
+- The preview of Smart Merge lists the tables on the canvas that the SQL does not have, and deletes the ones that you choose. They used to stay without a word, and the preview said that 0 tables were removed. (#88)
+- SQL files can be opened or dropped in the import dialog. (#75)
 - SQL exports convert the types and default values of the other database, so that a schema from a `pg_dump` file loads in MySQL and MariaDB, and one from `mysqldump` in PostgreSQL. Where MySQL has no such type, for example for an enum that `CREATE TYPE` defines, a comment in the SQL names the original one. (#61)
 
 ### Changed
@@ -47,6 +51,11 @@ All notable changes will be documented in this file. The project follows Semanti
 - MySQL exports write `TEXT` and `BLOB` columns in a primary or foreign key as `VARCHAR(255)` and `VARBINARY(255)`, and `varchar` without a length as `VARCHAR(255)`, with a comment. A `UNIQUE` key on such a column covers its first 768 characters. Both ends of a foreign key get the same integer type, and a constraint name that several tables use gets a number. (#61)
 - SQL exports leave out a foreign key that the app only guessed from column names if the two types do not fit, with a comment. (#61)
 - Generated constraint names are at most 63 bytes long, which both databases take. (#61)
+- A relation that the app only guessed from equal column names is written as a comment in SQL, DBML and Mermaid exports, no longer as a foreign key. Drawing it, or changing it in the relation editor, makes it a foreign key. (#87)
+- A foreign key in the SQL confirms a relation that the app or AI suggested. The preview of Smart Merge shows that. (#88)
+- Large diagrams are much faster. With 2,000 tables, compared with the state before these changes and measured on one machine: a shared link opens in 1.1 instead of 4.6 seconds, a small change is saved in 0.2 instead of 3 seconds, the PNG export takes 2.7 instead of 9.9 seconds, a table follows the pointer about four times as often, and searching and switching the theme take about a sixth of the time. (#65–#72, #74, #76–#79, #81–#86)
+- SQL texts from 200,000 characters on are shown as a card with their first lines, and are read without holding up the page. (#75)
+- With a detail level chosen by hand, tables show only their names below about 18% zoom, where the rows are too small to read. (#83)
 
 ### Fixed
 
@@ -54,6 +63,9 @@ All notable changes will be documented in this file. The project follows Semanti
 - PostgreSQL exports and copied SELECT queries keep names with capitals. (#60)
 - Smart Merge keeps primary key, unique, foreign key and auto-increment marks when the SQL adds its keys after the tables. (#60)
 - The preview of Smart Merge lists relations drawn by hand or suggested by the app that go away because the SQL no longer has one of their columns. It used to say that all of them are preserved. (#63)
+- Smart Merge replaces a foreign key that now refers to another table, and removes one that is gone. It used to keep the old one next to the new one. (#88)
+- Smart Merge no longer draws a relation twice when the SQL has a foreign key for a relation that was drawn in the app or suggested, for example after importing the app's own export. (#88)
+- DDL import reads strings with line breaks, such as comments and default values over several lines. One of them used to block the whole import. (#88)
 - DDL import keeps array types such as `text[]`, types with a schema such as `public.order_status`, foreign keys that name only the table (`REFERENCES users`), the column order of a primary key, and MySQL's `ON UPDATE CURRENT_TIMESTAMP`. (#60)
 - PostgreSQL exports write a comment or default value with a backslash as `E'…'`, which every server reads the same way. DDL import reads such strings. (#60)
 - MySQL exports add the index that InnoDB needs for an `AUTO_INCREMENT` column, or for a column that a foreign key refers to, when no key starts with it. They leave out actions that InnoDB refuses, with a comment. (#60)

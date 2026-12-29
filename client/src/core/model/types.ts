@@ -106,6 +106,8 @@ export type ColumnChanges = Partial<Pick<Column, "nullable" | "defaultValue" | "
 export interface UnreadKey {
   tableName: string;
   key: "primary" | "unique" | "foreign";
+  /** The columns that hold a foreign key. Absent if they could not be read either. */
+  columnNames?: string[];
 }
 
 export interface ParsedForeignKey extends ReferentialActions {

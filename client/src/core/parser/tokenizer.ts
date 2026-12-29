@@ -10,8 +10,9 @@ export interface TokenizeOptions { backslashEscapes?: boolean | "auto"; }
 type Dialect = "mysql" | "postgres" | "neutral" | "mixed";
 type StmtKind = "create_table" | "alter_table" | "create_type" | "comment_on" | "set" | "other";
 interface StatementMeta { start: number; end: number; dialect: Dialect; noBackslashEscapes: boolean; ansiQuotes: boolean; }
-interface StringScanResult { end: number; terminated: boolean; ambiguous: boolean; budgeted?: boolean; }
-interface BsCache { start: number; end: number; terminated: boolean; }
+/** `close` is the position after the quote that the scan stopped at, or -1 if there was none. */
+interface StringScanResult { end: number; terminated: boolean; ambiguous: boolean; close: number; budgeted?: boolean; }
+interface BsCache { start: number; close: number; lineEnd: number; }
 interface CmtCache extends BsCache { pos: number; mask: number; }
 type ModeFrame = { kind: "concat" | "concat_ws" | "replace" | "paren" | "other"; arg: number; vals: (string | null | undefined)[] };
 
@@ -72,29 +73,43 @@ function readAsciiWord(input: string, pos: number, maxLen = 40): { upper: string
 
 const hasOddPrecedingBackslashes = (input: string, pos: number): boolean => { let c = 0; while (pos > 0 && input[--pos] === "\\") c++; return (c & 1) === 1; };
 
+/**
+ * A string can run over several lines. If its closing quote is missing, the next
+ * quote is the opening one of another string, and what follows that rarely can
+ * follow a string. Such a string ends with its first line, so that only this line
+ * is lost.
+ */
 function scanSingleQuoted(input: string, start: number, useBackslash: boolean, maxEnd = input.length): StringScanResult {
   const limit = Math.min(input.length, maxEnd);
-  let i = start + 1, bs = 0, ambiguous = useBackslash;
+  let i = start + 1, bs = 0, ambiguous = useBackslash, lineEnd = -1, close = -1;
   while (i < limit) {
     const ch = input[i];
     if (ch === "\\") { if (useBackslash && (input[i + 1] === "\\" || input[i + 1] === "'")) i += 2; else { bs++; i++; } continue; }
     if (ch === "'") {
       if (!useBackslash) { if ((bs & 1) === 1) ambiguous = true; bs = 0; }
       if (input[i + 1] === "'") { i += 2; continue; }
-      return { end: i + 1, terminated: true, ambiguous };
+      close = i + 1; break;
     }
     bs = 0;
-    if (ch === "\n" || ch === "\r") return { end: i, terminated: false, ambiguous };
+    if (lineEnd < 0 && (ch === "\n" || ch === "\r")) lineEnd = i;
     i++;
   }
-  return { end: i, terminated: false, ambiguous, ...(i < input.length && input[i] !== "\n" && input[i] !== "\r" ? { budgeted: true } : {}) };
+  if (close >= 0 && (lineEnd < 0 || isValidLiteralBoundary(input, close))) return { end: close, terminated: true, ambiguous, close };
+  const budgeted = close < 0 && i < input.length;
+  return { end: lineEnd < 0 ? i : lineEnd, terminated: false, ambiguous, close, budgeted };
 }
 
+/** From an escaped quote inside the last scanned string, the scan would find the same closing quote again. */
 function scanBackslashCached(input: string, start: number, cache: BsCache): StringScanResult {
-  if (cache.start >= 0 && (start === cache.start || (start > cache.start && start < cache.end && hasOddPrecedingBackslashes(input, start)))) return { end: cache.end, terminated: cache.terminated, ambiguous: true };
-  const bs = scanSingleQuoted(input, start, true);
-  if (bs.end > cache.end) { cache.start = start; cache.end = bs.end; cache.terminated = bs.terminated; }
-  return bs;
+  const { start: from, close } = cache, stop = close < 0 ? input.length : close;
+  if (from < 0 || start < from || start >= stop || (start > from && !hasOddPrecedingBackslashes(input, start))) {
+    const bs = scanSingleQuoted(input, start, true);
+    if (from < 0 || (close >= 0 && (bs.close < 0 || bs.close > close))) { cache.start = start; cache.close = bs.close; cache.lineEnd = start; }
+    return bs;
+  }
+  if (start >= cache.lineEnd) for (cache.lineEnd = start + 1; cache.lineEnd < stop && input[cache.lineEnd] !== "\n" && input[cache.lineEnd] !== "\r"; cache.lineEnd++);
+  const { lineEnd } = cache;
+  return close >= 0 && (lineEnd >= close || isValidLiteralBoundary(input, close)) ? { end: close, terminated: true, ambiguous: true, close } : { end: lineEnd, terminated: false, ambiguous: true, close };
 }
 
 function scanDollarString(input: string, start: number, maxEnd = input.length): { end: number; terminated: boolean; budgeted: boolean } | null {
@@ -353,7 +368,7 @@ const isAlterExprStart = (input: string, wordEnd: number, stmtKind: StmtKind, pa
 function prescanStatements(input: string): { statements: StatementMeta[]; docDialect: Dialect; hashComments: Set<number> } {
   const runPass = (confirmed: Set<number> | null) => {
     const statements: StatementMeta[] = [], hashComments = new Set<number>(), tentative: { hashes: number[]; dialect: Dialect; parenDepth: number; endedBySemi: boolean; sawSemi: boolean }[] = [];
-    const bsCache: BsCache = { start: -1, end: -1, terminated: false }, cmtCache: CmtCache = { start: -1, end: -1, terminated: false, pos: -1, mask: 0 }, len = input.length;
+    const bsCache: BsCache = { start: -1, close: -1, lineEnd: -1 }, cmtCache: CmtCache = { start: -1, close: -1, lineEnd: -1, pos: -1, mask: 0 }, len = input.length;
     let stmtStart = 0, hasMysql = false, hasPostgres = false, docMysql = false, docPostgres = false, curNoBs = false, curAnsi = false, nextNoBs = false, nextAnsi = false;
     let parenDepth = 0, stmtKind: StmtKind = "other", isAtStmtStart = true, lineHasNonWs = false, lineHadAmbiguousQuote = false, sawGenerated = false, cmtEqBlocked = false, inAlterExpr = false, ambigBsEnd = -1, changeSkip = 0;
     let prevWord = "", prev2Word = "", prevSym = "", prevWasDelim = true, prevWasDot = false, prevWasLit = false, stmtHashSawSemi = false, stmtTentativeHashes: number[] | null = null, arrayOpen = false, i = 0;
@@ -607,7 +622,7 @@ export function tokenize(input: string, options?: TokenizeOptions): Token[] {
   const tokens: Token[] = [], escapeMode = options?.backslashEscapes ?? "auto";
   const prescan = escapeMode === "auto" ? prescanStatements(input) : null;
   const statements = prescan?.statements ?? [], docDialect: Dialect = prescan?.docDialect ?? "neutral", hashComments = prescan?.hashComments;
-  const bsCache: BsCache = { start: -1, end: -1, terminated: false };
+  const bsCache: BsCache = { start: -1, close: -1, lineEnd: -1 };
   let stmtIdx = 0, stmtCacheUntil = -1, stmtCacheUseBs = false;
   let stmtBudget = { remaining: statements.length > 0 ? Math.max(128, (statements[0].end - statements[0].start) * 6) : 128 };
   let parenDepth = 0, stmtKind: StmtKind = "other", inCommentOnStmt = false, inAlterExpr = false, isAtStmtStart = true, lineHasNonWs = false, cmtAfterOp = false, prevSym = "", prevWord = "", i = 0;

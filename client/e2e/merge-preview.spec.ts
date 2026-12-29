@@ -24,6 +24,19 @@ async function openPreview(page: Page) {
   return preview;
 }
 
+/** Puts tables on an empty canvas and opens the merge of another DDL. */
+async function openMergeOf(page: Page, canvas: string, ddl: string) {
+  await page.addInitScript(() => localStorage.setItem("erd-tool:welcome-dismissed", "1"));
+  await page.goto("/");
+  const first = await openImport(page, canvas);
+  await first.getByRole("radio", { name: "Replace current diagram", exact: true }).check();
+  await first.getByRole("button", { name: "Import", exact: true }).click();
+  const second = await openImport(page, ddl);
+  await second.getByRole("radio", { name: "Smart merge with current diagram", exact: true }).check();
+  await second.getByRole("button", { name: "Continue…", exact: true }).click();
+  return page.getByRole("dialog", { name: "Smart Merge — Diff Preview", exact: true });
+}
+
 const focusedName = (page: Page) => page.evaluate(() => document.activeElement?.querySelector(".diff-row-name")?.textContent);
 
 test("a large merge preview draws the rows near the visible part and leaves none out", async ({ page }) => {
@@ -70,15 +83,7 @@ test("the rows of a large merge preview are as high as the text that stood for t
   }).join("\n");
   const missing = Array.from({ length: 250 }, (_, i) => `ALTER TABLE missing_customer_addresses_${i} ADD COLUMN a INT;`).join("\n");
 
-  await page.addInitScript(() => localStorage.setItem("erd-tool:welcome-dismissed", "1"));
-  await page.goto("/");
-  const first = await openImport(page, ddl("old", ""));
-  await first.getByRole("radio", { name: "Replace current diagram", exact: true }).check();
-  await first.getByRole("button", { name: "Import", exact: true }).click();
-  const second = await openImport(page, [ddl("old", " ON DELETE CASCADE"), ddl("new", ""), missing].join("\n"));
-  await second.getByRole("radio", { name: "Smart merge with current diagram", exact: true }).check();
-  await second.getByRole("button", { name: "Continue…", exact: true }).click();
-  const preview = page.getByRole("dialog", { name: "Smart Merge — Diff Preview", exact: true });
+  const preview = await openMergeOf(page, ddl("old", ""), [ddl("old", " ON DELETE CASCADE"), ddl("new", ""), missing].join("\n"));
   await expect(preview.getByRole("heading", { name: "Relations (+249 / ~249 / −0)", exact: true })).toBeAttached();
   await expect(preview.getByRole("heading", { name: "Warnings", exact: true })).toBeAttached();
 
@@ -135,4 +140,51 @@ test("opening a table in a large merge preview does not render the relations aga
   expect(names).toBe(0);
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(preview.locator(".diff-col")).toHaveCount(2);
+});
+
+test("tables that the DDL leaves out are shown, and go only if they are chosen", async ({ page }) => {
+  const TWO = "CREATE TABLE users (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT REFERENCES users(id));";
+  const THREE = `${TWO} CREATE TABLE old_orders (id INT PRIMARY KEY, order_id INT REFERENCES orders(id));`;
+  const preview = await openMergeOf(page, THREE, TWO);
+  await expect(preview).toContainText("The tables in this DDL already match the diagram.");
+  await expect(preview.locator(".diff-stats")).toContainText("0 removed");
+  await expect(preview.locator(".diff-stats")).toContainText("1 not in this DDL, kept");
+  const apply = preview.getByRole("button", { name: "Apply Smart Merge", exact: true });
+  await expect(apply).toBeDisabled();
+
+  const choice = preview.getByRole("checkbox", { name: "Delete old_orders", exact: true });
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  await expect(preview.locator(".diff-stats")).toContainText("1 removed");
+  await expect(preview.locator(".diff-stats")).toContainText("−1 FK");
+  await expect(preview).toContainText("These relations go with them (1)");
+  await apply.click();
+  await expect(preview).toHaveCount(0);
+  const tables = page.getByRole("complementary").getByRole("button", { name: /^(users|orders|old_orders)\b/ });
+  await expect(tables).toHaveCount(2);
+
+  // One step takes the merge back.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tables).toHaveCount(3);
+
+  // The same DDL as on the canvas has nothing to show.
+  const again = await openImport(page, THREE);
+  await again.getByRole("button", { name: "Continue…", exact: true }).click();
+  await expect(again).toContainText("No changes detected — your diagram already matches this DDL.");
+});
+
+test("all tables that the DDL leaves out can be chosen at once", async ({ page }) => {
+  const table = (name: string) => `CREATE TABLE ${name} (id INT PRIMARY KEY);`;
+  const preview = await openMergeOf(page, ["kept", "gone_1", "gone_2", "gone_3"].map(table).join(" "), table("kept"));
+
+  const all = preview.getByRole("checkbox", { name: "Delete all 3", exact: true });
+  const single = preview.getByRole("checkbox", { name: /^Delete gone_/ });
+  await single.first().check();
+  expect(await all.evaluate((input: HTMLInputElement) => input.indeterminate)).toBe(true);
+  await all.check();
+  for (const checkbox of await single.all()) await expect(checkbox).toBeChecked();
+  await expect(preview.locator(".diff-stats")).not.toContainText("not in this DDL");
+  await all.uncheck();
+  for (const checkbox of await single.all()) await expect(checkbox).not.toBeChecked();
+  await expect(preview.locator(".diff-stats")).toContainText("3 not in this DDL, kept");
 });

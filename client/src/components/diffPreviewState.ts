@@ -1,6 +1,5 @@
-export function toggleHardDeleteId(prev: Set<string>, id: string): Set<string> {
+export function toggleId(prev: ReadonlySet<string>, id: string): Set<string> {
   const next = new Set(prev);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
+  if (!next.delete(id)) next.add(id);
   return next;
 }

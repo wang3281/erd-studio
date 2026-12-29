@@ -997,9 +997,9 @@ function parseTableForeignKey(
   malformedMessage: string,
 ): { column: string; target: ForeignKeyTarget } | null {
   advance(state); // consume FOREIGN
-  const reject = (message: string): null => {
+  const reject = (message: string, columnNames?: string[]): null => {
     addWarning(state, startToken.position, message, constraint?.name ?? "FOREIGN KEY");
-    state.unreadKeys.push({ tableName, key: "foreign" });
+    state.unreadKeys.push({ tableName, key: "foreign", ...(columnNames ? { columnNames } : {}) });
     skipToListDelimiter(state);
     return null;
   };
@@ -1014,8 +1014,8 @@ function parseTableForeignKey(
   const hasRefCols = matchSymbol(state, "(");
   const refCols = refTable && hasRefCols ? readIdentifierList(state) : null;
 
-  if (fkCols.length !== 1 || (refCols && refCols.length !== 1)) return reject("Composite FOREIGN KEY ignored");
-  if (!refTable || (hasRefCols && !refCols)) return reject(malformedMessage);
+  if (fkCols.length !== 1 || (refCols && refCols.length !== 1)) return reject("Composite FOREIGN KEY ignored", fkCols);
+  if (!refTable || (hasRefCols && !refCols)) return reject(malformedMessage, fkCols);
 
   const actions = readForeignKeyActions(state);
   skipToListDelimiter(state);

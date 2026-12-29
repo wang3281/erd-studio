@@ -219,20 +219,19 @@ describe("guessed relations", () => {
 
   it.each([
     ["drawn", add(drawn), "manual"],
-    ["suggested by AI", add(suggested), "ai"],
-    ["edited", edit({ onUpdate: "CASCADE" }), "inferred"],
+    ["suggested by AI", add(suggested), "ddl"],
+    ["edited", edit({ onUpdate: "CASCADE" }), "ddl"],
   ])("do not return when a merge declares a relation that was %s before", (_, action, source) => {
     const after = merge(history(open(guess), action), WITH_KEY);
-    expect(after.schema.relations).toMatchObject([{ source }, { source: "ddl" }]);
-    expect(exportKeys(after)!.filter((line) => line !== EDITED)).toEqual([
-      expect.stringMatching(/^ALTER TABLE orders/), expect.stringMatching(/^ALTER TABLE orders/),
-    ]);
+    expect(after.schema.relations).toMatchObject([{ source }]);
+    expect(exportKeys(after)).toEqual([`${FOREIGN_KEY};`]);
   });
 
-  it("come back beside the foreign key of a merge when the edit is taken back, and do not change the export", () => {
-    const merged = merge(history(open(guess), edit({ onDelete: "CASCADE" })), WITH_KEY);
+  it("do not come back when the edit of what is now a foreign key is taken back", () => {
+    const merged = merge(history(open(guess), edit({ onDelete: "CASCADE" })), WITH_KEY.replace("users (user_id)", "users (user_id) ON DELETE CASCADE"));
+    expect(exportKeys(merged)).toEqual([`${FOREIGN_KEY} ON DELETE CASCADE;`]);
     const after = history(merged, edit({ onDelete: undefined }));
-    expect(after.schema.relations).toMatchObject([guess, { source: "ddl" }]);
+    expect(after.schema.relations).toMatchObject([{ id: guess.id, source: "ddl" }]);
     expect(exportKeys(after)).toEqual([`${FOREIGN_KEY};`]);
   });
 

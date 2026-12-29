@@ -11,7 +11,7 @@ ERD Studio is a local-first visual database design tool. Paste MySQL or PostgreS
 ## Highlights
 
 - Parse `CREATE TABLE`, `ALTER TABLE`, foreign keys with `ON DELETE`/`ON UPDATE`, comments, uniqueness, nullability, and auto-increment metadata, also from `pg_dump --schema-only`.
-- Smart Merge preserves existing entity IDs, positions, manual relations, and tables outside the incoming DDL. The preview lists manual relations whose column the DDL removes.
+- Import the SQL of a changed database again: Smart Merge follows the changed columns and foreign keys and preserves existing entity IDs, positions, and manual relations. The preview lists manual relations whose column the DDL removes, and the tables that the DDL leaves out, which stay unless you choose to delete them.
 - Read a large schema one step at a time: filter by business domain, let the zoom level decide how much of each table is shown, and select a table to light up only its parents and children.
 - Find the shortest join path between two tables with `Shift`+click, and jump anywhere with `Cmd/Ctrl+K` by physical name, logical name, or column.
 - Share exactly what you see. The address bar always describes the current view, and teammates who open the link get the same focus, filter, and camera.
@@ -120,7 +120,8 @@ CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2
 - DDL parsing targets common MySQL/PostgreSQL forms, not every vendor extension or procedural statement. Foreign keys and unique constraints over several columns, `CHECK` constraints, and plain indexes are not imported.
 - An export for the other database converts types and default values where it has a counterpart. Comments in the SQL say where a type was replaced, and the app says how many default values are missing. Read the file before you run it.
 - A relation inferred from matching column names alone is exported as a comment, not as a foreign key. To export it as a foreign key, draw the relation yourself, or change the cardinality, `ON DELETE`, or `ON UPDATE` of the inferred one. In SQL, a changed one stays a comment if it is N:M or the types of its columns do not fit.
-- Smart Merge is partial by design and never deletes tables omitted from the incoming DDL. Use Replace for a full replacement.
+- Smart Merge keeps tables omitted from the incoming DDL until you choose them in the preview, because the DDL can be only a part of the database. A table that the DDL creates is taken as complete: columns, keys, and foreign keys that its `CREATE TABLE` and the `ALTER TABLE` statements after it do not have are removed. `DROP TABLE` is not read.
+- Smart Merge matches tables by name without the schema, so a table such as `audit.users` updates a `users` table on the canvas. Check the preview before you apply.
 - Changes not yet saved to the server are backed up in this browser and offered for restore on the next visit. Every tab keeps its own backup, and work in a tab that is still open is not offered elsewhere (this needs HTTPS or localhost). The ten newest are kept, and a backup is cleared after a successful server save. Export JSON to keep a portable copy. Server autosave begins only after the project has been saved or opened once.
 - A restored draft opens as a new draft; use Save As to store it on the server. Unsaved edits that a restored draft or an opened project replaces stay on offer.
 - Domain grouping is a guess for names it does not know, and those tables land in 기타 (other).

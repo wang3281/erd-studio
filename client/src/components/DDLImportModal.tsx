@@ -49,7 +49,7 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
   const [isDropTarget, setIsDropTarget] = useState(false);
   const [mode, setMode] = useState<ImportMode>("smartMerge");
   const [showExample, setShowExample] = useState(false);
-  const [pending, setPending] = useState<{ incoming: ERDSchema; diff: SchemaDiff } | null>(null);
+  const [pending, setPending] = useState<{ incoming: ERDSchema; diff: SchemaDiff; hasSkippedParts: boolean } | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
 
   const hasCard = cardTitle !== null;
@@ -148,18 +148,16 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
       ...preview,
       schema: baseIncoming,
     });
-    const diff = diffSchema(state.schema, prepared.incoming, {
-      mode: "partial",
-      touchedEntityKeys: prepared.touchedEntityKeys,
-    });
+    const diff = diffSchema(state.schema, prepared.incoming, prepared.diffOptions);
     diff.warnings.unshift(...prepared.warnings);
-    if (isAllUnchanged(diff)) {
+    // Tables that the DDL leaves out are shown, so that a table that is gone does not pass for a match.
+    if (isAllUnchanged(diff) && diff.leftOut.length === 0) {
       setImportNotice(preview.warnings.length + diff.warnings.length > 0
         ? ["No changes to apply, but parts of this DDL were skipped.", ...diff.warnings].join(" ")
         : "No changes detected — your diagram already matches this DDL.");
       return;
     }
-    setPending({ incoming: prepared.incoming, diff });
+    setPending({ incoming: prepared.incoming, diff, hasSkippedParts: preview.warnings.length + diff.warnings.length > 0 });
   };
 
   const handleApplyMerge = (mergedSchema: ERDSchema) => {
@@ -193,6 +191,7 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
         current={state.schema}
         incoming={pending.incoming}
         diff={pending.diff}
+        hasSkippedParts={pending.hasSkippedParts}
         onCancel={closeAll}
         onBack={() => setPending(null)}
         onApply={handleApplyMerge}

@@ -203,6 +203,13 @@ describe("tables of the same name in several schemas", () => {
     ]);
   });
 
+  it("names the columns of a foreign key that it cannot draw, if it can read them", () => {
+    const unread = (key: string) => links(`CREATE TABLE t (a INT, b INT, ${key});`).unreadKeys;
+    expect(unread("FOREIGN KEY (a, b) REFERENCES u (a, b)")).toEqual([{ tableName: "t", key: "foreign", columnNames: ["a", "b"] }]);
+    expect(unread("FOREIGN KEY (a) REFERENCES (id)")).toEqual([{ tableName: "t", key: "foreign", columnNames: ["a"] }]);
+    expect(unread("FOREIGN KEY a REFERENCES u (id)")).toEqual([{ tableName: "t", key: "foreign" }]);
+  });
+
   it("finds a table that only one of the statements names with its schema", () => {
     expect(read("CREATE TABLE users (id INT); ALTER TABLE public.users ADD PRIMARY KEY (id);").keyOf("users")).toEqual(["id"]);
     expect(read("CREATE TABLE public.users (id INT); ALTER TABLE users ADD PRIMARY KEY (id);").keyOf("users")).toEqual(["id"]);

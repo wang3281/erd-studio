@@ -222,10 +222,7 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
     `);
 
     const prepared = prepareSmartMergeInput(current, parsed);
-    const diff = diffSchema(current, prepared.incoming, {
-      mode: "partial",
-      touchedEntityKeys: prepared.touchedEntityKeys,
-    });
+    const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
     const result = applyDiff(current, prepared.incoming, diff);
 
     expect(prepared.warnings).toEqual([]);
@@ -254,10 +251,7 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
     `);
 
     const prepared = prepareSmartMergeInput(current, parsed);
-    const diff = diffSchema(current, prepared.incoming, {
-      mode: "partial",
-      touchedEntityKeys: prepared.touchedEntityKeys,
-    });
+    const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
     const result = applyDiff(current, prepared.incoming, diff);
 
     expect(prepared.warnings).toEqual([]);
@@ -300,10 +294,7 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
     expect(incrementalParsed.foreignKeys).toHaveLength(5);
 
     const prepared = prepareSmartMergeInput(current, incrementalParsed);
-    const diff = diffSchema(current, prepared.incoming, {
-      mode: "partial",
-      touchedEntityKeys: prepared.touchedEntityKeys,
-    });
+    const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
     const result = applyDiff(current, prepared.incoming, diff);
 
     expect(prepared.warnings).toEqual([]);
@@ -332,10 +323,7 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
 
     const started = performance.now();
     const prepared = prepareSmartMergeInput(current, parsed);
-    const diff = diffSchema(current, prepared.incoming, {
-      mode: "partial",
-      touchedEntityKeys: prepared.touchedEntityKeys,
-    });
+    const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
     const result = applyDiff(current, prepared.incoming, diff);
     const elapsedMs = performance.now() - started;
 
@@ -365,10 +353,7 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
 
     const started = performance.now();
     const prepared = prepareSmartMergeInput(current, parsed);
-    const diff = diffSchema(current, prepared.incoming, {
-      mode: "partial",
-      touchedEntityKeys: prepared.touchedEntityKeys,
-    });
+    const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
     const result = applyDiff(current, prepared.incoming, diff);
     const elapsedMs = performance.now() - started;
 
@@ -411,7 +396,7 @@ describe("Smart Merge end-to-end (parse → diff → apply)", () => {
 
     const added = parseDDL("ALTER TABLE overrides ADD COLUMN key text, ADD index integer;");
     const next = prepareSmartMergeInput(current, added);
-    const partial = diffSchema(current, next.incoming, { mode: "partial", touchedEntityKeys: next.touchedEntityKeys });
+    const partial = diffSchema(current, next.incoming, next.diffOptions);
     expect(applyDiff(current, next.incoming, partial).schema.entities[1].columns.map(({ name }) => name)).toEqual(["id", "setting_key", "key", "index"]);
   });
 });
