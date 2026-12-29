@@ -335,6 +335,14 @@ export function prepareSmartMergeInput(
     }
   }
 
+  /** What an ALTER leaves of a canvas column has its id. Another canvas column can have its name by then. */
+  function findImportedColumn(imported: Entity | undefined, table: Entity, column: Column): Column | undefined {
+    const sameId = imported?.columns.find(({ id }) => id === column.id);
+    if (sameId) return sameId;
+    const sameName = findColumn(imported, column.name);
+    return table.columns.some(({ id }) => id === sameName?.id) ? undefined : sameName;
+  }
+
   /** The merge keeps relations that the import does not mention, so their columns keep the mark too. */
   function keepForeignKeyMarksOfRelations(): void {
     if (current.relations.length === 0 || incoming.entities.length === 0) return;
@@ -355,7 +363,7 @@ export function prepareSmartMergeInput(
       const importedParent = parent && findCurrentEntity(parent.name) === parent
         ? incomingByKey.get(normName(parent.name))
         : undefined;
-      const importedParentColumn = parentColumn && findColumn(importedParent, parentColumn.name);
+      const importedParentColumn = parent && parentColumn && findImportedColumn(importedParent, parent, parentColumn);
       if (importedParent && parentColumn && !importedParentColumn) continue;
       // The merge drops a foreign key that the import would have, and sets the mark of one that it has.
       if (relation.source === "ddl" && relation.cardinality !== "N:M" && parent && isForeignKeyStated(
@@ -363,7 +371,7 @@ export function prepareSmartMergeInput(
         diffOptions,
       )) continue;
       const importedChild = incomingByKey.get(normName(child.name));
-      const column = findColumn(importedChild, childColumn.name);
+      const column = findImportedColumn(importedChild, child, childColumn);
       if (!importedChild || !column) continue;
       // The merge turns a 1:1 relation of the app if the import has the key at the other end only.
       if (

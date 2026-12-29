@@ -16,7 +16,7 @@ interface RowListProps<T> {
 
 /**
  * The rows of a list inside a dialog. A long list is cut into groups, and a
- * group is a single piece of text until it comes near the visible part. The
+ * group is only the names of its rows until it comes near the visible part. The
  * browser's search and screen readers find that text too. A group that was drawn
  * stays, because its rows can have the focus or be open.
  *
@@ -93,7 +93,7 @@ const RowGroup = memo(function RowGroup<T>({
   }
   return (
     <div ref={textRef} className="row-group-text" style={{ "--row-height": `${rowHeight}px` } as CSSProperties}>
-      {rows.map(text).join("\n\n")}
+      {rows.map((row, index) => <div key={index}>{text(row)}</div>)}
     </div>
   );
 }) as <T>(props: RowGroupProps<T>) => ReactNode;

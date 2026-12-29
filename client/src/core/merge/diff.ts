@@ -429,8 +429,12 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       if (isFromDdl) followedById.push({ ends, rel });
       continue;
     }
-    // The first is no foreign key, and applyDiff drops the second.
-    if (!isFromDdl && (rel.cardinality === "N:M" || losesColumn(rel))) continue;
+    // Another column can have the name of one that is gone, so the names say nothing.
+    if (losesColumn(rel)) {
+      if (isFromDdl) followedById.push({ ends: null, rel });
+      continue;
+    }
+    if (!isFromDdl && rel.cardinality === "N:M") continue;
     const matchKey = toMatchKey(ends);
     const sameKey = currentByMatchKey.get(matchKey);
     if (sameKey) sameKey.push({ rel, ends });
@@ -513,10 +517,8 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   for (const [matchKey, sameKey] of currentByMatchKey) {
     for (const { rel, ends } of sameKey) {
       if (rel.source !== "ddl" || matched.has(rel)) continue;
-      let stays: boolean;
-      if (incomingByMatchKey.has(matchKey)) stays = !losesColumn(rel); // a second one between the same columns
-      else if (mode === "full") stays = false;
-      else {
+      let stays = incomingByMatchKey.has(matchKey); // a second one between the same columns
+      if (!stays && mode === "partial") {
         // The export writes N:M as a comment, so an import that lacks it says nothing.
         stays = currentRelationStillValidForPartial(rel, currentLookup, incomingByKey, incomingColKeysByEntity) &&
           (rel.cardinality === "N:M" || !isForeignKeyStated(ends, options));

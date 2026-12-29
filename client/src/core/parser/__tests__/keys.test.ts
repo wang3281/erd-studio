@@ -659,3 +659,38 @@ it("reads the next value of a sequence as auto-increment in CREATE TABLE too", (
     [false, false, "nextval('a')*nextval('b')"],
   ]);
 });
+
+it.each([
+  ["CREATE TABLE b PARTITION OF a FOR VALUES IN (1);", "CREATE TABLE b: no list of columns - skipped"],
+  ["CREATE TABLE b (LIKE a);", "CREATE TABLE b: no list of columns - skipped"],
+  ["DO $$ BEGIN ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES a(id); END $$;", "FOREIGN KEY inside a string or a code block - skipped"],
+  ["EXEC('ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES a(id)');", "FOREIGN KEY inside a string or a code block - skipped"],
+])("says that it skips %s", (statement, message) => {
+  const { schema, warnings } = parseDDL(`CREATE TABLE a (id INT);\n${statement}`);
+  expect(schema.entities.map(({ name }) => name)).toEqual(["a"]);
+  expect(warnings).toMatchObject([{ line: 2, message }]);
+});
+
+it.each(["2fa_codes", ":name"])("skips a temporary table called %s without an error", (name) => {
+  const { schema, errors } = parseDDL(`CREATE TABLE a (id INT);\nCREATE TEMPORARY TABLE ${name} (id INT);\nCREATE TABLE z (id INT);`);
+  expect(errors).toEqual([]);
+  expect(schema.entities.map(({ name }) => name)).toEqual(["a", "z"]);
+});
+
+it("keeps the mark of a column until its last foreign key is dropped", () => {
+  const sql = `CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (a INT, CONSTRAINT x FOREIGN KEY (a) REFERENCES p(id), CONSTRAINT y FOREIGN KEY (a) REFERENCES p(id));
+    ALTER TABLE t DROP CONSTRAINT x;`;
+  const mark = (ddl: string) => parseDDL(ddl).schema.entities[1].columns[0].isForeignKey;
+  expect(mark(sql)).toBe(true);
+  expect(mark(`${sql} ALTER TABLE t DROP CONSTRAINT y;`)).toBe(false);
+});
+
+it("reads many keys and changes of them in linear time", () => {
+  const table = "CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (id INT, a0 INT);";
+  const started = performance.now();
+  parseDDL(table + "ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (id) REFERENCES p(id); ALTER TABLE t DROP CONSTRAINT k;".repeat(10_000));
+  parseDDL(`${table}ALTER TABLE t ADD FOREIGN KEY (a0) REFERENCES p(id);${Array.from({ length: 10_000 }, (_, i) => `ALTER TABLE t CHANGE COLUMN a${i} a${i + 1} INT;`).join("")}`);
+  parseDDL(`SELECT '${"FOREIGN KEY a a a (".repeat(20_000)}', '${"FOREIGN KEY".padEnd(200_000)}', '${"FOREIGN ".repeat(20_000)}';`);
+  parseDDL("INSERT INTO t.a.b.c VALUES (1);".repeat(20_000));
+  expect(performance.now() - started).toBeLessThan(3_000);
+});

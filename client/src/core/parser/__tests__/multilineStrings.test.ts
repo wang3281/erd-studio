@@ -43,6 +43,17 @@ It''s one row per order; CREATE TABLE fake (id INT);
     expect(read(`CREATE TABLE t (id INT);\nINSERT INTO t VALUES ('${text}'), ('${text}', NULL);`).column.name).toBe("id");
   });
 
+  it.each([
+    ["a TEXT DEFAULT 'Dear user,\nthank you,'::text NOT NULL", "'Dear user,\nthank you,'::text"],
+    ["a TEXT DEFAULT 'Dear user,\nthank you,' COMMENT '#x'", "'Dear user,\nthank you,'"],
+    ["a TEXT[] DEFAULT ARRAY['x\ny,']", "ARRAY['x\ny,']"],
+    ["a TEXT DEFAULT 'x\ny,' || '/img/a.png'", "'x\ny,'||'/img/a.png'"],
+    ["a TEXT DEFAULT 'x\ny,' -- it's ours\n", "'x\ny,'"],
+  ])("can end like that also if something else follows on its line: %j", (definition, defaultValue) => {
+    expect(read(`CREATE TABLE t (id INT, ${definition});`).column).toMatchObject({ name: "a", defaultValue });
+    expect(read("CREATE TABLE t (id INT);\nINSERT INTO t VALUES ('<p>a\n</p>', '<p>b\n</p>'), ('Hello,\nsee you,', '/img/a.png');").column.name).toBe("id");
+  });
+
   it("is skipped in the rows of a dump", () => {
     const { column } = read(`CREATE TABLE t (id INT, note TEXT);
       INSERT INTO t VALUES (1, 'first line
@@ -66,12 +77,19 @@ describe("a string whose closing quote is missing", () => {
   // A later string can start with a character that also may follow a string.
   it.each(["'#ffffff'", "'/img/a.png'", "','", "' '", "'- x'", "'%Y'"])("does not end at the start of a later string: %s", (later) => {
     const { schema, errors } = parseDDL(
-      `CREATE TABLE t (\n  a TEXT DEFAULT 'oops,\n  b INT\n);\nCREATE TABLE u (id INT);\nCREATE TABLE after (\n  c TEXT CHECK (c IN ('x', ${later})),\n  d TEXT DEFAULT ${later},\n  e INT\n);`,
+      `CREATE TABLE t (\n  a TEXT DEFAULT 'oops,\n  b INT\n);\nCREATE TABLE u (id INT);\nCREATE TABLE after (\n  c TEXT CHECK (c IN (${later}, 'x')),\n  d TEXT DEFAULT ${later},\n  e INT\n);`,
     );
     expect(errors.map(({ line, message }) => [line, message])).toEqual([[2, "Unterminated string literal"]]);
     expect(schema.entities.map(({ name }) => name)).toEqual(["t", "u", "after"]);
     expect(schema.entities[2].columns.map(({ name }) => name)).toEqual(["c", "d", "e"]);
   });
+
+  it.each(["c <> ', '", "c <> ', ' -- it's\n", "c || ', '", "c BETWEEN ', ' AND 'x'", "c > 1 OR ', ' < c", "CASE WHEN c THEN ', ' END", "CASE c WHEN ', ' THEN 1 ELSE 'x' END", "c LIKE d ESCAPE ', '"])(
+    "does not end at the start of a later string in %s", (check) => {
+      const { schema, errors } = parseDDL(`CREATE TABLE t (a TEXT DEFAULT 'oops,\n b INT);\nCREATE TABLE u (id INT);\nCREATE TABLE after (c TEXT CHECK (${check}));`);
+      expect(errors.map(({ line }) => line)).toEqual([1]);
+      expect(schema.entities.map(({ name }) => name)).toEqual(["t", "u", "after"]);
+    });
 
   it("is reported for two of them, and for apostrophes in a text that is no comment", () => {
     const lines = (sql: string) => parseDDL(sql).errors.map(({ line }) => line);
@@ -92,12 +110,26 @@ CREATE TABLE authors (
     expect(schema.entities.map(({ columns }) => columns.length)).toEqual([1, 4]);
   });
 
+  // Without backslashes as escapes, '\'' would go on to the next quote.
+  it.each([
+    "SELECT '\\'';\nSELECT ';';\nCREATE TABLE t (id INT);",
+    "UPDATE t SET name = 'users\\'' WHERE id = 1;\nSELECT GROUP_CONCAT(email SEPARATOR ';') FROM users;\nCREATE TABLE t (id INT);",
+    "ALTER TABLE x ADD q CHAR(1) DEFAULT '\\'';\nCREATE TABLE t (id INT, a TEXT CHECK (a <> ';'));",
+    "SELECT '\\'';\nCREATE TABLE t (id INT, a TEXT CHECK (a > ';'));",
+    "INSERT INTO x SELECT ':', '\\'' FROM y;\nCREATE TABLE t (id INT, a TEXT CHECK (a BETWEEN '#' AND '; '), b TEXT CHECK (b IN (':', '\\'\\\\')));",
+  ])("is not seen where each string is on one line: %s", (sql) => {
+    const { schema, errors } = parseDDL(sql);
+    expect(errors).toEqual([]);
+    expect(schema.entities.map(({ name }) => name)).toEqual(["t"]);
+  });
+
   it("does not take longer than the length of the text", () => {
     const start = performance.now();
     const n = 200_000;
     expect(tokenize(`SELECT ${"\\'a\\' ".repeat(n / 12)}x' '\n${"b ".repeat(n / 4)}`).length).toBeGreaterThan(0);
     expect(tokenize(`'\\'\n${"\\'\n".repeat(n / 6)}`).length).toBeGreaterThan(0);
     expect(tokenize(`'a\n${"(\\'".repeat(n / 6)}('${"b".repeat(n / 2)}`).length).toBeGreaterThan(0);
+    expect(tokenize(`SELECT ${"--\\'\\\n,' (' \\'".repeat(n / 14)} '--*/''`).length).toBeGreaterThan(0);
     for (const line of ["'a\nb", "'\\'a\n", "'a\\\nb'c", "\\\\\n'a", "'E'\n", "COMMENT 'x\n\\'y", "a TEXT DEFAULT 'x\\'\n,"]) {
       expect(tokenize(line.repeat(100_000 / line.length)).length).toBeGreaterThan(0);
     }

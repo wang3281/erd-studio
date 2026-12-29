@@ -107,13 +107,66 @@ describe("a foreign key that is no longer in the DDL", () => {
     ["with a name that was not understood", orders(", CONSTRAINT dbo.fk FOREIGN KEY (user_id) REFERENCES users(id)")],
     ["in a form of ALTER that is not read", `${orders()} ALTER TABLE orders ADD CONSTRAINT IF NOT EXISTS fk FOREIGN KEY (user_id) REFERENCES users(id);`],
     ["in a DO block", `${orders()} DO $$ BEGIN ALTER TABLE "orders" ADD CONSTRAINT "fk" FOREIGN KEY ("user_id") REFERENCES "users"("id"); EXCEPTION WHEN duplicate_object THEN null; END $$;`],
+    ["after a word that is not read", `${orders()} ALTER TABLE orders NOCHECK ADD FOREIGN KEY (user_id) REFERENCES users(id);`],
+    ["in ALTER IGNORE TABLE", `${orders()} ALTER IGNORE TABLE orders ADD CONSTRAINT fk_owner FOREIGN KEY (user_id) REFERENCES users(id);`],
     ["in a string that gets executed", `${orders()} EXEC('ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)');`],
+    ["in EXEC after GO", `${orders()}\nGO\nEXEC('ALTER TABLE [orders] ADD CONSTRAINT [fk] FOREIGN KEY ([user_id]) REFERENCES [users]([id])')\nGO`],
+    ["in EXEC after IF", `${orders()} IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys) EXEC('ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)');`],
+    ["in a statement that MySQL prepares", `${orders()} SET @s = IF(@n > 0, 'SELECT 1', 'ALTER TABLE orders ADD FOREIGN KEY fk (user_id) REFERENCES users(id)'); PREPARE s FROM @s; EXECUTE s;`],
+    ["in a string in double quotes", `${orders()} SET @s = "ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)"; PREPARE s FROM @s; EXECUTE s;`],
+    ["in a string of several parts", `${orders()} SET @s = CONCAT('ALTER TABLE orders ADD FOREIGN KEY (', @column, ') REFERENCES users(id)');`],
+    ["in a block of Oracle", `${orders()} BEGIN EXECUTE IMMEDIATE 'ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)'; END;`],
   ])("stays if the column has a key %s", (_, ddl) => {
     const { schema, diff, isUnchanged } = smartMerge(current, PARENTS + ddl);
     expect(diff.stats.relationsRemoved).toBe(0);
     expect(isUnchanged).toBe(true);
     expect(links(schema)).toEqual(links(current));
     expect(marks(schema)).toEqual(["orders.user_id"]);
+  });
+
+  it.each([
+    "SET @n = (SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_type = 'FOREIGN KEY');",
+    "SET @s = IF(@n > 0, 'ALTER TABLE orders DROP FOREIGN KEY fk_owner', 'SELECT 1');",
+    "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'Foreign key to accounts (see the docs)';",
+  ])("goes although a string has the words: %s", (statement) => {
+    const { schema } = smartMerge(current, PARENTS + orders(TO_ACCOUNTS) + statement);
+    expect(links(schema)).toEqual(["orders.user_id->accounts.id N:1 ddl"]);
+  });
+
+  it.each(["DROP CONSTRAINT fk_owner", "DROP FOREIGN KEY fk_owner", "DROP CONSTRAINT IF EXISTS fk_owner"])("goes if the DDL creates and then drops it: %s", (action) => {
+    const dropped = `${PARENTS}${orders(TO_USERS)} ALTER TABLE orders ${action};`;
+    expect(links(smartMerge(current, dropped).schema)).toEqual([]);
+    expect(marks(smartMerge(current, dropped).schema)).toEqual([]);
+
+    const replaced = `${dropped} ALTER TABLE orders ADD${TO_ACCOUNTS.slice(1)};`;
+    const { schema } = smartMerge(current, replaced);
+    expect(links(schema)).toEqual(["orders.user_id->accounts.id N:1 ddl"]);
+    expect(marks(schema)).toEqual(["orders.user_id"]);
+    expect(smartMerge(schema, replaced).isUnchanged).toBe(true);
+  });
+
+  it("goes if the DDL drops it by the name that PostgreSQL gave it, or after its column got another name", () => {
+    const unnamed = orders(", FOREIGN KEY (user_id) REFERENCES users(id), FOREIGN KEY (user_id) REFERENCES accounts(id)");
+    const { schema } = smartMerge(current, `${PARENTS}${unnamed} ALTER TABLE orders DROP CONSTRAINT orders_user_id_fkey;`);
+    expect(links(schema)).toEqual(["orders.user_id->accounts.id N:1 ddl"]);
+    expect(marks(schema)).toEqual(["orders.user_id"]);
+
+    const renamed = smartMerge(current, `${PARENTS}${orders(TO_USERS)} ALTER TABLE orders CHANGE COLUMN user_id owner_id BIGINT; ALTER TABLE orders DROP FOREIGN KEY fk_owner;`);
+    expect(links(renamed.schema)).toEqual([]);
+    expect(marks(renamed.schema)).toEqual([]);
+  });
+
+  it("follows its columns when the DDL creates and then renames them", () => {
+    const child = `${PARENTS}${orders(TO_USERS)} ALTER TABLE orders CHANGE COLUMN user_id owner_id BIGINT;`;
+    const parent = `${PARENTS}${orders(TO_USERS)} ALTER TABLE users CHANGE COLUMN id uid BIGINT;`;
+    for (const [ddl, link] of [[child, "orders.owner_id->users.id"], [parent, "orders.user_id->users.uid"]]) {
+      for (const canvas of [current, load("")]) {
+        const { schema, warnings } = smartMerge(canvas, ddl);
+        expect(warnings).toEqual([]);
+        expect(links(schema)).toEqual([`${link} N:1 ddl`]);
+        expect(smartMerge(schema, ddl).isUnchanged).toBe(true);
+      }
+    }
   });
 
   it("is still there in the script of SQL Server Management Studio", () => {
@@ -149,6 +202,41 @@ GO`;
       "CREATE TABLE orders (id BIGINT PRIMARY KEY, user_id BIGINT, a INT, b INT, FOREIGN KEY (a, b) REFERENCES accounts(a, b));");
     expect(links(schema)).toEqual([]);
     expect(marks(schema)).toEqual([]);
+  });
+});
+
+describe("a column that is dropped while another one takes its name", () => {
+  const TWO_KEYS = ["new_user_id BIGINT REFERENCES users(id)", "user_id BIGINT REFERENCES users(id)"];
+  const SWAP = "ALTER TABLE orders DROP COLUMN user_id; ALTER TABLE orders CHANGE COLUMN new_user_id user_id BIGINT;";
+
+  it.each([[TWO_KEYS], [[...TWO_KEYS].reverse()]])("takes its foreign key along: %j", (columns) => {
+    const { schema, diff } = smartMerge(load(`${PARENTS} CREATE TABLE orders (id BIGINT PRIMARY KEY, ${columns.join(", ")});`), SWAP);
+    expect(diff.stats).toMatchObject({ relationsAdded: 0, relationsRemoved: 1 });
+    expect(links(schema)).toEqual(["orders.user_id->users.id N:1 ddl"]);
+  });
+
+  it("does not leave its foreign key to the other column", () => {
+    const current = load(PARENTS + orders(`${TO_USERS}, new_user_id BIGINT`));
+    expect(links(smartMerge(current, SWAP).schema)).toEqual([]);
+    const added = smartMerge(current, `ALTER TABLE orders ADD FOREIGN KEY (new_user_id) REFERENCES users(id); ${SWAP}`);
+    expect(added.warnings).toEqual([]);
+    expect(links(added.schema)).toEqual(["orders.user_id->users.id N:1 ddl"]);
+  });
+
+  it("does not get the foreign keys of a new column with its name", () => {
+    const { schema, warnings } = smartMerge(load(PARENTS + orders()), `ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES accounts(id);
+      ALTER TABLE orders DROP COLUMN user_id; ALTER TABLE orders ADD COLUMN user_id BIGINT;
+      ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id); ALTER TABLE orders CHANGE COLUMN user_id owner_id BIGINT;`);
+    expect(links(schema)).toEqual(["orders.owner_id->users.id N:1 ddl"]);
+    expect(warnings).toEqual([expect.stringContaining("orders.user_id")]);
+  });
+
+  it("does not hide the foreign key that the DDL adds to the new parent column", () => {
+    const current = load("CREATE TABLE users (id BIGINT PRIMARY KEY, uid BIGINT UNIQUE); CREATE TABLE orders (id BIGINT PRIMARY KEY, owner BIGINT REFERENCES users(id));");
+    const { schema, diff } = smartMerge(current, `ALTER TABLE users DROP COLUMN id; ALTER TABLE users CHANGE COLUMN uid id BIGINT;
+      ALTER TABLE orders CHANGE COLUMN owner user_id BIGINT; ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id);`);
+    expect(diff.stats).toMatchObject({ relationsAdded: 1, relationsRemoved: 1 });
+    expect(links(schema)).toEqual(["orders.user_id->users.id N:1 ddl"]);
   });
 });
 
@@ -233,6 +321,30 @@ describe("a relation that was made in the app and that the DDL has too", () => {
       expect(links(schema).map((link) => link.split(" ")[0])).toEqual(["b.id->a.id", "a.id->b.id"]);
       expect(smartMerge(schema, both).isUnchanged).toBe(true);
     });
+  });
+
+  it("keeps its mark if the DDL creates its table and renames the column that it refers to", () => {
+    const confirmed = smartMerge(draw(bare, "orders.user_id->users.id", { cardinality: "N:1", source: "manual" }), DDL).schema;
+    const { schema } = smartMerge(confirmed, `ALTER TABLE users CHANGE COLUMN id uid BIGINT; ${orders()}`);
+    expect(links(schema)).toEqual(["orders.user_id->users.uid N:1 manual CASCADE"]);
+    expect(marks(schema)).toEqual(["orders.user_id"]);
+
+    // Here the column is gone, and another one has its name.
+    const other = { ...confirmed, entities: confirmed.entities.map((entity) => entity.name !== "users" ? entity
+      : { ...entity, columns: [...entity.columns, { ...entity.columns[0], id: "uid", name: "uid", isPrimaryKey: false }] }) };
+    const gone = smartMerge(other, `ALTER TABLE users DROP COLUMN id; ALTER TABLE users CHANGE COLUMN uid id BIGINT; ${orders()}`).schema;
+    expect(links(gone)).toEqual([]);
+    expect(marks(gone)).toEqual([]);
+  });
+
+  it("keeps its direction if it is 1:1 and the DDL has other keys at its columns", () => {
+    const table = (name: string, rest = "") => `CREATE TABLE ${name} (id BIGINT PRIMARY KEY${rest});`;
+    const current = draw(load(table("users") + table("staff", " REFERENCES users(id)") + table("bosses")), "bosses.id->staff.id", { cardinality: "1:1", source: "manual" });
+    const ddl = table("users") + table("staff") + table("bosses", " REFERENCES users(id)");
+    const { schema } = smartMerge(current, ddl);
+    expect(links(schema)).toEqual(["staff.id->bosses.id 1:1 manual", "bosses.id->users.id N:1 ddl"]);
+    expect(generateDDL(schema, { dialect: "postgresql" })).toMatch(/ALTER TABLE staff [^;]*REFERENCES bosses/);
+    expect(smartMerge(schema, ddl).isUnchanged).toBe(true);
   });
 
   it("stays if the DDL does not have it", () => {
@@ -398,14 +510,24 @@ describe("canvas tables that the DDL leaves out", () => {
     "CREATE TABLE users PARTITION OF accounts FOR VALUES FROM (1) TO (2);",
     "CREATE TABLE users LIKE accounts;",
     "CREATE TABLE users AS SELECT * FROM accounts;",
+    "CREATE TABLE users (LIKE a INCLUDING ALL);",
+    "CREATE OR REPLACE TABLE users (id BIGINT PRIMARY KEY);",
+    "CREATE EXTERNAL TABLE users (id BIGINT);",
+    "INSERT INTO app.users VALUES (1);",
+    "CREATE TRIGGER t BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION f();",
+    "CREATE VIEW v AS SELECT * FROM users;",
+    "LOCK TABLES `users` WRITE;",
+    "ALTER TABLE a ADD CONSTRAINT IF NOT EXISTS fk FOREIGN KEY (id) REFERENCES users(id);",
   ])("are not listed if a statement names them: %s", (statement) => {
     const { diff } = smartMerge(current, `CREATE TABLE a (id INT); ${statement}`);
     expect(diff.leftOut.map(({ name }) => name)).toEqual(["accounts", "orders"]);
+    expect(diff.stats.relationsRemoved).toBe(0);
   });
 
-  it("are listed if the DDL drops them or names a schema like them", () => {
-    expect(smartMerge(current, "USE users; CREATE TABLE a (id INT); DROP TABLE users;").diff.leftOut).toHaveLength(3);
-  });
+  it.each(["USE users;", "DROP TABLE users;", "DROP TABLE IF EXISTS app.users;", "IF OBJECT_ID('users') IS NOT NULL DROP TABLE dbo.users;"])(
+    "are listed if the DDL drops them or names a schema like them: %s", (statement) => {
+      expect(smartMerge(current, `CREATE TABLE a (id INT); ${statement}`).diff.leftOut).toHaveLength(3);
+    });
 
   it("take their own relations along when another table has the same name", () => {
     const sql = "CREATE TABLE a.items (id INT PRIMARY KEY, user_id INT REFERENCES users(id)); CREATE TABLE b.items (id INT PRIMARY KEY, user_id INT REFERENCES users(id));";

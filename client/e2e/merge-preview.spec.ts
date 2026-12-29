@@ -76,7 +76,7 @@ test("a large merge preview draws the rows near the visible part and leaves none
 });
 
 // Otherwise a name that the browser's search found moves out of view when its row is drawn.
-test("the rows of a large merge preview are as high as the text that stood for them", async ({ page }) => {
+for (const width of [1280, 390]) test(`the rows of a large merge preview are as high as the text that stood for them, ${width} px wide`, async ({ page }) => {
   const ddl = (prefix: string, action: string) => Array.from({ length: 250 }, (_, i) => {
     const name = (n: number) => `${prefix}_${["orders", "customer_addresses", "product_category_translations"][n % 3]}_${n}`;
     return `CREATE TABLE ${name(i)} (id INT PRIMARY KEY, up_id INT${i === 0 ? "" : ` REFERENCES ${name(i - 1)}(id)${action}`});`;
@@ -86,6 +86,7 @@ test("the rows of a large merge preview are as high as the text that stood for t
   const preview = await openMergeOf(page, ddl("old", ""), [ddl("old", " ON DELETE CASCADE"), ddl("new", ""), missing].join("\n"));
   await expect(preview.getByRole("heading", { name: "Relations (+249 / ~249 / −0)", exact: true })).toBeAttached();
   await expect(preview.getByRole("heading", { name: "Warnings", exact: true })).toBeAttached();
+  await page.setViewportSize({ width, height: 844 });
 
   const heights = () => preview.locator(".row-group, .row-group-text").evaluateAll((groups) => (
     groups.map((group) => (group as HTMLElement).offsetHeight)
@@ -204,11 +205,32 @@ test("the preview opens on its title, and keeps the focus inside", async ({ page
   await expect(preview.getByRole("checkbox", { name: "Delete all 2", exact: true })).toBeFocused();
 });
 
-test("long table names stay inside the preview on a phone", async ({ page }) => {
-  const table = (name: string) => `CREATE TABLE ${name} (id INT PRIMARY KEY);`;
+test("the preview says which relations and warnings to expect", async ({ page }) => {
+  const TWO = "CREATE TABLE users (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT REFERENCES users(id));";
+  const canvas = `${TWO} CREATE TABLE gone (id INT PRIMARY KEY, order_id INT REFERENCES orders(id));`;
+  const preview = await openMergeOf(page, canvas, `${TWO} CREATE TABLE added (id INT PRIMARY KEY);`);
+  await expect(preview).toContainText("relations will be preserved.");
+  await preview.getByRole("checkbox", { name: "Delete gone", exact: true }).check();
+  await expect(preview).toContainText("relations will be preserved, except for the relations of the deleted tables.");
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const again = await openImport(page, `${TWO} ALTER TABLE nowhere ADD COLUMN x INT;`);
+  await again.getByRole("button", { name: "Continue…", exact: true }).click();
+  await expect(preview).toContainText("See the warnings below.");
+});
+
+test("long names and types stay inside the preview on a phone", async ({ page }) => {
+  const table = (name: string, rest = "") => `CREATE TABLE ${name} (id INT PRIMARY KEY${rest});`;
   const names = [2023, 2024].map((year) => `customer_subscription_billing_history_${year}`);
-  const preview = await openMergeOf(page, [...names, "kept"].map(table).join(" "), table("kept"));
+  const values = Array.from({ length: 12 }, (_, i) => `'status_value_${i}'`).join(", ");
+  const preview = await openMergeOf(
+    page,
+    [...names.map((name) => table(name, `, status ENUM(${values})`)), table("kept")].join(" "),
+    `${table("kept")} ALTER TABLE customer_subscription_billing_history_identifier_of_previous ADD COLUMN x INT;`,
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(preview.locator(".diff-row-name")).toHaveText(names);
+  await preview.locator(".diff-row-toggle").first().click();
+  await expect(preview.locator(".diff-col")).toHaveCount(2);
   expect(await preview.evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBeLessThanOrEqual(0);
 });

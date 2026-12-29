@@ -174,26 +174,36 @@ export function applyDiff(
 
   const mergedRelations: Relation[] = [];
 
-  /**
-   * Which end of a 1:1 relation drawn by hand holds the key depends on the marks
-   * of both columns, and the import can change those. The DDL has the last word.
-   */
+  // Which end of a 1:1 relation drawn by hand holds the key depends on the marks
+  // of both columns, and the import can change those.
+  const isSourceChild = (relation: Relation, schema: ERDSchema) => {
+    const { childEntityId, childColumnId } = getRelationFlow(relation, schema);
+    return childEntityId === relation.sourceEntityId && childColumnId === relation.sourceColumnId;
+  };
+  const turn = (r: Relation): Relation => ({
+    ...r,
+    sourceEntityId: r.targetEntityId,
+    sourceColumnId: r.targetColumnId,
+    targetEntityId: r.sourceEntityId,
+    targetColumnId: r.sourceColumnId,
+  });
+
+  /** The DDL has the last word on a relation that it has too. */
   function directLikeForeignKey(r: Relation, { currentRelation, incomingRelation, isReversed = false }: RelationDiff): Relation {
     if (r.cardinality !== "1:1" || !currentRelation || !incomingRelation) return r;
-    const isSourceChild = (relation: Relation, schema: ERDSchema) => {
-      const { childEntityId, childColumnId } = getRelationFlow(relation, schema);
-      return childEntityId === relation.sourceEntityId && childColumnId === relation.sourceColumnId;
-    };
     const hasKeyAtSource = isSourceChild(currentRelation, current) !== isReversed;
     if (isSourceChild(r, mergedMarks) === hasKeyAtSource) return r;
-    const fromChild = hasKeyAtSource ? r : {
-      ...r,
-      sourceEntityId: r.targetEntityId,
-      sourceColumnId: r.targetColumnId,
-      targetEntityId: r.sourceEntityId,
-      targetColumnId: r.sourceColumnId,
-    };
+    const fromChild = hasKeyAtSource ? r : turn(r);
     return isSourceChild(fromChild, mergedMarks) ? fromChild : { ...fromChild, source: "ddl" };
+  }
+
+  /** One that the DDL does not have keeps its direction, if its ends can say it. */
+  function keepDirection(r: Relation): Relation {
+    if (r.cardinality !== "1:1" || r.source !== "manual") return r;
+    const wasSourceChild = isSourceChild(r, current);
+    if (isSourceChild(r, mergedMarks) === wasSourceChild) return r;
+    const turned = turn(r);
+    return isSourceChild(turned, mergedMarks) === wasSourceChild ? r : turned;
   }
 
   const mergedMarks: ERDSchema = { ...current, entities: merged, relations: [] };
@@ -204,7 +214,7 @@ export function applyDiff(
       removedRelationIds.push(r.id);
       continue;
     }
-    mergedRelations.push(r);
+    mergedRelations.push(keepDirection(r));
   }
 
   for (const rd of diff.relations) {

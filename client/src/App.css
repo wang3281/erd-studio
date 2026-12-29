@@ -808,25 +808,29 @@ kbd {
 }
 .diff-section-warn {
   background: var(--color-bg-warning-soft);
+  overflow-wrap: anywhere;
 }
 
-.row-group {
+.row-group,
+.row-group-text {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
-/* The names of rows that are not drawn yet, each where its row will be: a name and the empty line
-   after it are as high as a row with its gap. `content-visibility: auto` would hide them from screen
-   readers. Ligatures take most of the time that the browser needs for thousands of names. */
+/* The names of rows that are not drawn yet, each as high as its row will be, also where a long name
+   takes several lines. `content-visibility: auto` would hide them from screen readers. Ligatures take
+   most of the time that the browser needs for thousands of names. */
 .row-group-text {
-  padding: calc((var(--row-height) - var(--space-3)) / 4) var(--space-3);
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
   font-variant-ligatures: none;
-  line-height: calc((var(--row-height) + var(--space-3)) / 2);
   overflow-wrap: anywhere;
-  white-space: pre-line;
+}
+
+.row-group-text > div {
+  min-height: var(--row-height);
+  padding: var(--space-3);
 }
 
 .diff-row {
@@ -926,6 +930,7 @@ kbd {
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
 }
 .diff-col-added { background: var(--color-bg-success-soft); }
 .diff-col-modified { background: var(--color-bg-warning-soft); }
