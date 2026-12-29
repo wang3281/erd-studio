@@ -25,7 +25,14 @@ npm ci
 npm run typecheck
 npm test
 npm run build
+
+cd ../mcp
+npm ci
+npm run typecheck
+npm test
 ```
+
+MCP 서버는 `client/src/core`의 코드를 쓰고, 그 테스트는 `server/`의 서버를 실행합니다.
 
 파서 또는 Smart Merge 변경에는 `client/src/core/parser/__tests__` 또는 `client/src/core/merge/__tests__` 아래에 최소 회귀 테스트를 추가해야 합니다. 인증과 프로젝트 접근 변경은 관련 `401`, `403`, 세션 만료, 로그아웃 및 동일 출처 사례를 검증해야 합니다.
 

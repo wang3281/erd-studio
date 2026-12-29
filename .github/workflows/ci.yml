@@ -62,6 +62,33 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  mcp:
+    name: MCP / Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci
+      # Its tests talk to the real server.
+      - run: npm ci
+        working-directory: server
+      - run: npm run typecheck
+      # Builds the program first.
+      - run: npm test
+
   browser:
     name: Browser E2E / Node 22
     runs-on: ubuntu-latest
@@ -104,6 +131,11 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Install and build MCP server
+        working-directory: mcp
+        run: |
+          npm ci
+          npm run build
       # Part of the runner image, and the browser that e2e/helpers/browser-harness.mjs starts.
       - name: Check for Google Chrome
         run: /usr/bin/google-chrome --version
@@ -131,6 +163,10 @@ jobs:
       - name: Audit server dependencies
         if: ${{ !cancelled() && steps.setup-node.outcome == 'success' }}
         working-directory: server
+        run: npm audit --package-lock-only --audit-level=moderate
+      - name: Audit MCP dependencies
+        if: ${{ !cancelled() && steps.setup-node.outcome == 'success' }}
+        working-directory: mcp
         run: npm audit --package-lock-only --audit-level=moderate
 
   secrets:

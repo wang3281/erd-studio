@@ -2,6 +2,18 @@
 
 All notable changes will be documented in this file. The project follows Semantic Versioning once stable API guarantees are introduced.
 
+## Unreleased
+
+### Added
+
+- An [MCP server](mcp/README.md) in `mcp/` lets AI assistants such as Claude Code, Claude Desktop, Cursor and Codex list, read, search, create and edit projects, import SQL with a preview, export, and take back their own changes.
+- An open project shows what an AI or a teammate saves within about five seconds. It is merged with unsaved edits, a message names the changed tables, and `Cmd/Ctrl+Z` takes it back.
+
+### Changed
+
+- Saving a project that somebody else saved meanwhile merges both versions, table by table and field by field. It used to stop with "Save conflict". If both changed the same field, what is saved last stays.
+- `GET /api/projects/:name` answers `304` if `If-None-Match` names the current version. Such answers do not count towards the limit on anonymous reads.
+
 ## 0.1.0-alpha.4 — 2026-12-29
 
 ### Upgrading from 0.1.0-alpha.3
