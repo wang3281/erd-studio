@@ -4,6 +4,7 @@ import { DiffPreviewModal } from "../DiffPreviewModal";
 import { toggleId } from "../diffPreviewState";
 import { diffSchema, type EntityDiff, type RelationDiff, type SchemaDiff } from "../../core/merge";
 import { createColumn, createEntity, createRelation, createSchema } from "../../core/model/factory";
+import type { Relation } from "../../core/model/types";
 
 function buildDiff(): SchemaDiff {
   const addedEntity = createEntity({
@@ -75,7 +76,6 @@ function buildDiff(): SchemaDiff {
       relationsModified: 1,
       relationsRemoved: 1,
       relationsUnchanged: 0,
-      relationsUnmapped: 0,
     },
   };
 }
@@ -152,8 +152,11 @@ describe("DiffPreviewModal", () => {
     expect(html).toMatch(/<button type="button" class="btn-primary" disabled="">Apply Smart Merge/);
 
     const skipped = renderPreview(diff, { schemas: [current, incoming], hasSkippedParts: true });
-    expect(skipped).toContain("The DDL changes nothing, but parts of it were skipped.");
+    expect(skipped).toContain("The DDL changes nothing, but parts of it were skipped. Go back to see them.");
     expect(skipped).not.toContain("already match");
+
+    const warned = renderPreview({ ...diff, warnings: ["ALTER TABLE x: skipped"] }, { schemas: [current, incoming] });
+    expect(warned).toContain("The DDL changes nothing, but parts of it were skipped. See the warnings below.");
   });
 
   it("shows that a foreign key in the DDL confirms a suggested relation", () => {
@@ -170,6 +173,22 @@ describe("DiffPreviewModal", () => {
       }],
     });
     expect(html).toContain("suggested → in the DDL, ON DELETE CASCADE");
+  });
+
+  it("shows that a 1:1 relation gets turned", () => {
+    const relation = (source: "manual" | "ai" | "ddl", onDelete?: "CASCADE") => createRelation({
+      sourceEntityId: "u", sourceColumnId: "id", targetEntityId: "p", targetColumnId: "id", cardinality: "1:1", source, onDelete,
+    });
+    const text = (currentRelation: Relation, incomingRelation: Relation) => {
+      const html = renderPreview({
+        ...buildDiff(),
+        relations: [{ kind: "modified", key: "u.id->p.id|1:1", currentRelation, incomingRelation, isReversed: true }],
+      });
+      return /~ u\.id-&gt;p\.id {2}1:1<\/span><span class="diff-row-meta">([^<]*)</.exec(html)?.[1];
+    };
+    expect(text(relation("manual"), relation("ddl"))).toBe("turned to the direction in the DDL");
+    expect(text(relation("manual"), relation("ddl", "CASCADE"))).toBe("turned to the direction in the DDL; no action set → ON DELETE CASCADE");
+    expect(text(relation("ai"), relation("ddl"))).toBe("turned to the direction in the DDL; suggested → in the DDL, no action set");
   });
 
   it("toggles ids without mutating the previous selection", () => {

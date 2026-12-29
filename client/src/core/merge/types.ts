@@ -65,8 +65,8 @@ export type EntityDiff =
 
 
 /**
- * "modified" is the same foreign key with another ON DELETE or ON UPDATE, or a
- * suggested relation that the DDL confirms.
+ * "modified" is the same foreign key with another ON DELETE or ON UPDATE, a
+ * suggested relation that the DDL confirms, or a 1:1 relation that gets turned.
  */
 export type RelationDiffKind = "added" | "removed" | "modified" | "unchanged";
 
@@ -77,16 +77,14 @@ export interface RelationDiff {
   /** From the DDL, or a relation made in the app that the DDL has too. */
   currentRelation?: Relation;
   incomingRelation?: Relation;
-  /** Set when currentRelation is 1:1 and was made from the parent to the child, the other way round than a foreign key. */
-  isReversed?: true;
-  /** Set when an incoming DDL relation cannot be re-bound to the merged schema. */
-  unmapped?: "source" | "target" | "both";
+  /** Set when currentRelation is 1:1, was made in the app, and the DDL has the foreign key at the other end. */
+  isReversed?: boolean;
 }
 
 export interface SchemaDiff {
   mode: "full" | "partial";
   entities: EntityDiff[];
-  /** Canvas tables that a partial import with CREATE TABLE does not name. They stay, unless the user deletes them. */
+  /** Canvas tables that an import with CREATE TABLE never names. They stay, unless the user deletes them. */
   leftOut: Entity[];
   relations: RelationDiff[];
   warnings: string[];
@@ -99,7 +97,6 @@ export interface SchemaDiff {
     relationsModified: number;
     relationsRemoved: number;
     relationsUnchanged: number;
-    relationsUnmapped: number;
   };
 }
 
@@ -117,6 +114,8 @@ export interface DiffOptions {
   touchedEntityKeys?: Set<string>;
   /** Tables that the import creates, so that it names all their columns and keys. */
   createdEntityKeys?: ReadonlySet<string>;
+  /** Tables that the import names in any way, so that they still exist. */
+  namedEntityKeys?: ReadonlySet<string>;
   /** By the table that holds them. */
   unclearForeignKeys?: ReadonlyMap<string, UnclearForeignKey[]>;
 }

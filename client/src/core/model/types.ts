@@ -131,6 +131,8 @@ export interface ParseResult {
   alters: AlterDirective[];
   foreignKeys: ParsedForeignKey[];
   unreadKeys: UnreadKey[];
+  /** Every table that a statement creates, alters, comments or refers to, also where the statement is skipped. */
+  namedTables: ReadonlySet<string>;
   errors: ParseError[];
   warnings: ParseWarning[];
 }

@@ -33,7 +33,7 @@ export function useFocusTrap(
 
     const focusFirst = () => {
       const [first] = getFocusableElements(node);
-      (first ?? node).focus();
+      (node.querySelector<HTMLElement>("[data-initial-focus]") ?? first ?? node).focus();
     };
 
     const frame = window.requestAnimationFrame(focusFirst);
@@ -57,8 +57,10 @@ export function useFocusTrap(
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const active = document.activeElement;
+      // A heading or the dialog itself can have the focus, but Tab never stops there.
+      const isBeforeFirst = active === node || active?.hasAttribute("data-initial-focus");
 
-      if (event.shiftKey && active === first) {
+      if (event.shiftKey && (active === first || isBeforeFirst)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {

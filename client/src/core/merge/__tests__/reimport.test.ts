@@ -103,11 +103,44 @@ describe("a foreign key that is no longer in the DDL", () => {
     ["to a table that does not exist", orders(", FOREIGN KEY (user_id) REFERENCES other.people(id)")],
     ["to a column that does not exist", orders(", FOREIGN KEY (user_id) REFERENCES users(uid)")],
     ["that was not understood", orders(", FOREIGN KEY (user_id) REFERENCES (id)")],
+    ["whose columns cannot be read", orders(", FOREIGN KEY user_id REFERENCES users(id)")],
+    ["with a name that was not understood", orders(", CONSTRAINT dbo.fk FOREIGN KEY (user_id) REFERENCES users(id)")],
+    ["in a form of ALTER that is not read", `${orders()} ALTER TABLE orders ADD CONSTRAINT IF NOT EXISTS fk FOREIGN KEY (user_id) REFERENCES users(id);`],
+    ["in a DO block", `${orders()} DO $$ BEGIN ALTER TABLE "orders" ADD CONSTRAINT "fk" FOREIGN KEY ("user_id") REFERENCES "users"("id"); EXCEPTION WHEN duplicate_object THEN null; END $$;`],
+    ["in a string that gets executed", `${orders()} EXEC('ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)');`],
   ])("stays if the column has a key %s", (_, ddl) => {
     const { schema, diff, isUnchanged } = smartMerge(current, PARENTS + ddl);
     expect(diff.stats.relationsRemoved).toBe(0);
     expect(isUnchanged).toBe(true);
     expect(links(schema)).toEqual(links(current));
+    expect(marks(schema)).toEqual(["orders.user_id"]);
+  });
+
+  it("is still there in the script of SQL Server Management Studio", () => {
+    const script = (parent: string) => `${PARENTS}${orders()}
+ALTER TABLE [dbo].[orders]  WITH CHECK ADD  CONSTRAINT [fk_owner] FOREIGN KEY([user_id])
+REFERENCES [dbo].[${parent}] ([id])
+GO
+ALTER TABLE [dbo].[orders] CHECK CONSTRAINT [fk_owner]
+GO`;
+    expect(smartMerge(current, script("users")).isUnchanged).toBe(true);
+    expect(links(smartMerge(current, script("accounts")).schema)).toEqual(["orders.user_id->accounts.id N:1 ddl"]);
+  });
+
+  it("goes also when it referred to the second of two tables with one name", () => {
+    const twins = load(`CREATE TABLE auth.users (id BIGINT PRIMARY KEY); CREATE TABLE app.users (id BIGINT PRIMARY KEY);
+      ${orders(", FOREIGN KEY (user_id) REFERENCES app.users(id)")}`);
+    expect(links(twins)).toHaveLength(1);
+    const { schema } = smartMerge(twins, `CREATE TABLE auth.users (id BIGINT PRIMARY KEY); CREATE TABLE app.users (id BIGINT PRIMARY KEY); ${orders()}`);
+    expect(links(schema)).toEqual([]);
+    expect(marks(schema)).toEqual([]);
+  });
+
+  it("stays with its mark if it was made N:M in the app", () => {
+    const manyToMany = { ...current, relations: current.relations.map((rel) => ({ ...rel, cardinality: "N:M" as const })) };
+    const { schema, isUnchanged } = smartMerge(manyToMany, PARENTS + orders());
+    expect(isUnchanged).toBe(true);
+    expect(links(schema)).toEqual(["orders.user_id->users.id N:M ddl"]);
     expect(marks(schema)).toEqual(["orders.user_id"]);
   });
 
@@ -150,6 +183,58 @@ describe("a relation that was made in the app and that the DDL has too", () => {
     expect(links(smartMerge(schema, PARENTS + orders()).schema)).toEqual([]);
   });
 
+  it.each(["ai", "inferred"] as const)("counts as changed when the DDL confirms it (%s)", (source) => {
+    const current = draw(bare, "orders.user_id->users.id", { cardinality: "N:1", source });
+    const { diff, schema } = smartMerge(current, PARENTS + orders(TO_USERS));
+    expect(diff.stats).toMatchObject({ relationsAdded: 0, relationsModified: 1 });
+    expect(links(schema)).toEqual(["orders.user_id->users.id N:1 ddl"]);
+  });
+
+  // The marks of both columns tell which end of such a relation holds the key.
+  describe("as 1:1, drawn by hand between two keys", () => {
+    const table = (name: string, rest = "") => `CREATE TABLE ${name} (id BIGINT PRIMARY KEY${rest}, user_id BIGINT UNIQUE REFERENCES users(id));`;
+    const chain = (rest = "") => `CREATE TABLE users (id BIGINT PRIMARY KEY); CREATE TABLE profiles (id BIGINT PRIMARY KEY REFERENCES users(id)); CREATE TABLE avatars (id BIGINT PRIMARY KEY${rest});`;
+
+    it.each(["manual", "ai"] as const)("points where the DDL says, although the marks say otherwise (%s)", (source) => {
+      for (const ends of ["avatars.id->profiles.id", "profiles.id->avatars.id"]) {
+        const current = draw(load(chain()), ends, { cardinality: "1:1", source });
+        const { schema, diff } = smartMerge(current, chain(" REFERENCES profiles(id)"));
+        expect(diff.stats).toMatchObject({ relationsAdded: 0, relationsRemoved: 0 });
+        expect(schema.relations).toHaveLength(2);
+        const sql = generateDDL(schema, { dialect: "postgresql" });
+        expect(sql).toMatch(/ALTER TABLE avatars [^;]*REFERENCES profiles/);
+        expect(sql).not.toMatch(/ALTER TABLE profiles [^;]*REFERENCES avatars/);
+        expect(smartMerge(schema, sql).isUnchanged).toBe(true);
+      }
+    });
+
+    it("comes from the DDL if the marks cannot say it", () => {
+      const ddl = (rest = "") => `CREATE TABLE users (id BIGINT PRIMARY KEY); ${table("profiles")} ${table("avatars", rest)}`;
+      const current = draw(load(ddl()), "avatars.id->profiles.user_id", { cardinality: "1:1", source: "manual" });
+      const { schema } = smartMerge(current, ddl(" REFERENCES profiles(user_id)"));
+      expect(links(schema)).toContain("avatars.id->profiles.user_id 1:1 ddl");
+      expect(generateDDL(schema, { dialect: "postgresql" })).toMatch(/ALTER TABLE avatars [^;]*REFERENCES profiles/);
+    });
+
+    it("is listed as changed when it gets turned, and gives its old mark back", () => {
+      const current = draw(load(chain()), "profiles.id->avatars.id", { cardinality: "1:1", source: "manual" });
+      const ddl = "CREATE TABLE profiles (id BIGINT PRIMARY KEY); CREATE TABLE avatars (id BIGINT PRIMARY KEY REFERENCES profiles(id));";
+      const { schema, diff } = smartMerge(current, ddl);
+      expect(diff.relations.filter(({ kind }) => kind === "modified").map(({ isReversed }) => isReversed)).toEqual([true]);
+      expect(marks(schema)).toEqual(["avatars.id"]);
+      expect(smartMerge(schema, ddl).isUnchanged).toBe(true);
+    });
+
+    it("stays next to a foreign key in the other direction", () => {
+      const both = `CREATE TABLE a (id BIGINT PRIMARY KEY); CREATE TABLE b (id BIGINT PRIMARY KEY REFERENCES a(id)); ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES b(id);`;
+      const current = draw(load("CREATE TABLE a (id BIGINT PRIMARY KEY); CREATE TABLE b (id BIGINT PRIMARY KEY);"), "b.id->a.id", { cardinality: "1:1", source: "manual" });
+      const { schema, warnings } = smartMerge(current, both);
+      expect(warnings).toEqual([]);
+      expect(links(schema).map((link) => link.split(" ")[0])).toEqual(["b.id->a.id", "a.id->b.id"]);
+      expect(smartMerge(schema, both).isUnchanged).toBe(true);
+    });
+  });
+
   it("stays if the DDL does not have it", () => {
     const current = draw(bare, "orders.user_id->users.id", { cardinality: "N:1", source: "manual" });
     const { schema, isUnchanged } = smartMerge(current, PARENTS + orders());
@@ -164,6 +249,15 @@ describe("a relation that was made in the app and that the DDL has too", () => {
     expect(warnings).toEqual([
       "The DDL links orders.user_id to accounts.id. The relation to users.id was drawn in the app and stays.",
     ]);
+  });
+
+  it("gets no warning if the DDL links its column to its table and to another one", () => {
+    const current = draw(bare, "orders.user_id->users.id", { cardinality: "N:1", source: "manual" });
+    for (const keys of [TO_USERS + TO_ACCOUNTS, TO_ACCOUNTS + TO_USERS]) {
+      const { schema, warnings } = smartMerge(current, PARENTS + orders(keys));
+      expect(warnings).toEqual([]);
+      expect(links(schema)).toEqual(expect.arrayContaining(["orders.user_id->users.id N:1 manual", "orders.user_id->accounts.id N:1 ddl"]));
+    }
   });
 
   it("does not stand for a foreign key if it is N:M", () => {
@@ -188,13 +282,47 @@ describe("a relation that was made in the app and that the DDL has too", () => {
   });
 });
 
+// Versions up to 0.1.0-alpha.3 drew a relation a second time when the DDL had it too.
+describe("a relation next to a foreign key between the same columns", () => {
+  const CASCADE = `${TO_USERS} ON DELETE CASCADE`;
+  /** In both orders. */
+  const pairs = (source: Relation["source"]) => {
+    const schema = draw(load(PARENTS + orders(CASCADE)), "orders.user_id->users.id", { cardinality: "N:1", source });
+    return [schema, { ...schema, relations: [...schema.relations].reverse() }];
+  };
+
+  it.each(["manual", "ai"] as const)("does not hide that ON DELETE changed (%s)", (source) => {
+    for (const current of pairs(source)) {
+      const { schema, diff } = smartMerge(current, PARENTS + orders(TO_USERS));
+      expect(diff.stats).toMatchObject({ relationsAdded: 0, relationsModified: 1, relationsRemoved: 0 });
+      expect(links(schema).sort()).toEqual([`orders.user_id->users.id N:1 ${source}`, "orders.user_id->users.id N:1 ddl"].sort());
+    }
+  });
+
+  it("stays as it is when the DDL has both", () => {
+    for (const current of pairs("manual")) {
+      for (const ddl of [generateDDL(current, { dialect: "postgresql" }), PARENTS + orders(TO_USERS + CASCADE.replace("fk_owner", "fk_2"))]) {
+        expect(smartMerge(current, ddl).isUnchanged).toBe(true);
+      }
+    }
+  });
+
+  it("is not made from a DDL that has the key twice", () => {
+    const { schema, isUnchanged } = smartMerge(load(PARENTS + orders(CASCADE)), PARENTS + orders(`${TO_USERS}${CASCADE.replace("fk_owner", "fk_2")}`));
+    expect(isUnchanged).toBe(true);
+    expect(links(schema)).toEqual(["orders.user_id->users.id N:1 ddl CASCADE"]);
+    expect(links(smartMerge(load(PARENTS + orders()), PARENTS + orders(`${CASCADE}${TO_USERS.replace("fk_owner", "fk_2")}`)).schema))
+      .toEqual(["orders.user_id->users.id N:1 ddl CASCADE"]);
+  });
+});
+
 describe("the SQL that the app exported", () => {
   const TABLES = `
     CREATE TABLE users (id BIGINT PRIMARY KEY, boss_id BIGINT, note TEXT);
     CREATE TABLE orders (id BIGINT PRIMARY KEY, user_id BIGINT, payer_id BIGINT, CONSTRAINT fk_payer FOREIGN KEY (payer_id) REFERENCES users(id) ON DELETE SET NULL);
   `;
   const CASES = (["postgresql", "mysql"] as const).flatMap((dialect) => (
-    (["manual", "ai", "inferred"] as const).flatMap((source) => (
+    (["ddl", "manual", "ai", "inferred"] as const).flatMap((source) => (
       (["N:1", "1:N", "1:1", "N:M"] as const).map((cardinality) => ({ dialect, source, cardinality }))
     ))
   ));
@@ -253,6 +381,43 @@ describe("canvas tables that the DDL leaves out", () => {
     expect(leftOut("ALTER TABLE accounts ADD COLUMN note TEXT;")).toEqual([]);
     expect(leftOut("CREATE TABLE a (id INT); ALTER TABLE accounts ADD COLUMN note TEXT;")).toEqual(["users", "orders"]);
     expect(leftOut("CREATE TABLE a (user_id BIGINT REFERENCES users(id));")).toEqual(["accounts", "orders"]);
+    expect(leftOut("CREATE TABLE a (user_id BIGINT REFERENCES users(nope));")).toEqual(["accounts", "orders"]);
+    expect(leftOut("CREATE TABLE a (x INT, y INT, FOREIGN KEY (x, y) REFERENCES users(id, y));")).toEqual(["accounts", "orders"]);
+  });
+
+  it.each([
+    "ALTER TABLE users OWNER TO me;",
+    "ALTER TABLE users ADD CONSTRAINT c CHECK (id > 0);",
+    "ALTER TABLE users RENAME COLUMN id TO uid;",
+    "CREATE INDEX i ON users (id);",
+    "COMMENT ON TABLE users IS 'x';",
+    "COMMENT ON COLUMN app.users.id IS 'x';",
+    "CREATE UNLOGGED TABLE users (id BIGINT PRIMARY KEY);",
+    "CREATE FOREIGN TABLE users (id BIGINT) SERVER s OPTIONS (table_name 'users');",
+    "CREATE TEMPORARY TABLE users (id BIGINT);",
+    "CREATE TABLE users PARTITION OF accounts FOR VALUES FROM (1) TO (2);",
+    "CREATE TABLE users LIKE accounts;",
+    "CREATE TABLE users AS SELECT * FROM accounts;",
+  ])("are not listed if a statement names them: %s", (statement) => {
+    const { diff } = smartMerge(current, `CREATE TABLE a (id INT); ${statement}`);
+    expect(diff.leftOut.map(({ name }) => name)).toEqual(["accounts", "orders"]);
+  });
+
+  it("are listed if the DDL drops them or names a schema like them", () => {
+    expect(smartMerge(current, "USE users; CREATE TABLE a (id INT); DROP TABLE users;").diff.leftOut).toHaveLength(3);
+  });
+
+  it("take their own relations along when another table has the same name", () => {
+    const sql = "CREATE TABLE a.items (id INT PRIMARY KEY, user_id INT REFERENCES users(id)); CREATE TABLE b.items (id INT PRIMARY KEY, user_id INT REFERENCES users(id));";
+    const twins = load(`CREATE TABLE users (id INT PRIMARY KEY); ${sql}`);
+    const [first, second] = twins.entities.slice(1);
+    const prepared = prepareSmartMergeInput(twins, parseDDL("CREATE TABLE users (id INT PRIMARY KEY);"));
+    const diff = diffSchema(twins, prepared.incoming, prepared.diffOptions);
+    for (const [gone, kept] of [[first, second], [second, first]]) {
+      const { schema, removedRelationIds } = applyDiff(twins, prepared.incoming, diff, { removeEntityIds: [gone.id] });
+      expect(schema.relations.map(({ sourceEntityId }) => sourceEntityId)).toEqual([kept.id]);
+      expect(removedRelationIds).toEqual(twins.relations.filter(({ sourceEntityId }) => sourceEntityId === gone.id).map(({ id }) => id));
+    }
   });
 
   it("can share a name, and only the chosen one goes", () => {

@@ -157,7 +157,7 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
         : "No changes detected — your diagram already matches this DDL.");
       return;
     }
-    setPending({ incoming: prepared.incoming, diff, hasSkippedParts: preview.warnings.length + diff.warnings.length > 0 });
+    setPending({ incoming: prepared.incoming, diff, hasSkippedParts: preview.warnings.length > 0 });
   };
 
   const handleApplyMerge = (mergedSchema: ERDSchema) => {

@@ -14,7 +14,7 @@ interface DiffPreviewModalProps {
   current: ERDSchema;
   incoming: ERDSchema;
   diff: SchemaDiff;
-  /** Whether the preview does not show everything that the DDL says. */
+  /** Whether the import dialog lists parts of the DDL that were skipped. diff.warnings are not part of it. */
   hasSkippedParts: boolean;
   onCancel: () => void;
   onBack: () => void;
@@ -42,7 +42,13 @@ export function DiffPreviewModal({
     return findRelationsOfTables(current, deletedIds).filter(({ relation }) => !alreadyGone.has(relation));
   }, [current, diff, lostRelations, deletedIds]);
 
+  const relationCounts = useMemo(() => countRelations(current.relations), [current.relations]);
+
   const hasNoChanges = isAllUnchanged(diff);
+  const exceptions = [
+    ...(lostRelations.length > 0 ? ["the relations listed first"] : []),
+    ...(deletedRelations.length > 0 ? ["the relations of the deleted tables"] : []),
+  ].join(" and ");
   const removedForeignKeys = diff.stats.relationsRemoved +
     deletedRelations.filter(({ relation }) => relation.source === "ddl").length;
 
@@ -57,16 +63,16 @@ export function DiffPreviewModal({
       ariaDescribedBy="diff-preview-summary"
       onClose={onCancel}
     >
-      <h2 id="diff-preview-title">Smart Merge — Diff Preview</h2>
+      {/* Without this, "Delete all" gets the focus if the DDL changes no table. */}
+      <h2 id="diff-preview-title" tabIndex={-1} data-initial-focus>Smart Merge — Diff Preview</h2>
       <p id="diff-preview-summary" className="dialog-message">
         {!hasNoChanges && (
           <>
             Review what will change before applying. Existing layout, colors, comments and manual
-            relations will be preserved{lostRelations.length > 0 && ", except for the relations listed first"}.
+            relations will be preserved{exceptions && `, except for ${exceptions}`}.
           </>
         )}
-        {hasNoChanges && !hasSkippedParts && "The tables in this DDL already match the diagram."}
-        {hasNoChanges && hasSkippedParts && "The DDL changes nothing, but parts of it were skipped. Go back to see them."}
+        {hasNoChanges && describeNoChanges(hasSkippedParts, diff.warnings.length > 0)}
       </p>
 
       <ul className="diff-stats">
@@ -87,9 +93,6 @@ export function DiffPreviewModal({
         <li>
           +{diff.stats.relationsAdded} / ~{diff.stats.relationsModified} / −{removedForeignKeys} FK
         </li>
-        {diff.stats.relationsUnmapped > 0 && (
-          <li className="diff-stat-warn">{diff.stats.relationsUnmapped} unmapped</li>
-        )}
       </ul>
 
       <div className="diff-sections">
@@ -99,6 +102,7 @@ export function DiffPreviewModal({
             tables={diff.leftOut}
             deletedIds={deletedIds}
             deletedRelations={deletedRelations}
+            relationCounts={relationCounts}
             onChange={setDeletedIds}
           />
         )}
@@ -128,7 +132,6 @@ const ChangeSections = memo(function ChangeSections({ diff, lostRelations }: { d
   const relAdded = diff.relations.filter((r) => r.kind === "added");
   const relRemoved = diff.relations.filter((r) => r.kind === "removed");
   const relModified = diff.relations.filter((r) => r.kind === "modified");
-  const unmapped = relAdded.filter((r) => r.unmapped);
 
   return (
     <>
@@ -164,7 +167,6 @@ const ChangeSections = memo(function ChangeSections({ diff, lostRelations }: { d
             {(r) => (
               <div key={`add-${r.key}`} className="diff-row diff-row-added">
                 <span className="diff-row-name">+ {formatRelKey(r.key)}</span>
-                {r.unmapped && <span className="diff-row-meta diff-stat-warn">unmapped: {r.unmapped}</span>}
               </div>
             )}
           </RowList>
@@ -182,21 +184,6 @@ const ChangeSections = memo(function ChangeSections({ diff, lostRelations }: { d
               </div>
             )}
           </RowList>
-        </DiffSection>
-      )}
-
-      {unmapped.length > 0 && (
-        <DiffSection title="Unmapped" variant="warn">
-          <p className="dialog-message">
-            These DDL relations could not be re-bound to existing tables/columns and will be
-            skipped on apply.
-          </p>
-          {unmapped.map((r) => (
-            <div key={`um-${r.key}`} className="diff-row diff-row-warn">
-              <span className="diff-row-name">{formatRelKey(r.key)}</span>
-              <span className="diff-row-meta">{r.unmapped}</span>
-            </div>
-          ))}
         </DiffSection>
       )}
 
@@ -227,11 +214,12 @@ interface LeftOutSectionProps {
   tables: Entity[];
   deletedIds: ReadonlySet<string>;
   deletedRelations: NamedRelation[];
+  relationCounts: ReadonlyMap<string, number>;
   onChange: (deletedIds: ReadonlySet<string>) => void;
 }
 
 /** The DDL can be a part of the database or all of it. Only the user knows whether a table that it lacks is gone. */
-function LeftOutSection({ tables, deletedIds, deletedRelations, onChange }: LeftOutSectionProps) {
+function LeftOutSection({ tables, deletedIds, deletedRelations, relationCounts, onChange }: LeftOutSectionProps) {
   const isAllDeleted = deletedIds.size === tables.length;
   return (
     <DiffSection title={`Not in this DDL (${tables.length})`} variant="neutral">
@@ -257,6 +245,7 @@ function LeftOutSection({ tables, deletedIds, deletedRelations, onChange }: Left
           <LeftOutRow
             key={table.id}
             table={table}
+            relationCount={relationCounts.get(table.id) ?? 0}
             isDeleted={deletedIds.has(table.id)}
             onToggle={() => onChange(toggleId(deletedIds, table.id))}
           />
@@ -321,7 +310,14 @@ function EntityRow({ entity }: { entity: EntityDiff }) {
   );
 }
 
-function LeftOutRow({ table, isDeleted, onToggle }: { table: Entity; isDeleted: boolean; onToggle: () => void }) {
+interface LeftOutRowProps {
+  table: Entity;
+  relationCount: number;
+  isDeleted: boolean;
+  onToggle: () => void;
+}
+
+function LeftOutRow({ table, relationCount, isDeleted, onToggle }: LeftOutRowProps) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div className={isDeleted ? "diff-row diff-row-removed" : "diff-row"}>
@@ -332,7 +328,10 @@ function LeftOutRow({ table, isDeleted, onToggle }: { table: Entity; isDeleted: 
         aria-expanded={expanded}
       >
         <span className="diff-row-name">{table.name}</span>
-        <span className="diff-row-meta">{table.columns.length} cols</span>
+        <span className="diff-row-meta">
+          {table.columns.length} cols
+          {relationCount > 0 && `, ${relationCount} ${relationCount === 1 ? "relation" : "relations"}`}
+        </span>
       </button>
       <label className="diff-row-action">
         <input type="checkbox" checked={isDeleted} onChange={onToggle} aria-label={`Delete ${table.name}`} />
@@ -391,9 +390,28 @@ function formatActions(relation: Relation | undefined): string {
 }
 
 /** A suggestion becomes a foreign key when the DDL has it. */
-function formatRelationChange({ currentRelation, incomingRelation }: RelationDiff): string {
-  if (!currentRelation || !isSuggestion(currentRelation)) return `${formatActions(currentRelation)} → ${formatActions(incomingRelation)}`;
-  return `suggested → in the DDL, ${formatActions(incomingRelation)}`;
+function formatRelationChange({ currentRelation, incomingRelation, isReversed }: RelationDiff): string {
+  const before = formatActions(currentRelation);
+  const after = formatActions(incomingRelation);
+  const parts = isReversed ? ["turned to the direction in the DDL"] : [];
+  if (currentRelation && isSuggestion(currentRelation)) parts.push(`suggested → in the DDL, ${after}`);
+  else if (before !== after) parts.push(`${before} → ${after}`);
+  return parts.join("; ");
+}
+
+function describeNoChanges(hasSkippedParts: boolean, hasWarnings: boolean): string {
+  if (hasSkippedParts) return "The DDL changes nothing, but parts of it were skipped. Go back to see them.";
+  if (hasWarnings) return "The DDL changes nothing, but parts of it were skipped. See the warnings below.";
+  return "The tables in this DDL already match the diagram.";
+}
+
+/** By the id of a table. A relation from a table to itself counts once. */
+function countRelations(relations: Relation[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const { sourceEntityId, targetEntityId } of relations) {
+    for (const id of new Set([sourceEntityId, targetEntityId])) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function formatRelKey(key: string): string {

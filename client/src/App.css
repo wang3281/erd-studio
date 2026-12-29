@@ -768,8 +768,9 @@ kbd {
   font-weight: var(--font-weight-semibold);
 }
 
-.diff-stat-warn {
-  color: var(--color-status-warning);
+/* Only gets the focus so that no control has it when the dialog opens. */
+[data-initial-focus]:focus {
+  outline: none;
 }
 
 .diff-sections {
@@ -824,6 +825,7 @@ kbd {
   font-family: var(--font-mono);
   font-variant-ligatures: none;
   line-height: calc((var(--row-height) + var(--space-3)) / 2);
+  overflow-wrap: anywhere;
   white-space: pre-line;
 }
 
@@ -859,6 +861,7 @@ kbd {
 .diff-row-name {
   font-weight: var(--font-weight-semibold);
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .diff-row-meta {

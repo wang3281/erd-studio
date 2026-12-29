@@ -1,7 +1,8 @@
 import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
+import { getRelationFlow } from "../model/graph";
 import { createMeasuredTables, findEmptyPosition } from "../layout/index";
 import { recalcEntityDimensions } from "../../canvas/measure";
-import type { ApplyOptions, ColumnDiff, SchemaDiff } from "./types";
+import type { ApplyOptions, ColumnDiff, RelationDiff, SchemaDiff } from "./types";
 import { DEFAULT_APPLY_OPTIONS } from "./types";
 import { isSameComment, isSameName, isSuggestion, normName } from "./diff";
 
@@ -173,6 +174,29 @@ export function applyDiff(
 
   const mergedRelations: Relation[] = [];
 
+  /**
+   * Which end of a 1:1 relation drawn by hand holds the key depends on the marks
+   * of both columns, and the import can change those. The DDL has the last word.
+   */
+  function directLikeForeignKey(r: Relation, { currentRelation, incomingRelation, isReversed = false }: RelationDiff): Relation {
+    if (r.cardinality !== "1:1" || !currentRelation || !incomingRelation) return r;
+    const isSourceChild = (relation: Relation, schema: ERDSchema) => {
+      const { childEntityId, childColumnId } = getRelationFlow(relation, schema);
+      return childEntityId === relation.sourceEntityId && childColumnId === relation.sourceColumnId;
+    };
+    const hasKeyAtSource = isSourceChild(currentRelation, current) !== isReversed;
+    if (isSourceChild(r, mergedMarks) === hasKeyAtSource) return r;
+    const fromChild = hasKeyAtSource ? r : {
+      ...r,
+      sourceEntityId: r.targetEntityId,
+      sourceColumnId: r.targetColumnId,
+      targetEntityId: r.sourceEntityId,
+      targetColumnId: r.sourceColumnId,
+    };
+    return isSourceChild(fromChild, mergedMarks) ? fromChild : { ...fromChild, source: "ddl" };
+  }
+
+  const mergedMarks: ERDSchema = { ...current, entities: merged, relations: [] };
   const listed = new Set(diff.relations.map((rd) => rd.currentRelation));
   for (const r of current.relations) {
     if (listed.has(r)) continue;
@@ -186,12 +210,16 @@ export function applyDiff(
   for (const rd of diff.relations) {
     if ((rd.kind === "unchanged" || rd.kind === "modified") && rd.currentRelation) {
       // Re-validate endpoint after potential column name/casing changes.
-      const r = rd.incomingRelation ? mergeRelation(rd.currentRelation, rd.incomingRelation, rd.isReversed) : { ...rd.currentRelation };
+      const r = rd.incomingRelation ? mergeRelation(rd.currentRelation, rd.incomingRelation) : { ...rd.currentRelation };
+      if (removeEntityIdSet.has(r.sourceEntityId) || removeEntityIdSet.has(r.targetEntityId)) {
+        removedRelationIds.push(r.id);
+        continue;
+      }
       if (
         endpointStillValid(r.sourceEntityId, r.sourceColumnId) &&
         endpointStillValid(r.targetEntityId, r.targetColumnId)
       ) {
-        mergedRelations.push(r);
+        mergedRelations.push(directLikeForeignKey(r, rd));
         continue;
       }
       const cur = currentById.get(r.sourceEntityId);
@@ -212,13 +240,13 @@ export function applyDiff(
         removedRelationIds.push(r.id);
         continue;
       }
-      mergedRelations.push({
+      mergedRelations.push(directLikeForeignKey({
         ...r,
         sourceEntityId: sLookup.entityId,
         sourceColumnId: sLookup.columnId,
         targetEntityId: tLookup.entityId,
         targetColumnId: tLookup.columnId,
-      });
+      }, rd));
       continue;
     }
 
@@ -272,12 +300,8 @@ export function applyDiff(
  * The same foreign key on both sides. The cardinality comes from the app, since
  * the DDL has none.
  */
-function mergeRelation(cur: Relation, inc: Relation, isReversed = false): Relation {
+function mergeRelation(cur: Relation, inc: Relation): Relation {
   const r: Relation = { ...cur };
-  if (isReversed) {
-    [r.sourceEntityId, r.targetEntityId] = [r.targetEntityId, r.sourceEntityId];
-    [r.sourceColumnId, r.targetColumnId] = [r.targetColumnId, r.sourceColumnId];
-  }
   const { name, unquotedName, onDelete, onUpdate } = inc;
   if (name !== undefined && name !== r.name) {
     r.name = name;

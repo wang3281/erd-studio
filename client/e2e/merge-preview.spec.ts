@@ -188,3 +188,27 @@ test("all tables that the DDL leaves out can be chosen at once", async ({ page }
   for (const checkbox of await single.all()) await expect(checkbox).not.toBeChecked();
   await expect(preview.locator(".diff-stats")).toContainText("3 not in this DDL, kept");
 });
+
+test("the preview opens on its title, and keeps the focus inside", async ({ page }) => {
+  const table = (name: string) => `CREATE TABLE ${name} (id INT PRIMARY KEY);`;
+  const preview = await openMergeOf(page, ["kept", "gone_1", "gone_2"].map(table).join(" "), table("kept"));
+  const title = preview.getByRole("heading", { name: "Smart Merge — Diff Preview", exact: true });
+  await expect(title).toBeFocused();
+  // Space opened the preview, and a second press must not choose anything.
+  await page.keyboard.press("Space");
+  await expect(preview.locator(".diff-stats")).toContainText("0 removed");
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(preview.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(preview.getByRole("checkbox", { name: "Delete all 2", exact: true })).toBeFocused();
+});
+
+test("long table names stay inside the preview on a phone", async ({ page }) => {
+  const table = (name: string) => `CREATE TABLE ${name} (id INT PRIMARY KEY);`;
+  const names = [2023, 2024].map((year) => `customer_subscription_billing_history_${year}`);
+  const preview = await openMergeOf(page, [...names, "kept"].map(table).join(" "), table("kept"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(preview.locator(".diff-row-name")).toHaveText(names);
+  expect(await preview.evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBeLessThanOrEqual(0);
+});

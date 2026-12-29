@@ -326,66 +326,24 @@ function hasSameActions(a: Relation, b: Relation): boolean {
 
 const SOURCES_BY_WEIGHT: ReadonlyArray<Relation["source"]> = ["ddl", "manual", "ai", "inferred"];
 
-/** Which of several relations between the same columns stands for the foreign key of the DDL. */
-function findStandIn(candidates: Relation[], incoming: Relation): Relation | undefined {
-  const sorted = SOURCES_BY_WEIGHT.flatMap((source) => candidates.filter((candidate) => candidate.source === source));
-  return sorted.find((candidate) => hasSameActions(candidate, incoming)) ?? sorted[0];
-}
-
-interface IncomingResolution {
-  sourceEntityKey?: string;
-  sourceColumnKey?: string;
-  targetEntityKey?: string;
-  targetColumnKey?: string;
-}
-
-function resolveIncomingAgainstCurrent(
-  rel: Relation,
-  incomingLookup: RelationLookup,
-  currentEntityNames: Set<string>,
-  currentColumnNamesByEntity: Map<string, Set<string>>,
-): { key: string | null; unmapped?: "source" | "target" | "both"; resolved: IncomingResolution } {
-  const sE = incomingLookup.resolveEntityKey(rel.sourceEntityId);
-  const sC = incomingLookup.resolveColumnKey(rel.sourceEntityId, rel.sourceColumnId);
-  const tE = incomingLookup.resolveEntityKey(rel.targetEntityId);
-  const tC = incomingLookup.resolveColumnKey(rel.targetEntityId, rel.targetColumnId);
-
-  const resolved: IncomingResolution = {
-    sourceEntityKey: sE,
-    sourceColumnKey: sC,
-    targetEntityKey: tE,
-    targetColumnKey: tC,
+/**
+ * Which relation stands for which foreign key, where all of them link the same
+ * columns. Usually that is one key, and the relation that came from the DDL is
+ * the one to update. Several keys differ in their actions, and so do the relations.
+ */
+function pairForeignKeys(relations: Relation[], foreignKeys: Relation[]): Map<Relation, Relation> {
+  const left = new Set(SOURCES_BY_WEIGHT.flatMap((source) => relations.filter((relation) => relation.source === source)));
+  const pairs = new Map<Relation, Relation>();
+  const pair = (foreignKey: Relation, relation: Relation | undefined) => {
+    if (!relation || pairs.has(foreignKey)) return;
+    pairs.set(foreignKey, relation);
+    left.delete(relation);
   };
-  if (!sE || !sC || !tE || !tC) {
-    return { key: null, unmapped: "both", resolved };
+  if (foreignKeys.length > 1) {
+    for (const foreignKey of foreignKeys) pair(foreignKey, [...left].find((relation) => hasSameActions(relation, foreignKey)));
   }
-  // Endpoints are considered resolvable if they exist in EITHER schema (current canvas
-  // OR incoming DDL). The merged-name sets passed in are the union of both.
-  const sourceInMerged = currentEntityNames.has(sE) && (currentColumnNamesByEntity.get(sE)?.has(sC) ?? false);
-  const targetInMerged = currentEntityNames.has(tE) && (currentColumnNamesByEntity.get(tE)?.has(tC) ?? false);
-
-  const key = `${sE}.${sC}->${tE}.${tC}|${rel.cardinality}`;
-  const unmappedSrc = !sourceInMerged;
-  const unmappedTgt = !targetInMerged;
-  let unmapped: "source" | "target" | "both" | undefined;
-  if (unmappedSrc && unmappedTgt) unmapped = "both";
-  else if (unmappedSrc) unmapped = "source";
-  else if (unmappedTgt) unmapped = "target";
-  return { key, unmapped, resolved };
-}
-
-function buildIncomingNameSets(schema: ERDSchema): {
-  entityNames: Set<string>;
-  columnNamesByEntity: Map<string, Set<string>>;
-} {
-  const entityNames = new Set<string>();
-  const columnNamesByEntity = new Map<string, Set<string>>();
-  for (const e of schema.entities) {
-    const ek = normName(e.name);
-    entityNames.add(ek);
-    columnNamesByEntity.set(ek, new Set(e.columns.map((c) => normName(c.name))));
-  }
-  return { entityNames, columnNamesByEntity };
+  for (const foreignKey of foreignKeys) pair(foreignKey, [...left][0]);
+  return pairs;
 }
 
 export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: DiffOptions = {}): SchemaDiff {
@@ -479,23 +437,18 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     else currentByMatchKey.set(matchKey, [{ rel, ends }]);
   }
 
-  const merged = mergedNameSets(current, incoming);
-  const incomingByMatchKey = new Map<string, { rel: Relation; ends: ForeignKeyEnds; key: string; unmapped?: "source" | "target" | "both" }>();
+  const incomingByMatchKey = new Map<string, { ends: ForeignKeyEnds; foreignKeys: Relation[] }>();
   for (const rel of incoming.relations) {
     if (rel.source !== "ddl") continue;
-    const { key, unmapped } = resolveIncomingAgainstCurrent(
-      rel,
-      incomingLookup,
-      merged.entityNames,
-      merged.columnNamesByEntity,
-    );
     const ends = findForeignKeyEnds(rel, incomingLookup, incoming);
-    if (!key || !ends) {
-      warnings.push(`DDL relation skipped: endpoints could not be resolved (${rendererForRel(rel)}).`);
+    if (!ends) {
+      warnings.push(`DDL relation skipped: an end has no name (${describeRelation(rel, incomingLookup)}).`);
       continue;
     }
     const matchKey = toMatchKey(ends);
-    if (!incomingByMatchKey.has(matchKey)) incomingByMatchKey.set(matchKey, { rel, ends, key, unmapped });
+    const sameKey = incomingByMatchKey.get(matchKey);
+    if (sameKey) sameKey.foreignKeys.push(rel);
+    else incomingByMatchKey.set(matchKey, { ends, foreignKeys: [rel] });
   }
 
   const relationDiffs: RelationDiff[] = [];
@@ -516,33 +469,43 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
   });
 
   const matched = new Set<Relation>();
+  const addedEnds: ForeignKeyEnds[] = [];
+  for (const [matchKey, { ends, foreignKeys }] of incomingByMatchKey) {
+    // A 1:1 relation that was made in the app does not say which end holds the key.
+    const reversedKey = toMatchKey({
+      childTable: ends.parentTable, childColumn: ends.parentColumn, parentTable: ends.childTable, parentColumn: ends.childColumn,
+    });
+    const reversed = incomingByMatchKey.has(reversedKey) ? [] : (currentByMatchKey.get(reversedKey) ?? [])
+      .map(({ rel }) => rel).filter((rel) => rel.source !== "ddl" && rel.cardinality === "1:1");
+    const candidates = [...(currentByMatchKey.get(matchKey) ?? []).map(({ rel }) => rel), ...reversed];
+    const pairs = pairForeignKeys(candidates, foreignKeys);
+    for (const [foreignKey, existing] of pairs) {
+      matched.add(existing);
+      const isReversed = reversed.includes(existing);
+      const isSame = !isReversed && !isSuggestion(existing) && hasSameActions(existing, foreignKey);
+      addRelationDiff(isSame ? "unchanged" : "modified", describeRelation(existing, currentLookup), {
+        currentRelation: existing,
+        incomingRelation: foreignKey,
+        ...(isReversed ? { isReversed } : {}),
+      });
+    }
+    // Further keys between the same columns would be drawn over the first line.
+    if (pairs.size > 0) continue;
+    addRelationDiff("added", describeRelation(foreignKeys[0], incomingLookup), { incomingRelation: foreignKeys[0] });
+    addedEnds.push(ends);
+  }
+
   const drawnByChild = new Map<string, ForeignKeyEnds[]>();
   for (const { rel, ends } of [...currentByMatchKey.values()].flat()) {
-    if (rel.source !== "manual") continue;
+    if (rel.source !== "manual" || matched.has(rel)) continue;
     const child = JSON.stringify([ends.childTable, ends.childColumn]);
     const drawn = drawnByChild.get(child);
     if (drawn) drawn.push(ends);
     else drawnByChild.set(child, [ends]);
   }
-  for (const [matchKey, { rel, ends, key, unmapped }] of incomingByMatchKey) {
-    // A 1:1 relation that was made in the app does not say which end holds the key.
-    const reversed = currentByMatchKey.get(toMatchKey({
-      childTable: ends.parentTable, childColumn: ends.parentColumn, parentTable: ends.childTable, parentColumn: ends.childColumn,
-    }))?.map((own) => own.rel).filter((own) => own.source !== "ddl" && own.cardinality === "1:1") ?? [];
-    const candidates = [...(currentByMatchKey.get(matchKey) ?? []).map((own) => own.rel), ...reversed].filter((own) => !matched.has(own));
-    const existing = findStandIn(candidates, rel);
-    if (existing) {
-      matched.add(existing);
-      addRelationDiff(!isSuggestion(existing) && hasSameActions(existing, rel) ? "unchanged" : "modified", describeRelation(existing, currentLookup), {
-        currentRelation: existing,
-        incomingRelation: rel,
-        ...(reversed.includes(existing) ? { isReversed: true } : {}),
-      });
-      continue;
-    }
-    addRelationDiff("added", key, { incomingRelation: rel, unmapped });
-    for (const drawn of drawnByChild.get(JSON.stringify([ends.childTable, ends.childColumn])) ?? []) {
-      warnings.push(`The DDL links ${ends.childTable}.${ends.childColumn} to ${ends.parentTable}.${ends.parentColumn}. The relation to ${drawn.parentTable}.${drawn.parentColumn} was drawn in the app and stays.`);
+  for (const { childTable, childColumn, parentTable, parentColumn } of addedEnds) {
+    for (const drawn of drawnByChild.get(JSON.stringify([childTable, childColumn])) ?? []) {
+      warnings.push(`The DDL links ${childTable}.${childColumn} to ${parentTable}.${parentColumn}. The relation to ${drawn.parentTable}.${drawn.parentColumn} was drawn in the app and stays.`);
     }
   }
 
@@ -561,13 +524,16 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
       addRelationDiff(stays ? "unchanged" : "removed", describeRelation(rel, currentLookup), { currentRelation: rel });
     }
   }
-  for (const { rel } of followed) {
-    addRelationDiff(losesColumn(rel) ? "removed" : "unchanged", describeRelation(rel, currentLookup), { currentRelation: rel });
+  for (const { ends, rel } of followed) {
+    // Its child can still be the first table of its name, and then the import states its keys.
+    const isGone = losesColumn(rel) || (mode === "partial" && ends !== null && rel.cardinality !== "N:M" &&
+      !shadowedEntityIds.has(rel.sourceEntityId) && !incomingByMatchKey.has(toMatchKey(ends)) && isForeignKeyStated(ends, options));
+    addRelationDiff(isGone ? "removed" : "unchanged", describeRelation(rel, currentLookup), { currentRelation: rel });
   }
 
   // An import that only alters tables never names all of them.
   const leftOut = mode === "partial" && options.createdEntityKeys?.size
-    ? current.entities.filter((e) => !incomingByKey.has(normName(e.name)))
+    ? current.entities.filter((e) => !incomingByKey.has(normName(e.name)) && !options.namedEntityKeys?.has(normName(e.name)))
     : [];
 
   const stats = {
@@ -579,7 +545,6 @@ export function diffSchema(current: ERDSchema, incoming: ERDSchema, options: Dif
     relationsModified: relationDiffs.filter((d) => d.kind === "modified").length,
     relationsRemoved: relationDiffs.filter((d) => d.kind === "removed").length,
     relationsUnchanged: relationDiffs.filter((d) => d.kind === "unchanged").length,
-    relationsUnmapped: relationDiffs.filter((d) => d.kind === "added" && d.unmapped).length,
   };
 
   return { mode, entities: entityDiffs, leftOut, relations: relationDiffs, warnings, stats };
@@ -616,27 +581,6 @@ function partialEndpointStillValid(
     incomingColKeysByEntity.set(incomingEntity, colKeys);
   }
   return colKeys.has(columnKey);
-}
-
-function mergedNameSets(current: ERDSchema, incoming: ERDSchema): {
-  entityNames: Set<string>;
-  columnNamesByEntity: Map<string, Set<string>>;
-} {
-  const cur = buildIncomingNameSets(current);
-  const inc = buildIncomingNameSets(incoming);
-  const entityNames = new Set<string>([...cur.entityNames, ...inc.entityNames]);
-  const columnNamesByEntity = new Map<string, Set<string>>();
-  for (const k of entityNames) {
-    const set = new Set<string>();
-    cur.columnNamesByEntity.get(k)?.forEach((v) => set.add(v));
-    inc.columnNamesByEntity.get(k)?.forEach((v) => set.add(v));
-    columnNamesByEntity.set(k, set);
-  }
-  return { entityNames, columnNamesByEntity };
-}
-
-function rendererForRel(r: Relation): string {
-  return `${r.sourceEntityId}.${r.sourceColumnId}->${r.targetEntityId}.${r.targetColumnId}`;
 }
 
 export function isAllUnchanged(diff: SchemaDiff): boolean {

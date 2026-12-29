@@ -256,6 +256,8 @@ export function prepareSmartMergeInput(
       normName(targetEntity.name),
       normName(targetColumn.name),
       foreignKey.cardinality,
+      foreignKey.onDelete,
+      foreignKey.onUpdate,
     ].join("|");
     if (seen.has(key)) continue;
     seen.add(key);
@@ -277,6 +279,7 @@ export function prepareSmartMergeInput(
     mode: "partial",
     touchedEntityKeys: materialized.touchedEntityKeys,
     createdEntityKeys: new Set(parsed.schema.entities.map((entity) => normName(entity.name))),
+    namedEntityKeys: new Set([...parsed.namedTables].map(normName)),
     unclearForeignKeys: findUnclearForeignKeys(),
   };
 
@@ -335,6 +338,10 @@ export function prepareSmartMergeInput(
   /** The merge keeps relations that the import does not mention, so their columns keep the mark too. */
   function keepForeignKeyMarksOfRelations(): void {
     if (current.relations.length === 0 || incoming.entities.length === 0) return;
+    const toEnds = (child: Entity, childColumn: Column, parent: Entity, parentColumn: Column) =>
+      JSON.stringify([child.id, childColumn.id, parent.id, parentColumn.id]);
+    const importedKeys = new Set(incoming.relations.map(({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }) =>
+      JSON.stringify([sourceEntityId, sourceColumnId, targetEntityId, targetColumnId])));
     const currentById = new Map(current.entities.map((entity) => [entity.id, entity]));
     for (const relation of current.relations) {
       const flow = getRelationFlow(relation, current);
@@ -348,14 +355,23 @@ export function prepareSmartMergeInput(
       const importedParent = parent && findCurrentEntity(parent.name) === parent
         ? incomingByKey.get(normName(parent.name))
         : undefined;
-      if (importedParent && parentColumn && !findColumn(importedParent, parentColumn.name)) continue;
+      const importedParentColumn = parentColumn && findColumn(importedParent, parentColumn.name);
+      if (importedParent && parentColumn && !importedParentColumn) continue;
       // The merge drops a foreign key that the import would have, and sets the mark of one that it has.
       if (relation.source === "ddl" && relation.cardinality !== "N:M" && parent && isForeignKeyStated(
         { childTable: normName(child.name), childColumn: normName(childColumn.name), parentTable: normName(parent.name) },
         diffOptions,
       )) continue;
-      const column = findColumn(incomingByKey.get(normName(child.name)), childColumn.name);
-      if (column) column.isForeignKey = true;
+      const importedChild = incomingByKey.get(normName(child.name));
+      const column = findColumn(importedChild, childColumn.name);
+      if (!importedChild || !column) continue;
+      // The merge turns a 1:1 relation of the app if the import has the key at the other end only.
+      if (
+        relation.source !== "ddl" && relation.cardinality === "1:1" && importedParent && importedParentColumn &&
+        importedKeys.has(toEnds(importedParent, importedParentColumn, importedChild, column)) &&
+        !importedKeys.has(toEnds(importedChild, column, importedParent, importedParentColumn))
+      ) continue;
+      column.isForeignKey = true;
     }
   }
 

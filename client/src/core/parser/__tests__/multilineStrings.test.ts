@@ -37,6 +37,12 @@ It''s one row per order; CREATE TABLE fake (id INT);
     expect(read("CREATE TABLE t (note TEXT DEFAULT E'it\\'s\nhere');").column.defaultValue).toContain("s\nhere'");
   });
 
+  it.each(["Dear users,\n1, 2,", "states:\nactive =", "sizes\n(", "what it\nis ", "by\ndefault"])("can end like the text before a string: %j", (text) => {
+    expect(read(`CREATE TABLE t (a TEXT CHECK (a <> '${text}'), b TEXT DEFAULT '${text}');`).column.defaultValue).toBe(`'${text}'`);
+    expect(read(`CREATE TABLE t (id INT);\nCOMMENT ON TABLE t IS '${text}';`).comment).toBe(text);
+    expect(read(`CREATE TABLE t (id INT);\nINSERT INTO t VALUES ('${text}'), ('${text}', NULL);`).column.name).toBe("id");
+  });
+
   it("is skipped in the rows of a dump", () => {
     const { column } = read(`CREATE TABLE t (id INT, note TEXT);
       INSERT INTO t VALUES (1, 'first line
@@ -57,8 +63,41 @@ describe("a string whose closing quote is missing", () => {
     expect(schema.entities.map(({ name }) => name)).toContain("after");
   });
 
+  // A later string can start with a character that also may follow a string.
+  it.each(["'#ffffff'", "'/img/a.png'", "','", "' '", "'- x'", "'%Y'"])("does not end at the start of a later string: %s", (later) => {
+    const { schema, errors } = parseDDL(
+      `CREATE TABLE t (\n  a TEXT DEFAULT 'oops,\n  b INT\n);\nCREATE TABLE u (id INT);\nCREATE TABLE after (\n  c TEXT CHECK (c IN ('x', ${later})),\n  d TEXT DEFAULT ${later},\n  e INT\n);`,
+    );
+    expect(errors.map(({ line, message }) => [line, message])).toEqual([[2, "Unterminated string literal"]]);
+    expect(schema.entities.map(({ name }) => name)).toEqual(["t", "u", "after"]);
+    expect(schema.entities[2].columns.map(({ name }) => name)).toEqual(["c", "d", "e"]);
+  });
+
+  it("is reported for two of them, and for apostrophes in a text that is no comment", () => {
+    const lines = (sql: string) => parseDDL(sql).errors.map(({ line }) => line);
+    expect(lines("CREATE TABLE a (s TEXT DEFAULT 'x,\n b INT);\nCREATE TABLE c (id INT);\nCREATE TABLE d (s TEXT DEFAULT '#fff,\n z INT);")).toEqual([1, 4]);
+    expect(lines("PROMPT Creating the users' table\nCREATE TABLE a (id INT);\nPROMPT Creating the orders' table\nCREATE TABLE b (id INT);")).toEqual([1, 3]);
+  });
+
+  it("is not reported for an escaped quote in a file that names no database", () => {
+    const { schema, errors } = parseDDL(`CREATE TABLE books (id INT);
+INSERT INTO books VALUES (1, 'Users\\' guide');
+CREATE TABLE authors (
+  id INT PRIMARY KEY,
+  field_0 VARCHAR(100) NOT NULL,
+  field_1 VARCHAR(100) NOT NULL,
+  field_2 VARCHAR(100) NOT NULL
+);`);
+    expect(errors).toEqual([]);
+    expect(schema.entities.map(({ columns }) => columns.length)).toEqual([1, 4]);
+  });
+
   it("does not take longer than the length of the text", () => {
     const start = performance.now();
+    const n = 200_000;
+    expect(tokenize(`SELECT ${"\\'a\\' ".repeat(n / 12)}x' '\n${"b ".repeat(n / 4)}`).length).toBeGreaterThan(0);
+    expect(tokenize(`'\\'\n${"\\'\n".repeat(n / 6)}`).length).toBeGreaterThan(0);
+    expect(tokenize(`'a\n${"(\\'".repeat(n / 6)}('${"b".repeat(n / 2)}`).length).toBeGreaterThan(0);
     for (const line of ["'a\nb", "'\\'a\n", "'a\\\nb'c", "\\\\\n'a", "'E'\n", "COMMENT 'x\n\\'y", "a TEXT DEFAULT 'x\\'\n,"]) {
       expect(tokenize(line.repeat(100_000 / line.length)).length).toBeGreaterThan(0);
     }

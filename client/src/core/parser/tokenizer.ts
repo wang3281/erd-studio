@@ -12,7 +12,7 @@ type StmtKind = "create_table" | "alter_table" | "create_type" | "comment_on" | 
 interface StatementMeta { start: number; end: number; dialect: Dialect; noBackslashEscapes: boolean; ansiQuotes: boolean; }
 /** `close` is the position after the quote that the scan stopped at, or -1 if there was none. */
 interface StringScanResult { end: number; terminated: boolean; ambiguous: boolean; close: number; budgeted?: boolean; }
-interface BsCache { start: number; close: number; lineEnd: number; }
+interface BsCache { start: number; close: number; lineEnd: number; opens?: boolean; }
 interface CmtCache extends BsCache { pos: number; mask: number; }
 type ModeFrame = { kind: "concat" | "concat_ws" | "replace" | "paren" | "other"; arg: number; vals: (string | null | undefined)[] };
 
@@ -73,11 +73,28 @@ function readAsciiWord(input: string, pos: number, maxLen = 40): { upper: string
 
 const hasOddPrecedingBackslashes = (input: string, pos: number): boolean => { let c = 0; while (pos > 0 && input[--pos] === "\\") c++; return (c & 1) === 1; };
 
+/** What stands before an opening quote: DEFAULT ', IS ', (', =' or ,' */
+const BEFORE_OPENING_QUOTE = /(?:\b(?:DEFAULT|COMMENT|IS|LIKE)[ \t]+|[(=,][ \t]*)[nNeE]?$/i;
+
+/** Whether the quote at `pos` opens a string, and does not close one that ends with a word or symbol like the above. */
+function isOpeningQuote(input: string, pos: number, useBackslash: boolean, limit: number): boolean {
+  if (!BEFORE_OPENING_QUOTE.test(input.slice(Math.max(0, pos - 24), pos))) return false;
+  if (pos + 1 < input.length && !isWsAt(input, pos + 1) && !",);".includes(input[pos + 1])) return true;
+  for (let i = pos + 1; i < limit && input[i] !== "\n" && input[i] !== "\r"; i++) {
+    if (useBackslash && input[i] === "\\") i++;
+    else if (input[i] === "'") {
+      if (input[i + 1] !== "'") return isValidLiteralBoundary(input, i + 1);
+      i++;
+    }
+  }
+  return false;
+}
+
 /**
  * A string can run over several lines. If its closing quote is missing, the next
- * quote is the opening one of another string, and what follows that rarely can
- * follow a string. Such a string ends with its first line, so that only this line
- * is lost.
+ * quote is the opening one of another string. It usually stands where a string
+ * opens, or what follows it cannot follow a string. Such a string ends with its
+ * first line, so that only this line is lost.
  */
 function scanSingleQuoted(input: string, start: number, useBackslash: boolean, maxEnd = input.length): StringScanResult {
   const limit = Math.min(input.length, maxEnd);
@@ -94,8 +111,9 @@ function scanSingleQuoted(input: string, start: number, useBackslash: boolean, m
     if (lineEnd < 0 && (ch === "\n" || ch === "\r")) lineEnd = i;
     i++;
   }
-  if (close >= 0 && (lineEnd < 0 || isValidLiteralBoundary(input, close))) return { end: close, terminated: true, ambiguous, close };
-  const budgeted = close < 0 && i < input.length;
+  const closes = close >= 0 && (lineEnd < 0 || (isValidLiteralBoundary(input, close) && !isInvalidGluedQuote(input, start, close) && !isOpeningQuote(input, close - 1, useBackslash, limit)));
+  if (closes) return { end: close, terminated: true, ambiguous, close };
+  const budgeted = close < 0 && lineEnd < 0 && i < input.length;
   return { end: lineEnd < 0 ? i : lineEnd, terminated: false, ambiguous, close, budgeted };
 }
 
@@ -104,12 +122,13 @@ function scanBackslashCached(input: string, start: number, cache: BsCache): Stri
   const { start: from, close } = cache, stop = close < 0 ? input.length : close;
   if (from < 0 || start < from || start >= stop || (start > from && !hasOddPrecedingBackslashes(input, start))) {
     const bs = scanSingleQuoted(input, start, true);
-    if (from < 0 || (close >= 0 && (bs.close < 0 || bs.close > close))) { cache.start = start; cache.close = bs.close; cache.lineEnd = start; }
+    if (from < 0 || (close >= 0 && (bs.close < 0 || bs.close > close))) { cache.start = start; cache.close = bs.close; cache.lineEnd = start; cache.opens = undefined; }
     return bs;
   }
   if (start >= cache.lineEnd) for (cache.lineEnd = start + 1; cache.lineEnd < stop && input[cache.lineEnd] !== "\n" && input[cache.lineEnd] !== "\r"; cache.lineEnd++);
   const { lineEnd } = cache;
-  return close >= 0 && (lineEnd >= close || isValidLiteralBoundary(input, close)) ? { end: close, terminated: true, ambiguous: true, close } : { end: lineEnd, terminated: false, ambiguous: true, close };
+  const closes = close >= 0 && (lineEnd >= close || (isValidLiteralBoundary(input, close) && !isInvalidGluedQuote(input, start, close) && !(cache.opens ??= isOpeningQuote(input, close - 1, true, input.length))));
+  return closes ? { end: close, terminated: true, ambiguous: true, close } : { end: lineEnd, terminated: false, ambiguous: true, close };
 }
 
 function scanDollarString(input: string, start: number, maxEnd = input.length): { end: number; terminated: boolean; budgeted: boolean } | null {
@@ -549,8 +568,8 @@ function advanceTier3(input: string, cur: Tier3Cursor, stopAtStmtEnd: boolean, s
     if ((ch === "*" && input[p + 1] === "/") || ch === "\\") { cur.failed = true; return; }
     if (ch === "'") {
       const isPgEsc = !cur.useBackslash && p > 0 && (input[p - 1] === "E" || input[p - 1] === "e") && (p < 2 || (input.charCodeAt(p - 2) < 128 && !isAsciiWordChar(input.charCodeAt(p - 2)) && input[p - 2] !== "."));
-      const sc = scanSingleQuoted(input, p, cur.useBackslash || isPgEsc, Math.min(len, p + (maxSteps - cur.steps) + 2));
-      cur.steps += Math.max(1, sc.end - p); cur.pos = sc.end; cur.endedOnLineComment = false;
+      const lim = Math.min(len, p + (maxSteps - cur.steps) + 2), sc = scanSingleQuoted(input, p, cur.useBackslash || isPgEsc, lim);
+      cur.steps += Math.max(1, (sc.terminated ? sc.end : sc.close >= 0 ? sc.close : lim) - p); cur.pos = sc.end; cur.endedOnLineComment = false;
       if (sc.budgeted) { cur.budgeted = true; return; }
       if (!sc.terminated || !isValidLiteralBoundary(input, sc.end) || isInvalidGluedQuote(input, p, sc.end)) { cur.failed = true; return; }
       finishAtom(true); continue;
