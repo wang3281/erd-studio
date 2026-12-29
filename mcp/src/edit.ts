@@ -1,10 +1,10 @@
 import * as z from "zod/v4";
 import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { layoutByDomain } from "../../client/src/core/layout/domain";
-import { isSuggestion, normName } from "../../client/src/core/merge/diff";
+import { normName } from "../../client/src/core/merge/diff";
 import { MAX_DOMAIN_LENGTH } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation } from "../../client/src/core/model/factory";
-import { getColumnPair, getRelationFlow, isGuess, type RelationFlow } from "../../client/src/core/model/graph";
+import { getColumnPair, getRelationFlow, isGuess, isSuggestion, type RelationFlow } from "../../client/src/core/model/graph";
 import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import {

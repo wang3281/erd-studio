@@ -136,11 +136,17 @@ describe("tools", () => {
       relations: schema.relations.map((relation, index) => (index === 2 ? { ...relation, source, cardinality } : relation)),
     }));
     await suggest("ai", "N:1");
-    assert.equal(await join("message", "tag"), "FROM message\nJOIN tag ON message.tag_id = tag.id\n\nOnly relations that the app suggested and nobody confirmed connect these tables, so check the conditions.");
+    assert.equal(await join("message", "tag"), "FROM message\nJOIN tag ON message.tag_id = tag.id\n\nThis uses relations that the app suggested and nobody confirmed, so check the conditions.");
     await suggest("manual", "N:M");
     assert.match(await join("message", "tag"), /^FROM message\nJOIN tag -- no condition: N:M needs a join table/);
     await ai.call("import_sql", { project: "joins", sql: "CREATE TABLE message_tag (message_id BIGINT REFERENCES message(id), tag_id BIGINT REFERENCES tag(id));" });
-    assert.equal(await join("message", "tag"), "FROM message\nJOIN message_tag ON message_tag.message_id = message.id\nJOIN tag ON message_tag.tag_id = tag.id");
+    const sql = "FROM message\nJOIN message_tag ON message_tag.message_id = message.id\nJOIN tag ON message_tag.tag_id = tag.id";
+    assert.equal(await join("message", "tag"), sql);
+    await person.updateProject("joins", (schema) => ({
+      ...schema,
+      relations: schema.relations.map((relation) => (relation.source === "ddl" ? { ...relation, source: "inferred" } : relation)),
+    }));
+    assert.equal(await join("message", "tag"), `${sql}\n\nThis uses relations that the app suggested and nobody confirmed, so check the conditions.`);
   });
 
   it("save all operations of an edit or none", async () => {
@@ -353,6 +359,22 @@ describe("tools", () => {
     for (const [name, operation] of [["undo 5", { op: "delete_relation", ...ends }], ["undo 6", { op: "update_table", table: "users", comment: "회원" }]] as const) {
       assert.match(await undoAfter(name, [operation], redrawn), /- user_id BIGINT NOT NULL -> users\.id \(N:1, ON DELETE SET NULL\)\n/, name);
     }
+    // The AI turned a relation that was drawn from the parent, and a person corrected its cardinality.
+    await ai.call("create_project", { name: "undo turned", sql });
+    await person.updateProject("undo turned", (schema) => ({
+      ...schema,
+      relations: schema.relations.map((relation, index) => (index > 0 ? relation : {
+        ...relation, source: "manual", cardinality: "1:N",
+        sourceEntityId: relation.targetEntityId, sourceColumnId: relation.targetColumnId, targetEntityId: relation.sourceEntityId, targetColumnId: relation.sourceColumnId,
+      })),
+    }));
+    await ai.call("edit_schema", { project: "undo turned", operations: [{ op: "update_relation", ...ends, cardinality: "1:1" }] });
+    await person.updateProject("undo turned", (schema) => ({
+      ...schema, relations: schema.relations.map((relation) => (relation.cardinality === "1:1" ? { ...relation, cardinality: "N:1" } : relation)),
+    }));
+    await ai.call("undo_last_change", { project: "undo turned" });
+    assert.match(new SchemaDescription(await person.loadProject("undo turned")).describeAll(), /- user_id BIGINT NOT NULL -> users\.id \(N:1, /);
+
     // A relation is drawn to a table, or from a column, that the AI added.
     const added = [{ op: "add_table", table: "stores", columns: [{ name: "id", type: "BIGINT", primary_key: true }] }, { op: "add_column", table: "items", column: "store_id", type: "BIGINT", after: "id" }, { op: "add_table", table: "points" }];
     const kept = await undoAfter("undo 7", added, (schema) => ({ ...schema, relations: [...schema.relations, drawFrom(schema, "items", "store_id", "stores")] }));

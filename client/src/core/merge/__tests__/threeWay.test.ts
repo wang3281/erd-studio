@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
-import { getColumnPair } from "../../model/graph";
+import { getColumnPair, getRelationFlow } from "../../model/graph";
 import type { Column, Entity, ERDSchema, Relation } from "../../model/types";
 import { hasEqualValues, listTableChanges, mergeChanges } from "../threeWay";
 
@@ -149,6 +149,51 @@ describe("mergeChanges", () => {
     const suggested = edit(base, (schema) => { schema.relations[0].source = "ai"; });
     const edited = edit(suggested, (schema) => { schema.relations[0].onDelete = "CASCADE"; });
     expect(mergeChanges(suggested, edited, edit(suggested, redraw({}))).relations).toMatchObject([{ id: "again", source: "manual", onDelete: "CASCADE" }]);
+  });
+
+  it("keeps what I set in a relation that the other side drew too", () => {
+    const empty = edit(base, (schema) => { schema.relations = []; });
+    const guessed = edit(base, (schema) => { schema.relations[0].source = "inferred"; });
+    const draw = (id: string, changes: Partial<Relation>) => edit(empty, (schema) => { schema.relations = [relation(id, "orders.user_id", "users.id", changes)]; });
+    const mine = draw("mine", { cardinality: "1:1", onDelete: "CASCADE" });
+    for (const [start, source] of [[empty, "manual"], [empty, "ai"], [guessed, "manual"], [guessed, "ai"]] as const) {
+      expect(mergeChanges(start, mine, draw("theirs", { source })).relations, source)
+        .toMatchObject([{ id: "theirs", source: "manual", cardinality: "1:1", onDelete: "CASCADE" }]);
+    }
+    // A suggestion takes nothing from what somebody has drawn.
+    expect(mergeChanges(empty, draw("mine", { source: "ai" }), draw("theirs", { cardinality: "1:1", onDelete: "CASCADE" })).relations)
+      .toMatchObject([{ id: "theirs", source: "manual", cardinality: "1:1", onDelete: "CASCADE" }]);
+  });
+
+  it("does not turn a relation that both sides drew or changed in their own way", () => {
+    const ends = ["orders.user_id", "users.id"] as const;
+    const forms = [
+      relation("", ...ends), relation("", "users.id", "orders.user_id", { cardinality: "1:N" }),
+      relation("", ...ends, { cardinality: "1:1" }), relation("", "users.id", "orders.user_id", { cardinality: "1:1", source: "ddl" }),
+      relation("", ...ends, { cardinality: "1:N" }), relation("", ...ends, { cardinality: "N:M" }),
+    ];
+    const childOf = (schema: ERDSchema) => getRelationFlow(schema.relations[0], schema).childEntityId;
+    const put = (form: Relation, id: string) => edit(base, (schema) => { schema.relations = [{ ...form, id }]; });
+    for (const before of forms) {
+      for (const my of forms) {
+        for (const their of forms) {
+          for (const [myId, theirId] of [["fk", "fk"], ["mine", "theirs"]]) {
+            const [mine, theirs] = [put(my, myId), put(their, theirId)];
+            const merged = mergeChanges(put(before, "fk"), mine, theirs);
+            expect(merged.relations.length).toBe(1);
+            expect([childOf(mine), childOf(theirs)]).toContain(childOf(merged));
+            if (childOf(mine) === childOf(theirs)) expect(childOf(merged)).toBe(childOf(mine));
+          }
+        }
+      }
+    }
+  });
+
+  it("keeps the mark of a name without quotes when a table gets its old name back", () => {
+    const named = (name: string, unquotedName?: string) => edit(base, (schema) => { Object.assign(schema.entities[0], { name, unquotedName }); });
+    const renamed = named("Members", "Users");
+    const moved = sent(edit(named("Members"), (schema) => { schema.entities[0].position = { x: 5, y: 5 }; }));
+    expect(mergeChanges(renamed, named("Users", "Users"), moved).entities[0]).toMatchObject({ name: "Users", unquotedName: "Users", position: { x: 5, y: 5 } });
   });
 
   it("keeps what both sides did to a table that the base does not know", () => {

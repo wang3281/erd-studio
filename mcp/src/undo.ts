@@ -1,6 +1,5 @@
-import { isSuggestion } from "../../client/src/core/merge/diff";
 import { isEqual, mergeChanges } from "../../client/src/core/merge/threeWay";
-import { getColumnPair } from "../../client/src/core/model/graph";
+import { getColumnPair, isSuggestion } from "../../client/src/core/model/graph";
 import type { Entity, ERDSchema } from "../../client/src/core/model/types";
 import type { SavedChange } from "./api";
 

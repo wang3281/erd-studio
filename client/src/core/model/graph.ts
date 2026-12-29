@@ -28,8 +28,13 @@ export interface RelationVisibility {
   showInferredRelations?: boolean;
 }
 
+/** Suggested by the app or an AI. A foreign key in the DDL confirms it. */
+export function isSuggestion({ source }: Relation): boolean {
+  return source === "ai" || source === "inferred";
+}
+
 export function isRelationVisible(relation: Relation, showInferredRelations: boolean): boolean {
-  return showInferredRelations || (relation.source !== "inferred" && relation.source !== "ai");
+  return showInferredRelations || !isSuggestion(relation);
 }
 
 /** The app made this relation from two equal column names, and nobody has drawn, edited or chosen it. */

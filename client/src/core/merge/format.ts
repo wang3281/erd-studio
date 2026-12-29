@@ -1,5 +1,5 @@
 import type { Relation } from "../model/types";
-import { isSuggestion } from "./diff";
+import { isSuggestion } from "../model/graph";
 import type { RelationDiff } from "./types";
 
 function formatActions(relation: Relation | undefined): string {

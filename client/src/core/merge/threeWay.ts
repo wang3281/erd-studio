@@ -1,4 +1,4 @@
-import { findSettledGuesses, getColumnPair, getRelationFlow, getTablesById, isGuess } from "../model/graph";
+import { findSettledGuesses, getColumnPair, getRelationFlow, getTablesById, isGuess, isSuggestion } from "../model/graph";
 import type { Column, Entity, ERDSchema, Relation } from "../model/types";
 
 type Content = Pick<ERDSchema, "entities" | "relations">;
@@ -32,13 +32,26 @@ export function isEqual(a: unknown, b: unknown, ignored?: ReadonlySet<string>): 
 }
 
 function mergeProperties<T extends object>(base: T, mine: T, theirs: T): T {
+  const [before, after] = [base, mine].map(withoutStaleValues) as [T, T];
   const merged = { ...theirs };
-  for (const key of new Set([...Object.keys(base), ...Object.keys(mine)]) as Set<keyof T>) {
-    if (isEqual(mine[key], base[key])) continue;
-    if (mine[key] === undefined) delete merged[key];
-    else merged[key] = mine[key];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof T>) {
+    if (isEqual(after[key], before[key])) continue;
+    if (after[key] === undefined) delete merged[key];
+    else merged[key] = after[key];
   }
   return merged;
+}
+
+/** Which column refers to which follows from the ends and the cardinality together. */
+function hasSameDirection(a: Relation, b: Relation): boolean {
+  return a.cardinality === b.cardinality && a.sourceEntityId === b.sourceEntityId && a.sourceColumnId === b.sourceColumnId &&
+    a.targetEntityId === b.targetEntityId && a.targetColumnId === b.targetColumnId;
+}
+
+/** Takes the direction from one side, because half of each could say what neither side meant. */
+function mergeRelations(base: Relation, mine: Relation, theirs: Relation): Relation {
+  const { sourceEntityId, sourceColumnId, targetEntityId, targetColumnId, cardinality } = hasSameDirection(base, mine) ? theirs : mine;
+  return { ...mergeProperties(base, mine, theirs), sourceEntityId, sourceColumnId, targetEntityId, targetColumnId, cardinality };
 }
 
 function mergeItem<T extends object>(base: T, mine: T, theirs: T, merge: (base: T, mine: T, theirs: T) => T): T {
@@ -131,8 +144,9 @@ type Sides = Record<"base" | "mine" | "theirs", Relation[]>;
 
 /**
  * Where the two sides join the same columns with a relation of their own, theirs
- * stays, with what I changed in mine. Drawing a relation again makes a new one,
- * so its base is the relation that was there before.
+ * stays, with what I set or changed in mine. Drawing a relation again makes a new
+ * one, so its base is the relation that was there before. A suggestion never takes
+ * anything from a relation that somebody has drawn.
  */
 function joinRedrawn(relations: Relation[], { base, mine, theirs }: Sides): Relation[] {
   const listNew = (other: Relation[]) => {
@@ -149,8 +163,12 @@ function joinRedrawn(relations: Relation[], { base, mine, theirs }: Sides): Rela
     const their = byPair.get(pair);
     if (!their) continue;
     replacements.set(drawn, []);
-    const before = base.find(({ id }) => id === drawn.id) ?? base.find((relation) => getColumnPair(relation) === pair);
-    if (before) replacements.set(their, [mergeProperties(before, { ...drawn, id: before.id, source: before.source }, their)]);
+    const before = base.find(({ id }) => id === drawn.id) ?? base.find((relation) => getColumnPair(relation) === pair)
+      ?? (isSuggestion(drawn) ? drawn : {} as Relation);
+    // The direction of a 1:1 relation depends on its source too.
+    const [lead, other] = hasSameDirection(before, drawn) ? [their, drawn] : [drawn, their];
+    const { source } = isSuggestion(lead) ? other : lead;
+    replacements.set(their, [{ ...mergeRelations(before, drawn, their), id: their.id, source }]);
   }
   return relations.flatMap((relation) => replacements.get(relation) ?? [relation]);
 }
@@ -180,7 +198,7 @@ function dropNewlySettled(relations: Relation[], { mine, theirs }: Sides): Relat
 export function mergeChanges(base: Content, mine: ERDSchema, theirs: Content): ERDSchema {
   const entities = mergeList(base.entities, mine.entities, theirs.entities, mergeEntities);
   const sides = { base: base.relations, mine: mine.relations, theirs: theirs.relations };
-  const merged = mergeList(base.relations, withLostRelations(mine, base.relations), withLostRelations(theirs, base.relations), mergeProperties);
+  const merged = mergeList(base.relations, withLostRelations(mine, base.relations), withLostRelations(theirs, base.relations), mergeRelations);
   const relations = dropNewlySettled(joinRedrawn(merged.filter(createEndsCheck(entities)), sides), sides);
   return { ...mine, entities, relations: keepIfSame(relations, mine.relations) };
 }

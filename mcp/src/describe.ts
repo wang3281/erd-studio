@@ -1,7 +1,6 @@
 import { serializeSharedView } from "../../client/src/core/share/viewUrl";
-import { isSuggestion } from "../../client/src/core/merge/diff";
 import { groupByDomain, resolveDomains, type Domain, type DomainGroup } from "../../client/src/core/model/domains";
-import { getNeighborhood, getRelationFlow } from "../../client/src/core/model/graph";
+import { getNeighborhood, getRelationFlow, isSuggestion } from "../../client/src/core/model/graph";
 import { getPrimaryKeyColumns } from "../../client/src/core/model/keys";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { Column, Entity, ERDSchema, Relation } from "../../client/src/core/model/types";
