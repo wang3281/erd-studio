@@ -78,13 +78,14 @@ test("a large merge preview draws the rows near the visible part and leaves none
 // Otherwise a name that the browser's search found moves out of view when its row is drawn.
 for (const width of [1280, 390]) test(`the rows of a large merge preview are as high as the text that stood for them, ${width} px wide`, async ({ page }) => {
   const ddl = (prefix: string, action: string) => Array.from({ length: 250 }, (_, i) => {
-    const name = (n: number) => `${prefix}_${["orders", "customer_addresses", "product_category_translations"][n % 3]}_${n}`;
+    const name = (n: number) => `${prefix}_${["orders", "customer_addresses", "product_category_translations_of_all_regions_and_shops"][n % 3]}_${n}`;
     return `CREATE TABLE ${name(i)} (id INT PRIMARY KEY, up_id INT${i === 0 ? "" : ` REFERENCES ${name(i - 1)}(id)${action}`});`;
   }).join("\n");
   const missing = Array.from({ length: 250 }, (_, i) => `ALTER TABLE missing_customer_addresses_${i} ADD COLUMN a INT;`).join("\n");
 
-  const preview = await openMergeOf(page, ddl("old", ""), [ddl("old", " ON DELETE CASCADE"), ddl("new", ""), missing].join("\n"));
+  const preview = await openMergeOf(page, `${ddl("old", "")}\n${ddl("rest", "")}`, [ddl("old", " ON DELETE CASCADE"), ddl("new", ""), missing].join("\n"));
   await expect(preview.getByRole("heading", { name: "Relations (+249 / ~249 / −0)", exact: true })).toBeAttached();
+  await expect(preview.getByRole("heading", { name: "Not in this DDL (250)", exact: true })).toBeAttached();
   await expect(preview.getByRole("heading", { name: "Warnings", exact: true })).toBeAttached();
   await page.setViewportSize({ width, height: 844 });
 

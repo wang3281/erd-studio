@@ -123,6 +123,22 @@ CREATE TABLE authors (
     expect(schema.entities.map(({ name }) => name)).toEqual(["t"]);
   });
 
+  it("can be followed by a long string or many values", () => {
+    const start = "INSERT INTO m VALUES (1, 'Hello,\nKind regards,', ";
+    const table = ");\nCREATE TABLE t (id INT);\nINSERT INTO m VALUES (1, ' word');";
+    for (const rest of [`'${"word ".repeat(120)}'`, Array(250).fill("100").join(", ")]) {
+      const { schema, errors } = parseDDL(start + rest + table);
+      expect(errors).toEqual([]);
+      expect(schema.entities.map(({ name }) => name)).toEqual(["t"]);
+    }
+  });
+
+  it("does not hide the tables before a long string", () => {
+    const { schema, errors } = parseDDL(`CREATE TABLE a (s TEXT DEFAULT 'oops, b INT);\nCREATE TABLE t (id INT);\nINSERT INTO m VALUES (1, '${" word".repeat(120)}');`);
+    expect(errors.map(({ line }) => line)).toEqual([1]);
+    expect(schema.entities.map(({ name }) => name)).toContain("t");
+  });
+
   it("does not take longer than the length of the text", () => {
     const start = performance.now();
     const n = 200_000;

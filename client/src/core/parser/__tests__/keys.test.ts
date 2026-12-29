@@ -662,7 +662,9 @@ it("reads the next value of a sequence as auto-increment in CREATE TABLE too", (
 
 it.each([
   ["CREATE TABLE b PARTITION OF a FOR VALUES IN (1);", "CREATE TABLE b: no list of columns - skipped"],
-  ["CREATE TABLE b (LIKE a);", "CREATE TABLE b: no list of columns - skipped"],
+  ["CREATE TABLE b LIKE a;", "CREATE TABLE b: no list of columns - skipped"],
+  ["CREATE TABLE b (LIKE app.other, name TEXT);", "CREATE TABLE b: could not copy the columns for LIKE - skipped"],
+  ["CREATE TABLE b (name TEXT, LIKE other INCLUDING ALL);", "CREATE TABLE b: could not copy the columns for LIKE - skipped"],
   ["DO $$ BEGIN ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES a(id); END $$;", "FOREIGN KEY inside a string or a code block - skipped"],
   ["EXEC('ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES a(id)');", "FOREIGN KEY inside a string or a code block - skipped"],
 ])("says that it skips %s", (statement, message) => {
@@ -675,6 +677,99 @@ it.each(["2fa_codes", ":name"])("skips a temporary table called %s without an er
   const { schema, errors } = parseDDL(`CREATE TABLE a (id INT);\nCREATE TEMPORARY TABLE ${name} (id INT);\nCREATE TABLE z (id INT);`);
   expect(errors).toEqual([]);
   expect(schema.entities.map(({ name }) => name)).toEqual(["a", "z"]);
+});
+
+describe("LIKE in the columns of CREATE TABLE", () => {
+  const SOURCE = `CREATE TABLE a (y INT NOT NULL, x VARCHAR(20) DEFAULT 'n' UNIQUE, old INT, up INT REFERENCES a(x), PRIMARY KEY (x, y));
+    COMMENT ON COLUMN a.y IS 'Year'; ALTER TABLE a DROP COLUMN old;`;
+  const copy = (columns: string) => {
+    const { schema, warnings } = parseDDL(`${SOURCE} CREATE TABLE b (${columns});`);
+    expect(warnings).toEqual([]);
+    const [a, b] = schema.entities;
+    expect(b.columns.map(({ id }) => id)).not.toEqual(expect.arrayContaining([a.columns[0].id]));
+    return { schema, columns: b.columns };
+  };
+
+  it("copies the columns of a table in the same SQL, next to others", () => {
+    const { schema, columns } = copy("id INT PRIMARY KEY, LIKE a, a_x INT REFERENCES a(x)");
+    expect(columns).toMatchObject([
+      { name: "id", isPrimaryKey: true },
+      { name: "y", type: "INT", nullable: false, isPrimaryKey: false },
+      { name: "x", type: "VARCHAR(20)", nullable: false, isPrimaryKey: false, isUnique: false },
+      { name: "up", isForeignKey: false },
+      { name: "a_x", isForeignKey: true },
+    ]);
+    expect(columns.map(({ defaultValue, comment }) => defaultValue ?? comment)).toEqual(Array(5).fill(undefined));
+    expect(schema.relations).toHaveLength(2);
+  });
+
+  it("copies keys, default values and comments only if it says so", () => {
+    for (const options of ["INCLUDING ALL", "INCLUDING DEFAULTS INCLUDING COMMENTS EXCLUDING STATISTICS INCLUDING INDEXES"]) {
+      const { columns } = copy(`LIKE a ${options}`);
+      expect(getPrimaryKeyColumns(columns).map(({ name }) => name)).toEqual(["x", "y"]);
+      expect(columns).toMatchObject([{ comment: "Year" }, { isUnique: true, defaultValue: "'n'" }, { isForeignKey: false }]);
+    }
+    const counters = parseDDL("CREATE TABLE a (id SERIAL); CREATE TABLE b (LIKE a INCLUDING IDENTITY); CREATE TABLE c (LIKE a);").schema.entities;
+    expect(counters.map((entity) => entity.columns[0].isAutoIncrement)).toEqual([true, true, false]);
+    const { columns } = copy("LIKE a INCLUDING ALL EXCLUDING INDEXES");
+    expect(columns).toMatchObject([{ comment: "Year", isPrimaryKey: false }, { isUnique: false, defaultValue: "'n'" }, {}]);
+  });
+
+  it("is a column called like if a type follows, as SQLite allows", () => {
+    const names = (sql: string) => parseDDL(sql).schema.entities.at(-1)?.columns.map(({ name, type }) => `${name} ${type}`);
+    expect(names("CREATE TABLE t (like INTEGER NOT NULL, dislike INTEGER);")).toEqual(["like INTEGER", "dislike INTEGER"]);
+    expect(names("CREATE TABLE t (id INT, like INTEGER);")).toEqual(["id INT", "like INTEGER"]);
+    expect(names("CREATE TABLE t (like TEXT);")).toEqual(["like TEXT"]);
+    expect(names('CREATE TABLE a (id INT); CREATE TABLE t ("like" a);')).toEqual(["like a"]);
+  });
+
+  it("does not copy without end", () => {
+    const doubled = Array.from({ length: 30 }, (_, i) => `CREATE TABLE t${i + 1} (LIKE t${i}, LIKE t${i});`).join("\n");
+    const { warnings } = parseDDL(`CREATE TABLE t0 (id INT);\n${doubled}`);
+    expect(warnings.at(-1)?.message).toContain("could not copy the columns for LIKE");
+  });
+});
+
+describe("CREATE OR REPLACE TABLE", () => {
+  const PARENT = "CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE q (id INT PRIMARY KEY);";
+
+  it("takes the place of the table that the same SQL created before", () => {
+    const { schema, warnings } = parseDDL(`${PARENT} CREATE TABLE t (id INT, p_id INT REFERENCES p(id));
+      CREATE TABLE child (t_id INT REFERENCES t(id)); CREATE OR REPLACE TABLE t (id INT, q_id INT REFERENCES q(id));
+      ALTER TABLE t ADD COLUMN last INT;`);
+    expect(warnings).toEqual([]);
+    expect(schema.entities.map(({ name, columns }) => `${name}: ${columns.map((column) => column.name)}`)).toEqual([
+      "p: id", "q: id", "child: t_id", "t: id,q_id,last",
+    ]);
+    const nameOf = new Map(schema.entities.map(({ id, name }) => [id, name]));
+    expect(schema.relations.map((rel) => `${nameOf.get(rel.sourceEntityId)}->${nameOf.get(rel.targetEntityId)}`)).toEqual(["child->t", "t->q"]);
+  });
+
+  it("leaves a table of another schema alone", () => {
+    const { schema } = parseDDL("CREATE TABLE a.t (id INT); CREATE TABLE b.t (id INT); CREATE OR REPLACE TABLE b.t (id INT, x INT); CREATE OR REPLACE TABLE c.t (y INT);");
+    expect(schema.entities.map(({ columns }) => columns.map(({ name }) => name).join())).toEqual(["id", "id,x", "y"]);
+  });
+});
+
+it("keeps the name of a foreign key that stands with its column", () => {
+  const named = (definition: string) => {
+    const { schema, warnings } = parseDDL(`CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (a INT ${definition});`);
+    expect(warnings).toEqual([]);
+    return schema.relations.map(({ name, onDelete }) => [name, onDelete]);
+  };
+  expect(named("CONSTRAINT nn NOT NULL CONSTRAINT fk REFERENCES p(id) ON DELETE CASCADE CONSTRAINT u UNIQUE")).toEqual([["fk", "CASCADE"]]);
+  expect(named("CONSTRAINT [fk] FOREIGN KEY REFERENCES p(id)")).toEqual([["fk", undefined]]);
+  expect(named("CONSTRAINT nn NOT NULL REFERENCES p(id)")).toEqual([[undefined, undefined]]);
+  expect(named("CONSTRAINT REFERENCES p(id)")).toEqual([[undefined, undefined]]);
+  expect(named("CONSTRAINT fk REFERENCES p(id)); ALTER TABLE t DROP CONSTRAINT fk; CREATE TABLE z (id INT")).toEqual([]);
+});
+
+it("follows the column of the table that a foreign key belongs to in the end", () => {
+  // The table of the same name in database b comes after the foreign key.
+  const { schema } = parseDDL(`USE a; CREATE TABLE users (id INT PRIMARY KEY);
+    USE b; CREATE TABLE orders (user_id INT, FOREIGN KEY (user_id) REFERENCES users(id)); CREATE TABLE users (id INT PRIMARY KEY);
+    ALTER TABLE a.users CHANGE id uid INT;`);
+  expect(schema.relations.map(({ targetEntityId }) => targetEntityId)).toEqual([schema.entities[2].id]);
 });
 
 it("keeps the mark of a column until its last foreign key is dropped", () => {
@@ -692,5 +787,10 @@ it("reads many keys and changes of them in linear time", () => {
   parseDDL(`${table}ALTER TABLE t ADD FOREIGN KEY (a0) REFERENCES p(id);${Array.from({ length: 10_000 }, (_, i) => `ALTER TABLE t CHANGE COLUMN a${i} a${i + 1} INT;`).join("")}`);
   parseDDL(`SELECT '${"FOREIGN KEY a a a (".repeat(20_000)}', '${"FOREIGN KEY".padEnd(200_000)}', '${"FOREIGN ".repeat(20_000)}';`);
   parseDDL("INSERT INTO t.a.b.c VALUES (1);".repeat(20_000));
+  parseDDL("CREATE TABLE p (id INT PRIMARY KEY);" + "CREATE OR REPLACE TABLE t (a0 INT REFERENCES p(id));".repeat(10_000));
+  parseDDL(table + "ALTER TABLE t ADD a1 INT REFERENCES p(id); ALTER TABLE t DROP COLUMN a1;".repeat(5_000));
+  for (const part of ["FOREIGN KEY /* ", "FOREIGN KEY -- (\n", "FOREIGN KEY (a) + N", "FOREIGN KEY (a) ''"]) {
+    parseDDL(`SELECT '${part.repeat(200_000 / part.length)}';`);
+  }
   expect(performance.now() - started).toBeLessThan(3_000);
 });

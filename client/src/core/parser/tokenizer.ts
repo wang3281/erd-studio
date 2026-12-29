@@ -86,7 +86,7 @@ function isOpeningQuote(input: string, pos: number, useBackslash: boolean, limit
   // If it opens a string, that string and all later ones on this line are closed.
   let isInside = true, wasClosed = false;
   for (let i = pos + 1; i < limit && input[i] !== "\n" && input[i] !== "\r"; i++) {
-    if (i > pos + MAX_LINE_REST) return wasClosed;
+    if (wasClosed && i > pos + MAX_LINE_REST) return true;
     if (!isInside && input[i] === "-" && input[i + 1] === "-") break;
     if (input[i] === "\\" && (input[i + 1] === "'" || input[i + 1] === "\\")) {
       if (useBackslash && isInside) i++;

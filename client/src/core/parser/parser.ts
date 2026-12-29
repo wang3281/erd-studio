@@ -43,11 +43,10 @@ interface CurrentSchema {
   isDatabase: boolean;
 }
 
-/** A column that foreign keys name. A later CHANGE COLUMN changes the name for all of them. */
+/** A column that foreign keys name at one of their ends. A later CHANGE COLUMN changes the name for all of them. */
 interface ColumnInKeys {
   name: string;
-  /** How many foreign keys it holds. */
-  heldKeys: number;
+  keys: Set<PendingForeignKey>;
 }
 
 /** A foreign key whose target is looked up once every table has been read. */
@@ -73,9 +72,11 @@ interface ParserState {
   tokens: Token[];
   input: string;
   pos: number;
-  entities: Entity[];
+  entities: Set<Entity>;
   /** The first table of each name and schema. The schema is "" where none is known. */
   tablesByName: Map<string, Map<string, Entity>>;
+  /** The schema that each of those tables is kept under. */
+  schemaKeys: Map<Entity, string>;
   current: CurrentSchema;
   /** What becomes current again after a transaction with `SET LOCAL`. */
   currentAfterCommit: CurrentSchema | null;
@@ -88,9 +89,13 @@ interface ParserState {
   /** The foreign keys of tables in this text, by table and name of the constraint. */
   foreignKeysByName: Map<string, PendingForeignKey>;
   droppedForeignKeys: Set<ParsedForeignKey>;
-  /** The columns that foreign keys name, by their table and name at this point of the text. */
-  columnsInKeys: Map<string, ColumnInKeys>;
+  /** The columns that hold foreign keys, by their table and name at this point of the text. */
+  sourceColumns: Map<string, ColumnInKeys>;
+  /** All foreign keys, and the changes of columns between them. The table that a key refers to can come later. */
+  keySteps: (PendingForeignKey | { table: StatementTable; alter: AlterDirective })[];
   pendingForeignKeys: PendingForeignKey[];
+  /** How many columns LIKE has copied. */
+  copiedColumnCount: number;
   alters: AlterDirective[];
   foreignKeys: ParsedForeignKey[];
   unreadKeys: UnreadKey[];
@@ -286,16 +291,30 @@ function registerEntity(
   colMap: Map<string, Column>,
   duplicateColMap?: Map<string, Column[]>,
 ): void {
-  state.entities.push(entity);
+  state.entities.add(entity);
   state.entityById.set(entity.id, entity);
   const nameKey = normName(name);
   const schemaKey = normName(schema);
   const bySchema = state.tablesByName.get(nameKey) ?? new Map<string, Entity>();
   state.tablesByName.set(nameKey, bySchema);
-  if (!bySchema.has(schemaKey)) bySchema.set(schemaKey, entity);
+  if (!bySchema.has(schemaKey)) {
+    bySchema.set(schemaKey, entity);
+    state.schemaKeys.set(entity, schemaKey);
+  }
   state.columnByNormName.set(entity.id, colMap);
   if (duplicateColMap) {
     state.duplicateColumnsByNormName.set(entity.id, duplicateColMap);
+  }
+}
+
+/** Forgets a table that CREATE OR REPLACE TABLE makes again, with its foreign keys. */
+function dropEntity(state: ParserState, entity: Entity): void {
+  state.entities.delete(entity);
+  const bySchema = state.tablesByName.get(normName(entity.name));
+  bySchema?.delete(state.schemaKeys.get(entity) ?? "");
+  for (const { name } of entity.columns) {
+    const column = state.sourceColumns.get(getColumnRef({ name: entity.name, entity }, name));
+    for (const pending of column?.keys ?? []) removeForeignKey(state, pending);
   }
 }
 
@@ -657,6 +676,7 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
   let defaultValue: string | undefined;
   let comment: string | undefined;
   let inlineRef: ForeignKeyTarget | null = null;
+  let referenceName: WrittenName | undefined;
   let onUpdate: string | undefined;
 
   // PostgreSQL serial pseudo-types are sugar for an integer type plus an
@@ -694,6 +714,16 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
     if (matchKeyword(state, "DEFAULT")) {
       advance(state);
       defaultValue = readDefaultExpression(state);
+      continue;
+    }
+    if (matchKeyword(state, "CONSTRAINT")) {
+      advance(state);
+      // SQL Server allows FOREIGN KEY after the name.
+      const next = state.tokens.slice(state.pos + 1, state.pos + 4).map(({ value }) => value).join(" ");
+      if (/^(?:FOREIGN KEY )?REFERENCES\b/i.test(next)) {
+        referenceName = readConstraintName(state);
+        if (expectKeyword(state, "FOREIGN")) expectKeyword(state, "KEY");
+      }
       continue;
     }
     if (matchKeyword(state, "REFERENCES")) {
@@ -734,7 +764,7 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
         inlineRef = target;
       }
       const actions = readForeignKeyActions(state);
-      if (inlineRef) inlineRef = { ...inlineRef, ...actions };
+      if (inlineRef) inlineRef = { ...inlineRef, ...actions, ...referenceName };
       continue;
     }
     if (matchKeyword(state, "COMMENT")) {
@@ -932,16 +962,9 @@ function warnMissingColumns(state: ParserState, position: number, tableName: str
 }
 
 function queueOrApplyAlter(state: ParserState, table: StatementTable, alter: AlterDirective, position: number): void {
-  if (alter.kind === "renameColumn") {
-    const from = getColumnRef(table, alter.from);
-    const column = state.columnsInKeys.get(from);
-    if (column) {
-      state.columnsInKeys.delete(from);
-      column.name = alter.column.name;
-      state.columnsInKeys.set(getColumnRef(table, column.name), column);
-    }
-  } else if (alter.kind === "dropColumn") {
-    state.columnsInKeys.delete(getColumnRef(table, alter.columnName));
+  if (alter.kind === "renameColumn" || alter.kind === "dropColumn") {
+    changeColumnInKeys(state, state.sourceColumns, table, alter);
+    state.keySteps.push({ table, alter });
   }
   if (table.entity) applyAlterToCreatedEntity(state, table.entity, alter, position);
   else state.alters.push(alter);
@@ -951,11 +974,36 @@ function getColumnRef({ name, entity }: StatementTable, columnName: string): str
   return JSON.stringify([entity?.id ?? null, entity ? null : normName(name), normName(columnName)]);
 }
 
-function noteColumnInKey(state: ParserState, table: StatementTable, columnName: string): ColumnInKeys {
+function noteColumnInKey(columns: Map<string, ColumnInKeys>, table: StatementTable, columnName: string): ColumnInKeys {
   const ref = getColumnRef(table, columnName);
-  const column = state.columnsInKeys.get(ref) ?? { name: columnName, heldKeys: 0 };
-  state.columnsInKeys.set(ref, column);
+  const column = columns.get(ref) ?? { name: columnName, keys: new Set() };
+  columns.set(ref, column);
   return column;
+}
+
+/** Foreign keys follow a column that gets another name, and go with one that is dropped. */
+function changeColumnInKeys(state: ParserState, columns: Map<string, ColumnInKeys>, table: StatementTable, alter: AlterDirective): void {
+  if (alter.kind !== "renameColumn" && alter.kind !== "dropColumn") return;
+  const ref = getColumnRef(table, alter.kind === "renameColumn" ? alter.from : alter.columnName);
+  const column = columns.get(ref);
+  if (!column) return;
+  columns.delete(ref);
+  if (alter.kind === "dropColumn") {
+    for (const pending of column.keys) removeForeignKey(state, pending);
+  } else {
+    column.name = alter.column.name;
+    columns.set(getColumnRef(table, column.name), column);
+  }
+}
+
+function removeForeignKey(state: ParserState, pending: PendingForeignKey): void {
+  const { foreignKey, sourceColumn, relation } = pending;
+  if (state.droppedForeignKeys.has(foreignKey)) return;
+  state.droppedForeignKeys.add(foreignKey);
+  sourceColumn.keys.delete(pending);
+  const entity = relation && state.entityById.get(relation.sourceEntityId);
+  const column = entity && findColumnByName(state, entity, sourceColumn.name);
+  if (column && sourceColumn.keys.size === 0) column.isForeignKey = false;
 }
 
 /** Keeps a foreign key, and draws it if the table that holds it is in the same text. */
@@ -973,14 +1021,12 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
   const pending: PendingForeignKey = {
     foreignKey,
     target,
-    sourceColumn: noteColumnInKey(state, { name: tableName, entity }, columnName),
+    sourceColumn: noteColumnInKey(state.sourceColumns, { name: tableName, entity }, columnName),
     sourceSchema: schema,
     current: state.current,
   };
-  const targetEntity = findTargetEntity(state, pending);
-  if (end.targetColumn !== undefined && targetEntity !== "elsewhere") {
-    pending.targetColumn = noteColumnInKey(state, { name: target.name, entity: targetEntity }, end.targetColumn);
-  }
+  pending.sourceColumn.keys.add(pending);
+  state.keySteps.push(pending);
   if (!entity) {
     state.pendingForeignKeys.push(pending);
     return;
@@ -995,27 +1041,25 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
     return;
   }
   column.isForeignKey = true;
-  pending.sourceColumn.heldKeys++;
   // PostgreSQL makes up such a name for a key without one.
   const nameKey = getConstraintRef(entity, end.name ?? `${tableName}_${columnName}_fkey`);
-  if (end.name !== undefined || !state.foreignKeysByName.has(nameKey)) {
+  const sameName = state.foreignKeysByName.get(nameKey);
+  if (end.name !== undefined || !sameName || state.droppedForeignKeys.has(sameName.foreignKey)) {
     state.foreignKeysByName.set(nameKey, pending);
   }
-  state.pendingForeignKeys.push({
-    ...pending,
-    relation: createRelation({
-      sourceEntityId: entity.id,
-      sourceColumnId: column.id,
-      targetEntityId: "",
-      targetColumnId: "",
-      cardinality: "N:1",
-      source: "ddl",
-      name: end.name,
-      unquotedName: end.unquotedName,
-      onDelete: end.onDelete,
-      onUpdate: end.onUpdate,
-    }),
+  pending.relation = createRelation({
+    sourceEntityId: entity.id,
+    sourceColumnId: column.id,
+    targetEntityId: "",
+    targetColumnId: "",
+    cardinality: "N:1",
+    source: "ddl",
+    name: end.name,
+    unquotedName: end.unquotedName,
+    onDelete: end.onDelete,
+    onUpdate: end.onUpdate,
   });
+  state.pendingForeignKeys.push(pending);
 }
 
 function getConstraintRef(entity: Entity, name: string): string {
@@ -1033,12 +1077,8 @@ function dropForeignKey(state: ParserState, entity: Entity): boolean {
     const nameKey = getConstraintRef(entity, readIdentifier(state) ?? "");
     const dropped = state.foreignKeysByName.get(nameKey);
     if (dropped) {
-      const { foreignKey, sourceColumn } = dropped;
       state.foreignKeysByName.delete(nameKey);
-      state.droppedForeignKeys.add(foreignKey);
-      sourceColumn.heldKeys--;
-      const column = findColumnByName(state, entity, sourceColumn.name);
-      if (column && sourceColumn.heldKeys === 0) column.isForeignKey = false;
+      removeForeignKey(state, dropped);
       return true;
     }
   }
@@ -1305,21 +1345,29 @@ function isTypeParameterList(state: ParserState, open: number): boolean {
 /** Words between CREATE and TABLE. */
 const TABLE_KIND_WORDS = new Set(["OR", "REPLACE", "GLOBAL", "LOCAL", "TEMPORARY", "TEMP", "UNLOGGED", "FOREIGN", "EXTERNAL", "VIRTUAL"]);
 
+interface TableKind {
+  isTemporary: boolean;
+  /** CREATE OR REPLACE TABLE */
+  isReplacement: boolean;
+}
+
 /** Moves past TABLE, with any words in front of it. Null if another object is created. */
-function readTableKind(state: ParserState): { isTemporary: boolean } | null {
+function readTableKind(state: ParserState): TableKind | null {
   let position = state.pos;
   let isTemporary = false;
+  let isReplacement = false;
   while (TABLE_KIND_WORDS.has(state.tokens[position]?.value.toUpperCase() ?? "")) {
     if (/^TEMP/i.test(state.tokens[position].value)) isTemporary = true;
+    if (/^REPLACE$/i.test(state.tokens[position].value)) isReplacement = true;
     position++;
   }
   const token = state.tokens[position];
   if (token?.type !== "KEYWORD" || token.value.toUpperCase() !== "TABLE") return null;
   state.pos = position + 1;
-  return { isTemporary };
+  return { isTemporary, isReplacement };
 }
 
-function parseCreateTable(state: ParserState, isTemporary: boolean): void {
+function parseCreateTable(state: ParserState, { isTemporary, isReplacement }: TableKind): void {
   // skip optional IF NOT EXISTS
   if (expectKeyword(state, "IF")) {
     expectKeyword(state, "NOT");
@@ -1344,12 +1392,12 @@ function parseCreateTable(state: ParserState, isTemporary: boolean): void {
   }
   const tableName = table.name;
 
-  if (!expectSymbol(state, "(") || (matchWord(state, "LIKE") && !isQuoted(state, peek(state)!))) {
-    // PARTITION OF, LIKE, (LIKE …), OF and AS SELECT
-    addWarning(state, nameToken?.position ?? 0, `CREATE TABLE ${tableName}: no list of columns - skipped`, tableName);
+  const skipTable = (reason: string) => {
+    addWarning(state, nameToken?.position ?? 0, `CREATE TABLE ${tableName}: ${reason} - skipped`, tableName);
     skipToNextStatement(state);
-    return;
-  }
+  };
+  // PARTITION OF, LIKE, OF and AS SELECT
+  if (!expectSymbol(state, "(")) return skipTable("no list of columns");
 
   const columns: Column[] = [];
   const tableLevelPKs: string[] = [];
@@ -1442,6 +1490,14 @@ function parseCreateTable(state: ParserState, isTemporary: boolean): void {
       continue;
     }
 
+    const copied = readLikeClause(state);
+    if (copied === "unknown") return skipTable("could not copy the columns for LIKE");
+    if (copied) {
+      columns.push(...copied);
+      expectSymbol(state, ",");
+      continue;
+    }
+
     const parsed = parseColumnDefinition(state, tableName);
     if (!parsed) {
       if (matchSymbol(state, "(")) {
@@ -1520,11 +1576,60 @@ function parseCreateTable(state: ParserState, isTemporary: boolean): void {
   }
 
   const entity = createEntity({ name: tableName, unquotedName, comment: tableComment, columns });
+  const old = isReplacement ? findEntity(state, table) : undefined;
+  if (typeof old === "object") dropEntity(state, old);
   registerEntity(state, entity, table, localColByNormName, duplicateColMap);
 
   for (const { column, target } of tableLevelFKs) {
     addForeignKey(state, { ...table, entity }, column, target);
   }
+}
+
+const MAX_COPIED_COLUMNS = 40_000;
+
+/** What can stand after a column called `like`, which SQLite allows. */
+const TYPE_NAME = /^(?:(?:TINY|SMALL|MEDIUM|BIG)?INT|INTEGER|TEXT|REAL|BLOB|NUMERIC|DECIMAL|FLOAT|DOUBLE|BOOL(?:EAN)?|DATE(?:TIME)?|TIMESTAMP|VARCHAR|ANY)$/i;
+
+/**
+ * Reads `LIKE table [INCLUDING …]` in a list of columns, and copies the columns
+ * of the table if it is in this text. Null, without a step, for anything else.
+ */
+function readLikeClause(state: ParserState): Column[] | "unknown" | null {
+  if (!matchWord(state, "LIKE") || isQuoted(state, peek(state)!)) return null;
+  const start = state.pos;
+  advance(state);
+  const table = readTableName(state);
+  const found = table ? findEntity(state, table) : undefined;
+  const source = typeof found === "object" ? found : undefined;
+  const isEnd = matchSymbol(state, ",") || matchSymbol(state, ")");
+  if (!table || !(isEnd ? !TYPE_NAME.test(table.name) : matchWord(state, "INCLUDING") || matchWord(state, "EXCLUDING"))) {
+    state.pos = start;
+    return null;
+  }
+  const optionsStart = state.pos;
+  skipToListDelimiter(state);
+  if (!source || state.copiedColumnCount + source.columns.length > MAX_COPIED_COLUMNS) return "unknown";
+  state.copiedColumnCount += source.columns.length;
+  const options = state.tokens.slice(optionsStart, state.pos).map(({ value }) => value.toUpperCase());
+  // The last one that names an option counts, as in INCLUDING ALL EXCLUDING INDEXES.
+  const includes = (option: string) => (
+    options[Math.max(options.lastIndexOf(option), options.lastIndexOf("ALL")) - 1] === "INCLUDING"
+  );
+  const hasKeys = includes("INDEXES"), hasDefaults = includes("DEFAULTS"), hasComments = includes("COMMENTS");
+  return source.columns.filter((column) => !state.removedColumns.has(column)).map((column) => ({
+    ...createColumn({
+      name: column.name,
+      unquotedName: column.unquotedName,
+      type: column.type,
+      nullable: column.nullable,
+      isPrimaryKey: hasKeys && column.isPrimaryKey,
+      isUnique: hasKeys && column.isUnique,
+      isAutoIncrement: (hasDefaults || includes("IDENTITY")) && column.isAutoIncrement,
+      defaultValue: hasDefaults ? column.defaultValue : undefined,
+      comment: hasComments ? column.comment : undefined,
+    }),
+    ...(hasKeys && column.primaryKeyPosition ? { primaryKeyPosition: column.primaryKeyPosition } : {}),
+  }));
 }
 
 function parseCreateIndex(state: ParserState): void {
@@ -1928,6 +2033,19 @@ function resolveRelations(state: ParserState): Relation[] {
     return key;
   };
 
+  const targetColumns = new Map<string, ColumnInKeys>();
+  for (const step of state.keySteps) {
+    if ("alter" in step) {
+      changeColumnInKeys(state, targetColumns, step.table, step.alter);
+      continue;
+    }
+    const { foreignKey, target } = step;
+    const entity = findTargetEntity(state, step);
+    if (foreignKey.targetColumn === undefined || entity === "elsewhere") continue;
+    step.targetColumn = noteColumnInKey(targetColumns, { name: target.name, entity }, foreignKey.targetColumn);
+    step.targetColumn.keys.add(step);
+  }
+
   const resolved: Relation[] = [];
   for (const pending of state.pendingForeignKeys) {
     const { relation, foreignKey, target } = pending;
@@ -2043,11 +2161,27 @@ function skipPsqlCommand(state: ParserState, first: Token): boolean {
 }
 
 /**
- * A foreign key in a string: `DO $$ … $$`, `EXEC('…')`, `SET @sql = '…'`. Tools write that around a key that may exist
- * already. Text that only looks a key up or drops it does not match, but one that ends at the bracket does, because the
- * columns can be in the next string. The name of the table is not looked up.
+ * The start of a foreign key up to REFERENCES. Quotes and `||`, `+` or a comma can stand in between, where a string is
+ * put together from parts. It can also end after the columns, or at the bracket before them.
  */
-const FOREIGN_KEY_IN_CODE = /\bFOREIGN\s+KEY(?:\s+[\w$"`[\].%]+){0,4}\s*\((?:[^()]{1,500}\)\s*REFERENCES\b|'?$)/i;
+const FOREIGN_KEY_IN_CODE = /\bFOREIGN\s+KEY(?:\s+[\w$"`[\].%]+){0,4}\s*\((?:[^()]{1,500}\)(?:[\s'"+|,]|\b[NE](?='))*(?:REFERENCES\b|(?<end>$))|["`[]?(?:'?$|'\s*(?:\|\||[+,])))/i;
+
+/**
+ * Whether the token is a string that adds a foreign key: `DO $$ … $$`, `EXEC('…')`, `SET @sql = '…'`. Tools write that
+ * around a key that may exist already. Text that only looks a key up or drops it does not count. The name of the table
+ * is not looked up.
+ */
+function isForeignKeyInCode(tokens: Token[], index: number): boolean {
+  const { type, value } = tokens[index];
+  // MySQL also has strings in double quotes.
+  if ((type !== "LITERAL" && type !== "IDENTIFIER") || !/FOREIGN/i.test(value)) return false;
+  const withoutLineComments = value.replace(/--[^\n]*|\\[nrt]/g, " ");
+  const code = withoutLineComments.split("*/").map((part) => part.split("/*", 1)[0]).join(" ");
+  const match = FOREIGN_KEY_IN_CODE.exec(code);
+  if (match?.groups?.end === undefined) return match !== null;
+  const next = tokens.slice(index + 1, index + 5).find((token) => token.type === type);
+  return /^'?\s*REFERENCES\b/i.test(next?.value ?? "");
+}
 
 export function parse(tokens: Token[], input: string): {
   entities: Entity[];
@@ -2063,7 +2197,8 @@ export function parse(tokens: Token[], input: string): {
     tokens,
     input,
     pos: 0,
-    entities: [],
+    entities: new Set(),
+    schemaKeys: new Map(),
     tablesByName: new Map(),
     current: NO_SCHEMA,
     currentAfterCommit: null,
@@ -2075,7 +2210,9 @@ export function parse(tokens: Token[], input: string): {
     entitiesWithRemovedColumns: new Set(),
     foreignKeysByName: new Map(),
     droppedForeignKeys: new Set(),
-    columnsInKeys: new Map(),
+    sourceColumns: new Map(),
+    keySteps: [],
+    copiedColumnCount: 0,
     pendingForeignKeys: [],
     alters: [],
     foreignKeys: [],
@@ -2087,7 +2224,7 @@ export function parse(tokens: Token[], input: string): {
     newlineOffsets: computeNewlineOffsets(input),
   };
 
-  for (const token of state.tokens) {
+  for (const [index, token] of state.tokens.entries()) {
     if (token.unterminated) {
       state.errors.push({
         line: getLineNumber(state.newlineOffsets, token.position),
@@ -2095,8 +2232,7 @@ export function parse(tokens: Token[], input: string): {
         snippet: token.value,
       });
     }
-    // MySQL also has strings in double quotes.
-    if ((token.type === "LITERAL" || token.type === "IDENTIFIER") && FOREIGN_KEY_IN_CODE.test(token.value)) {
+    if (isForeignKeyInCode(state.tokens, index)) {
       state.hasForeignKeyInCode = true;
       addWarning(state, token.position, "FOREIGN KEY inside a string or a code block - skipped", "FOREIGN KEY");
     }
@@ -2107,7 +2243,7 @@ export function parse(tokens: Token[], input: string): {
       advance(state);
       const tableKind = readTableKind(state);
       if (tableKind) {
-        parseCreateTable(state, tableKind.isTemporary);
+        parseCreateTable(state, tableKind);
         continue;
       }
       if (matchKeyword(state, "INDEX") || matchKeyword(state, "UNIQUE")) {
@@ -2202,7 +2338,7 @@ export function parse(tokens: Token[], input: string): {
   }
 
   return {
-    entities: state.entities,
+    entities: [...state.entities],
     relations: resolveRelations(state),
     alters: state.alters,
     foreignKeys: state.foreignKeys.filter((foreignKey) => !state.droppedForeignKeys.has(foreignKey)),

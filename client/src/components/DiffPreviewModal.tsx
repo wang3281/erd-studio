@@ -147,7 +147,7 @@ const ChangeSections = memo(function ChangeSections({ diff, lostRelations }: { d
 
       {added.length > 0 && (
         <DiffSection title={`Added (${added.length})`} variant="added">
-          <RowList items={added} rowHeight={TABLE_ROW_HEIGHT} text={(e) => e.displayName}>
+          <RowList items={added} rowHeight={TABLE_ROW_HEIGHT} asideWidth={33} text={(e) => e.displayName}>
             {(e) => <EntityRow key={e.key} entity={e} />}
           </RowList>
         </DiffSection>
@@ -155,7 +155,7 @@ const ChangeSections = memo(function ChangeSections({ diff, lostRelations }: { d
 
       {modified.length > 0 && (
         <DiffSection title={`Modified (${modified.length})`} variant="modified">
-          <RowList items={modified} rowHeight={TABLE_ROW_HEIGHT} text={(e) => e.displayName}>
+          <RowList items={modified} rowHeight={TABLE_ROW_HEIGHT} asideWidth={29} text={(e) => e.displayName}>
             {(e) => <EntityRow key={e.key} entity={e} />}
           </RowList>
         </DiffSection>
@@ -240,7 +240,7 @@ function LeftOutSection({ tables, deletedIds, deletedRelations, relationCounts, 
           Delete all {tables.length}
         </label>
       )}
-      <RowList items={tables} rowHeight={TABLE_ROW_HEIGHT} text={({ name }) => name}>
+      <RowList items={tables} rowHeight={TABLE_ROW_HEIGHT} asideWidth={112} text={({ name }) => name}>
         {(table) => (
           <LeftOutRow
             key={table.id}

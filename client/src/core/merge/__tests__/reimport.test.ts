@@ -115,6 +115,14 @@ describe("a foreign key that is no longer in the DDL", () => {
     ["in a statement that MySQL prepares", `${orders()} SET @s = IF(@n > 0, 'SELECT 1', 'ALTER TABLE orders ADD FOREIGN KEY fk (user_id) REFERENCES users(id)'); PREPARE s FROM @s; EXECUTE s;`],
     ["in a string in double quotes", `${orders()} SET @s = "ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)"; PREPARE s FROM @s; EXECUTE s;`],
     ["in a string of several parts", `${orders()} SET @s = CONCAT('ALTER TABLE orders ADD FOREIGN KEY (', @column, ') REFERENCES users(id)');`],
+    ["in a string that starts again before REFERENCES", `${orders()} EXEC('ALTER TABLE orders ADD FOREIGN KEY (user_id) ' + N'REFERENCES users(id)');`],
+    ["in parts that CONCAT joins", `${orders()} SET @s = CONCAT('ALTER TABLE orders ADD FOREIGN KEY (user_id)', ' REFERENCES users(id)');`],
+    ["in double quotes and parts", `${orders()} SET @s = CONCAT("ALTER TABLE orders ADD FOREIGN KEY (user_id) ", "REFERENCES users(id)");`],
+    ["with a variable in brackets", `${orders()} SET @s = N'ALTER TABLE orders ADD FOREIGN KEY ([' + @column + N']) REFERENCES users(id)';`],
+    ["in parts inside a DO block", `${orders()} DO $$ BEGIN EXECUTE 'ALTER TABLE orders ADD FOREIGN KEY (' || quote_ident(c) || ') ' || 'REFERENCES users(id)'; END $$;`],
+    ["in whole parts inside a DO block", `${orders()} DO $$ BEGIN EXECUTE 'ALTER TABLE orders ADD FOREIGN KEY (user_id) ' || E'REFERENCES users(id)'; END $$;`],
+    ["with comments in it", `${orders()} DO $$ BEGIN ALTER TABLE orders ADD FOREIGN KEY /* owner */ (user_id) -- see (1)\n REFERENCES users(id); END $$;`],
+    ["with a line break written as \\n", `${orders()} SET @s = 'ALTER TABLE orders ADD FOREIGN KEY (user_id)\\nREFERENCES users(id)';`],
     ["in a block of Oracle", `${orders()} BEGIN EXECUTE IMMEDIATE 'ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)'; END;`],
   ])("stays if the column has a key %s", (_, ddl) => {
     const { schema, diff, isUnchanged } = smartMerge(current, PARENTS + ddl);
@@ -128,6 +136,8 @@ describe("a foreign key that is no longer in the DDL", () => {
     "SET @n = (SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_type = 'FOREIGN KEY');",
     "SET @s = IF(@n > 0, 'ALTER TABLE orders DROP FOREIGN KEY fk_owner', 'SELECT 1');",
     "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'Foreign key to accounts (see the docs)';",
+    "COMMENT ON COLUMN orders.user_id IS 'Foreign key (accounts.id)'; COMMENT ON TABLE orders IS 'Orders';",
+    "COMMENT ON COLUMN orders.user_id IS 'Foreign key (accounts)'; COMMENT ON TABLE orders IS 'It references accounts';",
   ])("goes although a string has the words: %s", (statement) => {
     const { schema } = smartMerge(current, PARENTS + orders(TO_ACCOUNTS) + statement);
     expect(links(schema)).toEqual(["orders.user_id->accounts.id N:1 ddl"]);
@@ -159,7 +169,8 @@ describe("a foreign key that is no longer in the DDL", () => {
   it("follows its columns when the DDL creates and then renames them", () => {
     const child = `${PARENTS}${orders(TO_USERS)} ALTER TABLE orders CHANGE COLUMN user_id owner_id BIGINT;`;
     const parent = `${PARENTS}${orders(TO_USERS)} ALTER TABLE users CHANGE COLUMN id uid BIGINT;`;
-    for (const [ddl, link] of [[child, "orders.owner_id->users.id"], [parent, "orders.user_id->users.uid"]]) {
+    const parentLast = `${orders(TO_USERS)}${parent.replace(orders(TO_USERS), "")}`;
+    for (const [ddl, link] of [[child, "orders.owner_id->users.id"], [parent, "orders.user_id->users.uid"], [parentLast, "orders.user_id->users.uid"]]) {
       for (const canvas of [current, load("")]) {
         const { schema, warnings } = smartMerge(canvas, ddl);
         expect(warnings).toEqual([]);
@@ -228,7 +239,29 @@ describe("a column that is dropped while another one takes its name", () => {
       ALTER TABLE orders DROP COLUMN user_id; ALTER TABLE orders ADD COLUMN user_id BIGINT;
       ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id); ALTER TABLE orders CHANGE COLUMN user_id owner_id BIGINT;`);
     expect(links(schema)).toEqual(["orders.owner_id->users.id N:1 ddl"]);
-    expect(warnings).toEqual([expect.stringContaining("orders.user_id")]);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    ["renamed", "ALTER TABLE orders ADD account_id BIGINT REFERENCES accounts(id); ALTER TABLE orders CHANGE COLUMN account_id user_id BIGINT;"],
+    ["added", "ALTER TABLE orders ADD user_id BIGINT REFERENCES accounts(id);"],
+  ])("takes its own foreign key along if the DDL creates it too (%s)", (_, rest) => {
+    const ddl = `${PARENTS}${orders(TO_USERS)} ALTER TABLE orders DROP COLUMN user_id; ${rest}`;
+    for (const canvas of [load(""), load(PARENTS + orders(TO_USERS))]) {
+      const { schema, warnings } = smartMerge(canvas, ddl);
+      expect(warnings).toEqual([]);
+      expect(links(schema)).toEqual(["orders.user_id->accounts.id N:1 ddl"]);
+    }
+    expect(marks(load(`${ddl} ALTER TABLE orders DROP CONSTRAINT IF EXISTS fk_owner;`))).toEqual(["orders.user_id"]);
+    expect(marks(load(`${ddl} ALTER TABLE orders DROP COLUMN user_id; ALTER TABLE orders ADD user_id BIGINT REFERENCES users(id);
+      ALTER TABLE orders DROP CONSTRAINT orders_user_id_fkey;`))).toEqual([]);
+  });
+
+  it("takes the foreign keys along that refer to it", () => {
+    const { schema, warnings } = smartMerge(load(PARENTS + orders(TO_USERS)), `${PARENTS}${orders(TO_USERS)} ALTER TABLE users DROP COLUMN id CASCADE;`);
+    expect(warnings).toEqual([]);
+    expect(links(schema)).toEqual([]);
+    expect(marks(schema)).toEqual([]);
   });
 
   it("does not hide the foreign key that the DDL adds to the new parent column", () => {

@@ -830,7 +830,7 @@ kbd {
 
 .row-group-text > div {
   min-height: var(--row-height);
-  padding: var(--space-3);
+  padding: var(--space-3) calc(var(--space-3) + var(--row-aside)) var(--space-3) var(--space-3);
 }
 
 .diff-row {
