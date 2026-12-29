@@ -1,7 +1,6 @@
 import * as z from "zod/v4";
 import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { layoutByDomain } from "../../client/src/core/layout/domain";
-import { findEmptyPosition } from "../../client/src/core/layout/index";
 import { isSuggestion, normName } from "../../client/src/core/merge/diff";
 import { MAX_DOMAIN_LENGTH } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation } from "../../client/src/core/model/factory";
@@ -12,6 +11,7 @@ import {
   REFERENTIAL_ACTIONS, type Column, type Entity, type ERDSchema, type Relation,
 } from "../../client/src/core/model/types";
 import { suggestNames } from "./names";
+import { placeNewTables } from "./placement";
 
 const name = z.string().trim().min(1).max(128).regex(/^\P{Cc}*$/u, "must be one line");
 const text = z.string().max(2_000);
@@ -169,17 +169,22 @@ class Editor {
   /** What happened beyond the words of the operations. */
   readonly notes: string[] = [];
   #schema: ERDSchema;
-  readonly #arrangesAll: boolean;
+  /** These have no place yet, because their size and their domain can still change. */
+  readonly #newTables = new Set<string>();
+  #arrangesAll: boolean;
 
   constructor(schema: ERDSchema) {
     this.#schema = schema;
+    // Nothing is there that new tables have to fit in with.
     this.#arrangesAll = schema.entities.length === 0;
   }
 
   finish(): ERDSchema {
     const { entities, relations } = this.#schema;
-    // Nothing was there that the new tables have to fit in with.
-    return this.#arrangesAll ? { ...this.#schema, entities: layoutByDomain(entities, relations) } : this.#schema;
+    return {
+      ...this.#schema,
+      entities: this.#arrangesAll ? layoutByDomain(entities, relations) : placeNewTables(entities, this.#newTables),
+    };
   }
 
   apply(operation: Operation): void {
@@ -194,10 +199,7 @@ class Editor {
       case "add_relation": return this.#addRelation(operation);
       case "update_relation": return this.#updateRelation(operation);
       case "delete_relation": return this.#removeRelations(this.#findRelations(operation));
-      case "auto_layout": {
-        const { entities, relations } = this.#schema;
-        this.#schema = { ...this.#schema, entities: layoutByDomain(entities, relations) };
-      }
+      case "auto_layout": this.#arrangesAll = true;
     }
   }
 
@@ -220,8 +222,8 @@ class Editor {
       headerColor: color || undefined,
       status: status || undefined,
     }), columns, columns.filter((_, index) => definitions[index].primary_key).map(({ id }) => id)));
-    const { entities } = this.#schema;
-    this.#schema = { ...this.#schema, entities: [...entities, { ...table, position: findEmptyPosition(entities, table) }] };
+    this.#newTables.add(table.id);
+    this.#schema = { ...this.#schema, entities: [...this.#schema.entities, table] };
   }
 
   #updateTable({ table: tableName, new_name, comment, domain, color, status }: Operation): void {

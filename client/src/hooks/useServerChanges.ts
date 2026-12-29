@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type Dispatch } from "react";
 import { flushSync } from "react-dom";
-import { listTableChanges, type TableChanges } from "../core/merge/threeWay";
+import { hasTableChanges, listTableChanges, type TableChanges } from "../core/merge/threeWay";
 import { loadNewerProject } from "../core/storage/index";
 import type { Action, AppState } from "../state/types";
 
@@ -16,30 +16,29 @@ interface Options {
 
 /**
  * Shows what an AI or a teammate saves in the open project, and merges it with
- * what is unsaved here. Returns a function that does so right away, for the
- * moment before a save. It resolves to true if tables changed here.
+ * what is unsaved here. Returns a function that does so right away, for a save
+ * that found a newer version. It resolves to null if there is none.
  */
-export function useServerChanges({ state, dispatch, isPaused, onMerged }: Options): () => Promise<boolean> {
+export function useServerChanges({ state, dispatch, isPaused, onMerged }: Options): () => Promise<TableChanges | null> {
   const latest = useRef({ state, onMerged });
   useLayoutEffect(() => {
     latest.current = { state, onMerged };
   });
-  const running = useRef<Promise<boolean> | null>(null);
+  const running = useRef<Promise<TableChanges | null> | null>(null);
 
-  const pull = useCallback((): Promise<boolean> => {
+  const pull = useCallback((): Promise<TableChanges | null> => {
     const run = async () => {
       const { schema: { name }, documentGeneration } = latest.current.state;
       const newer = await loadNewerProject(name);
       const before = latest.current.state.schema;
-      if (!newer || before.name !== name) return false;
+      if (!newer || before.name !== name) return null;
       // At once, because a save from now on replaces the version that was just read.
       flushSync(() => dispatch({ type: "MERGE_SERVER_SCHEMA", schema: newer, documentGeneration }));
       const after = latest.current.state.schema;
       // It may as well be the answer to a save from here that is still on its way.
       const changes = listTableChanges(before, after);
-      const isVisible = Object.values(changes).some((tables) => tables.length > 0);
-      if (isVisible) latest.current.onMerged(changes);
-      return isVisible;
+      if (hasTableChanges(changes)) latest.current.onMerged(changes);
+      return changes;
     };
     running.current ??= run().finally(() => {
       running.current = null;

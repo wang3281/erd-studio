@@ -155,3 +155,7 @@ export function listTableChanges(before: Content, after: Content): TableChanges 
     removed: before.entities.filter(({ id }) => !newTables.has(id)),
   };
 }
+
+export function hasTableChanges({ added, changed, removed }: TableChanges): boolean {
+  return added.length + changed.length + removed.length > 0;
+}

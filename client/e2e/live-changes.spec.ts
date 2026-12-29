@@ -96,16 +96,42 @@ test("a save keeps what somebody else saved in the meantime", async ({ page }) =
     tables[0].columns[0].type = "UUID";
     tables.push(table("coupons", 800));
   });
-  // And once more in the moment between the look at the server and the save.
+  // And once more between the look at their changes and the second try.
   project.beforeSave = () => {
-    if (project.saves === 1) saveElsewhere((tables) => tables.push(table("refunds", 1200)));
+    if (project.saves === 2) saveElsewhere((tables) => tables.push(table("refunds", 1200)));
   };
   await page.locator(".toolbar").getByRole("button", { name: "Save", exact: true }).click();
   await expect(statusbar).toContainText("Entities: 4");
   await expect(statusbar).toContainText("Saved");
-  expect(project.saves).toBe(2);
+  expect(project.saves).toBe(3);
   expect(names()).toEqual(["users", "orders", "coupons", "refunds"]);
   expect(project.schema.entities[0]).toMatchObject({ comment: "회원", columns: [{ type: "UUID" }] });
+});
+
+test("a save uses what a check of the server has just brought", async ({ page }) => {
+  const { project, saveElsewhere, statusbar, comment, comeBack, names } = await openProject(page);
+  await comment("users", "회원");
+  saveElsewhere((tables) => tables.push(table("coupons", 800)));
+  // The check answers while the save, which knows only the old version, is on its way.
+  await page.route("**/api/projects/shop", async (route) => {
+    if (route.request().method() === "PUT" && project.saves === 0) await expect(statusbar).toContainText("Entities: 3");
+    await route.fallback();
+  });
+  await comeBack();
+  await page.locator(".toolbar").getByRole("button", { name: "Save", exact: true }).click();
+  await expect(statusbar).toContainText("Saved");
+  expect(names()).toEqual(["users", "orders", "coupons"]);
+  expect(project.schema.entities[0].comment).toBe("회원");
+});
+
+test("a deleted project is not saved again without a word", async ({ page }) => {
+  const { statusbar, comment, toast } = await openProject(page);
+  await comment("users", "회원");
+  await page.route("**/api/projects/shop", (route) =>
+    route.fulfill({ status: route.request().method() === "PUT" ? 409 : 404, json: { ok: false } }));
+  await page.locator(".toolbar").getByRole("button", { name: "Save", exact: true }).click();
+  await expect(toast).toContainText("Save conflict");
+  await expect(statusbar).toContainText("Save failed");
 });
 
 test("the diagram stands still under a preview, and follows when it is closed", async ({ page }) => {

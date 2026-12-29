@@ -14,6 +14,7 @@ export const SERVER_DIR = join(REPO_ROOT, "server");
 export const SERVER_SRC_DIR = join(SERVER_DIR, "src");
 export const SERVER_DIST_DIR = join(SERVER_DIR, "dist");
 export const SERVER_SCRIPTS_DIR = join(SERVER_DIR, "scripts");
+export const MCP_DIST_DIR = join(REPO_ROOT, "mcp", "dist");
 export const DEPLOY_DIR = join(REPO_ROOT, "deploy");
 export const WORKFLOWS_DIR = join(REPO_ROOT, ".github", "workflows");
 

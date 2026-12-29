@@ -30,9 +30,9 @@ import { saveProject, StorageAuthError, StorageConflictError, StorageSizeError }
 import { getSessionGeneration, getSessionInfo } from "./core/auth/index";
 import type { SQLDialect } from "./core/generator/ddl";
 import { generateSelectTemplate } from "./core/generator/select";
-import type { TableChanges } from "./core/merge/threeWay";
+import { hasTableChanges, type TableChanges } from "./core/merge/threeWay";
 import { findJoinPath } from "./core/model/graph";
-import type { Entity, ERDSchema } from "./core/model/types";
+import type { Entity } from "./core/model/types";
 import { SAMPLE_FOCUS_TABLE } from "./core/samples/ecommerce";
 import { copyText } from "./core/share/clipboard";
 import { tableNameFromLink } from "./core/share/linkText";
@@ -78,6 +78,9 @@ interface ToastState {
   detail?: string;
   tone: ToastTone;
 }
+
+/** Others can save again between a merge and the save that follows it. */
+const MAX_SAVE_ATTEMPTS = 3;
 
 /** Such as "추가 coupons · 변경 orders, users". */
 function describeTableChanges({ added, changed, removed }: TableChanges): string {
@@ -372,7 +375,7 @@ function AppInner() {
   const pullServerChanges = useServerChanges({
     state,
     dispatch,
-    isPaused: isPreviewOpen,
+    isPaused: isPreviewOpen || state.persistence.saveState === "saving",
     onMerged: (changes) => {
       const hint = state.isEditor ? " (실행 취소: Cmd/Ctrl+Z)" : "";
       showToast("다른 곳에서 바뀐 내용을 반영했습니다", "info", `${describeTableChanges(changes)}${hint}`);
@@ -386,17 +389,19 @@ function AppInner() {
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
       let hasMerged = false;
-      let snapshot: ERDSchema;
-      for (let isRetry = false; ; isRetry = true) {
-        // What somebody else saved in the meantime is kept. If this fails, the save says why.
-        hasMerged = await pullServerChanges().catch(() => false) || hasMerged;
-        if (documentGenerationRef.current !== docGen) return;
-        snapshot = schemaRef.current;
+      let snapshot = schemaRef.current;
+      for (let attempt = 1; ; attempt += 1) {
         try {
           await saveProject(snapshot);
           break;
         } catch (err) {
-          if (!(err instanceof StorageConflictError) || isRetry) throw err;
+          if (!(err instanceof StorageConflictError) || attempt === MAX_SAVE_ATTEMPTS) throw err;
+          // Somebody else was faster. Their changes and these ones are saved together. Also
+          // without a newer version now, because a check that was on its way can have brought it.
+          const changes = await pullServerChanges().catch(() => null);
+          if (documentGenerationRef.current !== docGen) throw err;
+          hasMerged ||= changes !== null && hasTableChanges(changes);
+          snapshot = schemaRef.current;
         }
       }
       const unchanged = isSameContent(schemaRef.current, snapshot);
