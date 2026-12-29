@@ -5,6 +5,7 @@ import { hitTest, type HitTarget } from "../canvas/hitTest";
 import { attachNonPassiveWheelListener, getWheelZoomFactor, shouldRecordDragMove } from "../canvas/events";
 import { clampZoom, screenToWorld, type Viewport } from "../canvas/viewport";
 import { createRelation, createEntity } from "../core/model/factory";
+import { isGuess } from "../core/model/graph";
 import { getColors } from "../canvas/constants";
 import { findEmptyPosition } from "../core/layout/index";
 import { resolveCameraMove, type CameraMove } from "../diagram/camera";
@@ -211,7 +212,7 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
       return;
     }
     const joins = (aEntity: string, aColumn: string, bEntity: string, bColumn: string) =>
-      state.schema.relations.some((relation) =>
+      state.schema.relations.some((relation) => !isGuess(relation) &&
         relation.sourceEntityId === aEntity && relation.sourceColumnId === aColumn &&
         relation.targetEntityId === bEntity && relation.targetColumnId === bColumn);
     if (

@@ -1,4 +1,5 @@
 import { createRelation } from "../model/factory";
+import { isGuess } from "../model/graph";
 import type { Entity, Relation } from "../model/types";
 import type { AIRelationSuggestion, ResolvedSuggestion } from "./types";
 
@@ -18,6 +19,7 @@ export function resolveAISuggestions(
 
   const existingPairs = new Set<string>();
   for (const rel of existingRelations) {
+    if (isGuess(rel)) continue; // a suggestion can confirm it
     existingPairs.add(pairKey(rel.sourceEntityId, rel.sourceColumnId, rel.targetEntityId, rel.targetColumnId));
     existingPairs.add(pairKey(rel.targetEntityId, rel.targetColumnId, rel.sourceEntityId, rel.sourceColumnId));
   }

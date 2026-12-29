@@ -111,6 +111,30 @@ describe("resolveAISuggestions", () => {
     expect(result.map((item) => item.duplicate)).toEqual([false, true]);
   });
 
+  it("lets one suggestion confirm a relation that was only guessed", () => {
+    const { users, userIdCol, orders, orderUserIdCol } = buildEntities();
+    const guess: Relation = {
+      id: "r1",
+      sourceEntityId: orders.id,
+      sourceColumnId: orderUserIdCol.id,
+      targetEntityId: users.id,
+      targetColumnId: userIdCol.id,
+      cardinality: "N:1",
+      source: "inferred",
+    };
+    const findDuplicates = (existing: Relation) =>
+      resolveAISuggestions([makeSuggestion(), makeSuggestion()], [users, orders], [existing]).map((item) => item.duplicate);
+
+    expect(findDuplicates(guess)).toEqual([false, true]);
+    expect(findDuplicates({ ...guess, source: "ai" })).toEqual([true, true]);
+    // Somebody has edited this one.
+    expect(findDuplicates({ ...guess, onDelete: "CASCADE" })).toEqual([true, true]);
+
+    // A drawn relation comes after the guesses.
+    const drawn: Relation = { ...guess, id: "r2", source: "manual" };
+    expect(resolveAISuggestions([makeSuggestion()], [users, orders], [guess, drawn])[0].duplicate).toBe(true);
+  });
+
   it("case-insensitive name matching", () => {
     const { users, orders } = buildEntities();
     const suggestions = [makeSuggestion({ sourceEntityName: "ORDERS", targetEntityName: "USERS" })];

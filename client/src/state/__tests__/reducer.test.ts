@@ -2,6 +2,11 @@ import { beforeAll, describe, it, expect, vi } from "vitest";
 import { reducer, createInitialState, deriveOAuthAIAccess } from "../reducer";
 import { withHistory } from "../history";
 import { createEntity, createColumn, createRelation } from "../../core/model/factory";
+import { generateDDL } from "../../core/generator/ddl";
+import { applyDiff, diffSchema } from "../../core/merge";
+import { parseDDL } from "../../core/parser";
+import type { Cardinality, Relation } from "../../core/model/types";
+import type { Action, AppState, Selection } from "../types";
 
 beforeAll(() => {
   const mockCtx = {
@@ -117,6 +122,128 @@ describe("view state", () => {
 
   it("starts in dark mode", () => {
     expect(createInitialState().theme).toBe("dark");
+  });
+});
+
+describe("guessed relations", () => {
+  const history = withHistory(reducer);
+  const WITHOUT_KEY = `CREATE TABLE users (user_id INT PRIMARY KEY);
+    CREATE TABLE carts (id INT PRIMARY KEY, user_id INT);
+    CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);`;
+  const WITH_KEY = `${WITHOUT_KEY} ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users (user_id);`;
+  const FOREIGN_KEY = "ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users (user_id)";
+  const EDITED = "-- Inferred FK (based on matching column name)";
+  const COMMENT = `${EDITED} left out: orders.user_id and users.user_id`;
+
+  const { schema } = parseDDL(WITHOUT_KEY);
+  const [otherGuess, guess] = schema.relations;
+  const declared = createRelation({ ...guess, source: "ddl" });
+  const drawn = createRelation({ ...guess, source: "manual" });
+  const drawnBackwards = createRelation({
+    sourceEntityId: guess.targetEntityId, sourceColumnId: guess.targetColumnId,
+    targetEntityId: guess.sourceEntityId, targetColumnId: guess.sourceColumnId,
+    cardinality: "1:N", source: "manual",
+  });
+  const suggested = createRelation({ ...guess, source: "ai" });
+
+  const open = (...relations: Relation[]) => history(createInitialState(), { type: "LOAD_SCHEMA", schema: { ...schema, relations } });
+  const add = (relation: Relation): Action =>
+    relation.source === "ai" ? { type: "APPLY_AI_RELATIONS", relations: [relation] } : { type: "ADD_RELATION", relation };
+  const edit = (changes: Extract<Action, { type: "UPDATE_RELATION" }>["changes"]): Action =>
+    ({ type: "UPDATE_RELATION", relationId: guess.id, changes });
+  const merge = (state: AppState, ddl: string) => {
+    const incoming = parseDDL(ddl).schema;
+    const merged = applyDiff(state.schema, incoming, diffSchema(state.schema, incoming)).schema;
+    return history(state, { type: "APPLY_SCHEMA_DIFF", schema: merged });
+  };
+  /** The foreign keys and comments of the SQL export. */
+  const exportKeys = (state: AppState) => generateDDL(state.schema).match(/^(?:ALTER TABLE|--).*/gm);
+
+  it.each([
+    ["drawn", drawn],
+    ["drawn from the other end", drawnBackwards],
+    ["suggested by AI", suggested],
+  ])("make way for a relation that is %s, until that is undone", (_, relation) => {
+    const select = (selection: Selection) => history(open(guess, otherGuess), { type: "SET_SELECTION", selection });
+    const before = select({ type: "relation", relationId: guess.id });
+    const after = history(before, add(relation));
+    expect(after.schema.relations).toEqual([otherGuess, relation]);
+    expect(after.schema.entities).toBe(before.schema.entities);
+    expect(after.selection).toEqual({ type: "none" });
+    expect(exportKeys(after)).toEqual([`${FOREIGN_KEY};`, COMMENT.replace("orders", "carts")]);
+
+    const undone = history(after, { type: "UNDO" });
+    expect(undone.schema.relations).toEqual([guess, otherGuess]);
+    expect(undone.schema.entities).toBe(before.schema.entities);
+
+    const other: Selection = { type: "relation", relationId: otherGuess.id };
+    expect(history(select(other), add(relation)).selection).toEqual(other);
+  });
+
+  it("make way for all the suggestions that are applied at once", () => {
+    const relations = [guess, otherGuess].map((relation) => createRelation({ ...relation, source: "ai" }));
+    expect(history(open(guess, otherGuess), { type: "APPLY_AI_RELATIONS", relations }).schema.relations).toEqual(relations);
+  });
+
+  it("become foreign keys while an edit says more than the guess did", () => {
+    const edited = history(open(guess), edit({ onDelete: "CASCADE" }));
+    expect(edited.schema.relations).toEqual([{ ...guess, onDelete: "CASCADE" }]);
+    expect(exportKeys(edited)).toEqual([EDITED, `${FOREIGN_KEY} ON DELETE CASCADE;`]);
+    expect(history(edited, edit({ onDelete: "CASCADE" })).schema.relations).toEqual(edited.schema.relations);
+    expect(exportKeys(history(edited, edit({ onDelete: undefined })))).toEqual([COMMENT]);
+    expect(history(edited, { type: "UNDO" }).schema.relations).toEqual([guess]);
+  });
+
+  it.each<Cardinality[][]>([[["1:1"]], [["1:N", "1:1"]], [["N:M", "1:1"]]])("keep the child when the cardinality changes to %j", (cardinalities) => {
+    const marked = history(open(guess), {
+      type: "UPDATE_COLUMN", entityId: guess.targetEntityId, columnId: guess.targetColumnId, changes: { isForeignKey: true },
+    });
+    const edited = cardinalities.reduce((state, cardinality) => history(state, edit({ cardinality })), marked);
+    expect(exportKeys(edited)).toEqual([EDITED, `${FOREIGN_KEY};`]);
+  });
+
+  it("are edited and deleted one by one", () => {
+    const second = { ...guess, id: "second" };
+    const edited = history(open(guess, second), edit({ onDelete: "CASCADE" }));
+    expect(edited.schema.relations).toEqual([{ ...guess, onDelete: "CASCADE" }, second]);
+    expect(exportKeys(edited)).toEqual([EDITED, `${FOREIGN_KEY} ON DELETE CASCADE;`]);
+    expect(history(edited, { type: "DELETE_RELATION", relationId: guess.id }).schema.relations).toEqual([second]);
+  });
+
+  it("make way for the foreign key of a merge, until that is undone", () => {
+    const after = merge(open(guess), WITH_KEY);
+    expect(after.schema.relations).toMatchObject([{ source: "ddl" }]);
+    expect(exportKeys(after)).toEqual([`${FOREIGN_KEY};`]);
+    expect(history(after, { type: "UNDO" }).schema.relations).toEqual([guess]);
+  });
+
+  it.each([
+    ["drawn", add(drawn), "manual"],
+    ["suggested by AI", add(suggested), "ai"],
+    ["edited", edit({ onUpdate: "CASCADE" }), "inferred"],
+  ])("do not return when a merge declares a relation that was %s before", (_, action, source) => {
+    const after = merge(history(open(guess), action), WITH_KEY);
+    expect(after.schema.relations).toMatchObject([{ source }, { source: "ddl" }]);
+    expect(exportKeys(after)!.filter((line) => line !== EDITED)).toEqual([
+      expect.stringMatching(/^ALTER TABLE orders/), expect.stringMatching(/^ALTER TABLE orders/),
+    ]);
+  });
+
+  it("come back beside the foreign key of a merge when the edit is taken back, and do not change the export", () => {
+    const merged = merge(history(open(guess), edit({ onDelete: "CASCADE" })), WITH_KEY);
+    const after = history(merged, edit({ onDelete: undefined }));
+    expect(after.schema.relations).toMatchObject([guess, { source: "ddl" }]);
+    expect(exportKeys(after)).toEqual([`${FOREIGN_KEY};`]);
+  });
+
+  it("stay after a merge that takes away the foreign key beside them, but not beside a drawn relation", () => {
+    expect(merge(open(declared, guess), WITHOUT_KEY).schema.relations).toEqual([guess]);
+    expect(merge(open(drawn, guess), WITHOUT_KEY).schema.relations).toEqual([drawn]);
+  });
+
+  it.each(["IMPORT_SCHEMA", "LOAD_SCHEMA", "RESTORE_DRAFT"] as const)("stay beside another relation in a file that is opened (%s)", (type) => {
+    const relations = [guess, declared];
+    expect(history(createInitialState(), { type, schema: { ...schema, relations } }).schema.relations).toEqual(relations);
   });
 });
 

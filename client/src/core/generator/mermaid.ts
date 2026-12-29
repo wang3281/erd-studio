@@ -1,3 +1,4 @@
+import { dropSettledGuesses, isGuess } from "../model/graph";
 import type { Cardinality, Column, Entity, ERDSchema } from "../model/types";
 
 // Mermaid erDiagram identifiers must be alphanumeric/underscore; anything else
@@ -130,13 +131,22 @@ export function generateMermaid(schema: ERDSchema): string {
   }
 
   const entityById = new Map<string, Entity>(schema.entities.map((e) => [e.id, e]));
-  for (const rel of schema.relations) {
+  let guesses = "";
+  for (const rel of dropSettledGuesses(schema.relations)) {
     const src = entityById.get(rel.sourceEntityId);
     const tgt = entityById.get(rel.targetEntityId);
     if (!src || !tgt) continue;
     const srcId = entityIdMap.get(src.id) ?? safeEntityIdentifier(src.name);
     const tgtId = entityIdMap.get(tgt.id) ?? safeEntityIdentifier(tgt.name);
     const srcCol = src.columns.find((c) => c.id === rel.sourceColumnId);
+    if (isGuess(rel)) {
+      // A guess is N:1, so its source is the child.
+      const tgtCol = tgt.columns.find((c) => c.id === rel.targetColumnId);
+      if (srcCol && tgtCol) {
+        guesses += `%% Inferred relation (based on matching column name) left out: ${srcId}.${safeIdentifier(srcCol.name)} and ${tgtId}.${safeIdentifier(tgtCol.name)}\n`;
+      }
+      continue;
+    }
     const rawLabel = rel.name || (srcCol ? srcCol.name : "relates");
     const safeLabel = sanitizeMermaidText(rawLabel) || "relates";
     lines.push(
@@ -144,5 +154,5 @@ export function generateMermaid(schema: ERDSchema): string {
     );
   }
 
-  return lines.join("\n") + "\n";
+  return lines.join("\n") + "\n" + guesses;
 }

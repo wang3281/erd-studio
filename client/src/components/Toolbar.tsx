@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import { createEntity } from "../core/model/factory";
+import { isGuess } from "../core/model/graph";
 import { findEmptyPosition } from "../core/layout/index";
 import { saveProject, exportToJSON, getSizeProblem, importFromJSONFile } from "../core/storage/index";
 import { generateDDL, type SQLDialect } from "../core/generator/ddl";
@@ -237,7 +238,10 @@ export function Toolbar({
       return;
     }
     setCreatingImage(true);
-    const blob = await exportToImage(state.schema, state.theme, state.view.notation).catch(() => null);
+    const schema = state.ui.showInferredRelations
+      ? state.schema
+      : { ...state.schema, relations: state.schema.relations.filter((relation) => !isGuess(relation)) };
+    const blob = await exportToImage(schema, state.theme, state.view.notation).catch(() => null);
     setCreatingImage(false);
     if (!blob) {
       onNotify?.("Failed to create the PNG image", "danger");
@@ -314,7 +318,7 @@ export function Toolbar({
       const result = await inferRelationsWithAI(
         config,
         state.schema.entities,
-        state.schema.relations,
+        state.schema.relations.filter((relation) => !isGuess(relation)), // AI does not suggest what it is told about
         controller.signal,
       );
       if (!controller.signal.aborted) {
