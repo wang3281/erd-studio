@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { createRelation } from "../../../client/src/core/model/factory";
 import type { ERDSchema } from "../../../client/src/core/model/types";
 import { ErdApi } from "../api";
+import { SchemaDescription } from "../describe";
 import { connect, PASSWORD, startErdServer, type ErdServer, type ToolCaller } from "./helpers";
 
 const SQL = `
@@ -20,6 +22,20 @@ let person: ErdApi;
 
 const editByPerson = (project: string, change: (tables: ERDSchema["entities"]) => ERDSchema["entities"]) =>
   person.updateProject(project, (schema) => ({ ...schema, entities: change(schema.entities) }));
+/** The MCP server cannot do that, but people can in the app. */
+async function deleteProject(name: string): Promise<void> {
+  const login = await fetch(new URL("/api/auth/login", erd.url), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: erd.url.origin },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  const url = new URL(`/api/projects/${name}`, erd.url);
+  const headers = { Origin: erd.url.origin, Cookie: login.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]).join("; ") };
+  const etag = (await fetch(url, { headers })).headers.get("ETag");
+  assert.ok(etag);
+  const res = await fetch(url, { method: "DELETE", headers: { ...headers, "If-Match": etag } });
+  assert.equal(res.status, 200);
+}
 const commentOn = (name: string, comment: string) => (tables: ERDSchema["entities"]) =>
   tables.map((table) => (table.name === name ? { ...table, comment } : table));
 
@@ -123,6 +139,8 @@ describe("tools", () => {
     assert.equal(await join("message", "tag"), "FROM message\nJOIN tag ON message.tag_id = tag.id\n\nOnly relations that the app suggested and nobody confirmed connect these tables, so check the conditions.");
     await suggest("manual", "N:M");
     assert.match(await join("message", "tag"), /^FROM message\nJOIN tag -- no condition: N:M needs a join table/);
+    await ai.call("import_sql", { project: "joins", sql: "CREATE TABLE message_tag (message_id BIGINT REFERENCES message(id), tag_id BIGINT REFERENCES tag(id));" });
+    assert.equal(await join("message", "tag"), "FROM message\nJOIN message_tag ON message_tag.message_id = message.id\nJOIN tag ON message_tag.tag_id = tag.id");
   });
 
   it("save all operations of an edit or none", async () => {
@@ -208,6 +226,24 @@ describe("tools", () => {
     assert.match(imported, /COMMENT ON TABLE elsewhere: [^]*COMMENT ON COLUMN elsewhere: /);
   });
 
+  it("warn only about foreign keys of a new project that are not saved", async () => {
+    const created = await ai.call("create_project", { name: "schemas", sql: `
+      CREATE TABLE auth.users (id BIGINT PRIMARY KEY);
+      CREATE TABLE public.users (id BIGINT PRIMARY KEY);
+      CREATE TABLE public.orders (id BIGINT PRIMARY KEY, user_id BIGINT REFERENCES public.users(id), shop_id BIGINT REFERENCES public.users(nope));
+    ` });
+    assert.match(created, /- user_id BIGINT -> users~2\.id/);
+    assert.equal(created.match(/FOREIGN KEY unresolved/g)?.length, 1, created);
+  });
+
+  it("say how an import changes names and the order of a key", async () => {
+    await ai.call("create_project", { name: "names", sql: "CREATE TABLE users (email TEXT); CREATE TABLE links (a INT, b INT, PRIMARY KEY (a, b));" });
+    const sql = 'CREATE TABLE "Users" ("eMail" TEXT); CREATE TABLE links (a INT, b INT, PRIMARY KEY (b, a));';
+    const preview = (await ai.call("import_sql", { project: "names", sql, preview: true })).split("\n");
+    assert.ok(preview.includes("- Users: name users → Users, ~email (name email → eMail)"), preview.join("\n"));
+    assert.ok(preview.includes("- links: ~a (isPrimaryKey: another place in the key), ~b (isPrimaryKey: another place in the key)"), preview.join("\n"));
+  });
+
   it("delete the second of two tables with the same name", async () => {
     await ai.call("create_project", { name: "twins", sql: SQL });
     await editByPerson("twins", (tables) => [...tables, { ...structuredClone(tables[0]), id: "second", comment: "Archive" }]);
@@ -284,6 +320,52 @@ describe("tools", () => {
     await editByPerson("undo 2", commentOn("coupons", "할인"));
     assert.match(await undo(), /^Taken back\.[^\n]*\nDeleted tables: points\n/);
     assert.deepEqual((await load()).map(({ name, comment }) => [name, comment]), [["orders", "주문"], ["coupons", "할인"]]);
+  });
+
+  it("take a change of relations back without losing what others did to relations", async () => {
+    const sql = `${SQL} CREATE TABLE items (id BIGINT PRIMARY KEY, order_id BIGINT REFERENCES orders(id), user_id BIGINT);`;
+    const ends = { table: "orders", column: "user_id", to_table: "users" };
+    const drawFrom = ({ entities }: ERDSchema, from: string, fromColumn: string, to: string, onDelete?: "SET NULL") => {
+      const [source, target] = [from, to].map((name) => entities.find((table) => table.name === name)!);
+      return createRelation({
+        sourceEntityId: source.id, sourceColumnId: source.columns.find(({ name }) => name === fromColumn)!.id,
+        targetEntityId: target.id, targetColumnId: target.columns[0].id, cardinality: "N:1", source: "manual", onDelete,
+      });
+    };
+    const undoAfter = async (name: string, operations: object[], byPerson: (schema: ERDSchema) => ERDSchema) => {
+      await ai.call("create_project", { name, sql });
+      await ai.call("edit_schema", { project: name, operations });
+      await person.updateProject(name, byPerson);
+      await ai.call("undo_last_change", { project: name });
+      return new SchemaDescription(await person.loadProject(name)).describeAll();
+    };
+
+    // Another table is deleted. The relations of the restored one still come back.
+    assert.match(await undoAfter("undo 3", [{ op: "delete_table", table: "items" }], (schema) => ({
+      ...schema, entities: schema.entities.filter(({ name }) => name !== "users"), relations: [],
+    })), /- order_id BIGINT -> orders\.id/);
+    // The relation is deleted that the AI changed.
+    assert.doesNotMatch(await undoAfter("undo 4", [{ op: "update_relation", ...ends, on_delete: "RESTRICT" }], (schema) => ({
+      ...schema, relations: schema.relations.slice(1),
+    })), /-> users\.id/);
+    // It is drawn again, after the AI deleted it or after it changed something else.
+    const redrawn = (schema: ERDSchema) => ({ ...schema, relations: [...schema.relations.filter(({ onDelete }) => !onDelete), drawFrom(schema, "orders", "user_id", "users", "SET NULL")] });
+    for (const [name, operation] of [["undo 5", { op: "delete_relation", ...ends }], ["undo 6", { op: "update_table", table: "users", comment: "회원" }]] as const) {
+      assert.match(await undoAfter(name, [operation], redrawn), /- user_id BIGINT NOT NULL -> users\.id \(N:1, ON DELETE SET NULL\)\n/, name);
+    }
+    // A relation is drawn to a table, or from a column, that the AI added.
+    const added = [{ op: "add_table", table: "stores", columns: [{ name: "id", type: "BIGINT", primary_key: true }] }, { op: "add_column", table: "items", column: "store_id", type: "BIGINT", after: "id" }, { op: "add_table", table: "points" }];
+    const kept = await undoAfter("undo 7", added, (schema) => ({ ...schema, relations: [...schema.relations, drawFrom(schema, "items", "store_id", "stores")] }));
+    assert.match(kept, /## items [^]*\n- id BIGINT PK\n- store_id BIGINT -> stores\.id \(N:1\)\n- order_id /);
+    assert.doesNotMatch(kept, /points/);
+  });
+
+  it("do not take a change back in a new project with the name of a deleted one", async () => {
+    await ai.call("create_project", { name: "again", sql: SQL });
+    await ai.call("edit_schema", { project: "again", operations: [{ op: "delete_table", table: "users" }] });
+    await deleteProject("again");
+    await ai.call("create_project", { name: "again" });
+    assert.match(await ai.call("undo_last_change", { project: "again" }), /nothing to undo/);
   });
 
   it("keep texts of a project from looking like an answer", async () => {

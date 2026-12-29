@@ -4,7 +4,7 @@ import { generateDBML } from "../../client/src/core/generator/dbml";
 import { generateDDL, type SQLDialect } from "../../client/src/core/generator/ddl";
 import { generateMermaid } from "../../client/src/core/generator/mermaid";
 import { isSuggestion } from "../../client/src/core/merge/diff";
-import { listTableChanges, mergeChanges } from "../../client/src/core/merge/threeWay";
+import { listTableChanges } from "../../client/src/core/merge/threeWay";
 import { createSchema } from "../../client/src/core/model/factory";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { Entity, ERDSchema } from "../../client/src/core/model/types";
@@ -17,6 +17,7 @@ import { createSchemaFromSql, describeSkippedParts, mergeSql, parseSql, readSql 
 import { describeJoinPath } from "./joinPath";
 import { createRelationNaming } from "./names";
 import { countOf, listUpTo } from "./text";
+import { takeBack } from "./undo";
 
 const MAX_EXPORT_LENGTH = 80_000;
 const MAX_UNDO_STEPS = 20;
@@ -82,21 +83,6 @@ function describeOmittedDefaults(entities: readonly Entity[], dialects: readonly
   return `SQL exports leave out these default values, because they are no values or functions that the database is known to have. A text needs single quotes: ${listUpTo(omitted)}`;
 }
 
-/**
- * What the project was before a change. What others changed since then stays, and
- * that includes what they deleted, even if the change had something to do with it.
- */
-function takeBack({ before, after }: SavedChange, current: ERDSchema): ERDSchema {
-  const toKey = (tableId: string, columnId?: string) => JSON.stringify([tableId, columnId]);
-  const listKeys = ({ entities }: ERDSchema) => entities.flatMap(({ id, columns }) => [toKey(id), ...columns.map((column) => toKey(id, column.id))]);
-  const present = new Set(listKeys(current));
-  const deleted = new Set(listKeys(after).filter((key) => !present.has(key)));
-  const entities = before.entities
-    .filter(({ id }) => !deleted.has(toKey(id)))
-    .map((entity) => ({ ...entity, columns: entity.columns.filter((column) => !deleted.has(toKey(entity.id, column.id))) }));
-  return mergeChanges(after, current, { entities, relations: before.relations });
-}
-
 export function createMcpServer(api: ErdApi, appUrl: URL): McpServer {
   /** What this server has changed, so that it can take back exactly that. */
   const undoSteps = new Map<string, SavedChange[]>();
@@ -111,6 +97,12 @@ export function createMcpServer(api: ErdApi, appUrl: URL): McpServer {
     });
     lastWrite = result.catch(() => {});
     return result;
+  }
+
+  async function create(schema: ERDSchema): Promise<void> {
+    await api.createProject(schema);
+    // Those of a deleted project with this name are about other tables.
+    undoSteps.delete(schema.name);
   }
 
   async function change(name: string, apply: (schema: ERDSchema) => ERDSchema): Promise<SavedChange> {
@@ -220,12 +212,12 @@ export function createMcpServer(api: ErdApi, appUrl: URL): McpServer {
     annotations: { ...WRITES, destructiveHint: false, idempotentHint: false },
   }, ({ name, ...source }, context) => write(context, async () => {
     if (source.sql === undefined && source.file === undefined) {
-      await api.createProject(createSchema({ name }));
+      await create(createSchema({ name }));
       return textResult(`Created the empty project "${name}".`, `Link: ${linkTo(appUrl, name)}`);
     }
     const parsed = parseSql(await readSql(source));
     const { schema, warnings } = createSchemaFromSql(name, parsed);
-    await api.createProject(schema);
+    await create(schema);
     return textResult(
       `Created "${name}" with ${countOf(schema.entities.length, "table")} and ${countOf(schema.relations.length, "relation")}.`,
       ...describeSkippedParts(parsed),

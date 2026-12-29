@@ -25,13 +25,24 @@ export function describeJoinPath(schema: ERDSchema, from: string, to: string): s
   const flows = schema.relations
     .filter((relation) => !confirmed || !isSuggestion(relation))
     .map((relation) => getRelationFlow(relation, schema));
+  const keys = flows.filter(({ label }) => label !== "N : M");
+  const isChildOf = (childId: string, parentId: string) =>
+    keys.some(({ childEntityId, parentEntityId }) => childEntityId === childId && parentEntityId === parentId);
+  // An N:M line is a step of the path, but in SQL it takes the table that refers to both ends.
+  const order = [start.id];
+  for (const tableId of path.order.slice(1)) {
+    const previousId = order.at(-1)!;
+    const joinTable = isChildOf(tableId, previousId) || isChildOf(previousId, tableId) ? undefined : schema.entities.find(({ id }) =>
+      !order.includes(id) && !path.order.includes(id) && isChildOf(id, previousId) && isChildOf(id, tableId));
+    order.push(...(joinTable ? [joinTable.id] : []), tableId);
+  }
+
   const alternatives: string[] = [];
-  const joins = path.order.slice(1).map((tableId, index) => {
-    const previousId = path.order[index];
-    const between = flows.filter(({ childEntityId, parentEntityId }) =>
+  const joins = order.slice(1).map((tableId, index) => {
+    const previousId = order[index];
+    const between = keys.filter(({ childEntityId, parentEntityId }) =>
       (childEntityId === tableId && parentEntityId === previousId) || (childEntityId === previousId && parentEntityId === tableId));
     const [condition, ...others] = new Set(between
-      .filter(({ label }) => label !== "N : M")
       .map((flow) => `${toColumn(flow.childEntityId, flow.childColumnId)} = ${toColumn(flow.parentEntityId, flow.parentColumnId)}`));
     if (!condition) return `JOIN ${toTable(tableId)} -- no condition: N:M needs a join table, and the project has none for it`;
     alternatives.push(...others.map((other) => `- ${other} instead of ${condition}`));

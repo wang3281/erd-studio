@@ -4,7 +4,7 @@ import { layoutByDomain } from "../../client/src/core/layout/domain";
 import { isSuggestion, normName } from "../../client/src/core/merge/diff";
 import { MAX_DOMAIN_LENGTH } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation } from "../../client/src/core/model/factory";
-import { getColumnPair, getRelationFlow, type RelationFlow } from "../../client/src/core/model/graph";
+import { getColumnPair, getRelationFlow, isGuess, type RelationFlow } from "../../client/src/core/model/graph";
 import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import {
@@ -14,13 +14,14 @@ import { createRelationNaming, suggestNames } from "./names";
 import { placeNewTables } from "./placement";
 import { oneLine } from "./text";
 
-const name = z.string().trim().min(1).max(128).regex(/^[^\x00-\x1f\x7f-\x9f]*$/, "must be one line");
+const line = z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f-\x9f]*$/, "must be one line");
+const name = line.max(128);
 const text = z.string().max(2_000);
 /** Some AI clients refuse a list of choices with an empty one. */
 const action = z.enum(["NONE", ...REFERENTIAL_ACTIONS]).describe("NONE removes it").transform((value) => (value === "NONE" ? "" : value));
 
 const columnFields = {
-  type: name.describe("SQL type as it should appear in the DDL, such as varchar(255)"),
+  type: line.max(2_000).describe("SQL type as it should appear in the DDL, such as varchar(255)"),
   nullable: z.boolean().describe("Default for a new column: true, except in the primary key"),
   primary_key: z.boolean(),
   unique: z.boolean(),
@@ -59,7 +60,7 @@ export const operationSchema = z.strictObject({
     .describe("add_column, update_column: put it after this column. An empty text means first. New columns go to the end").optional(),
   to_table: name.describe("Relations: the referenced parent table").optional(),
   to_column: name.describe("Relations: the referenced column. Default: the primary key of to_table").optional(),
-  cardinality: z.enum(["N:1", "1:1", "N:M"]).describe("From child to parent. Default N:1").optional(),
+  cardinality: z.enum(["N:1", "1:1", "N:M"]).describe("From child to parent. N:1 for a new relation").optional(),
   on_delete: action.optional(),
   on_update: action.optional(),
 });
@@ -174,12 +175,13 @@ const isSameReference = (a: Reference, b: Reference) => a.childEntityId === b.ch
 
 /**
  * For a 1:1 relation that was drawn by hand, the marks of its columns decide which
- * end is the child. Where they would say the opposite of `reference`, the relation
- * is stored like a foreign key from SQL, which always starts at the child.
+ * end is the child. Where they would say the opposite of `reference`, whichever end
+ * it starts at, it is stored like a foreign key from SQL, which starts at the child.
  */
 function keepDirection(relation: Relation, reference: Reference, schema: ERDSchema): Relation {
   if (isSameReference(getRelationFlow(relation, schema), reference)) return relation;
-  return { ...relation, ...toEnds(reference), source: "ddl" };
+  const turned: Relation = { ...relation, ...toEnds(reference) };
+  return isSameReference(getRelationFlow(turned, schema), reference) ? turned : { ...turned, source: "ddl" };
 }
 
 const toEnds = ({ childEntityId, childColumnId, parentEntityId, parentColumnId }: Reference) => ({
@@ -189,6 +191,18 @@ const toEnds = ({ childEntityId, childColumnId, parentEntityId, parentColumnId }
 const toReference = ({ child, childColumn, parent, parentColumn }: RelationEnds): Reference => ({
   childEntityId: child.id, childColumnId: childColumn.id, parentEntityId: parent.id, parentColumnId: parentColumn.id,
 });
+
+/** Of several relations between the same columns, the one that says most. The others are leftovers of older versions. */
+const chooseRelation = (relations: readonly Relation[]): Relation | undefined =>
+  relations.find((relation) => !isSuggestion(relation)) ?? relations.find((relation) => !isGuess(relation)) ?? relations[0];
+
+function withActions(relation: Relation, { on_delete, on_update }: Operation): Relation {
+  return {
+    ...relation,
+    onDelete: on_delete === undefined ? relation.onDelete : on_delete || undefined,
+    onUpdate: on_update === undefined ? relation.onUpdate : on_update || undefined,
+  };
+}
 
 /** Applies operations one after another to a copy of a project. */
 class Editor {
@@ -355,16 +369,16 @@ class Editor {
     if (known.some((relation) => !isSuggestion(relation))) {
       throw new Error("there is already a relation between these columns. update_relation changes it");
     }
-    // A suggestion of the app between the same columns is confirmed by this.
-    this.#removeRelations(known);
     const reference = toReference(ends);
-    this.#insertRelation(createRelation({
+    // A suggestion between the same columns is confirmed by this, with what it says.
+    const relation = chooseRelation(known) ?? createRelation({ ...toEnds(reference), cardinality: "N:1" });
+    this.#removeRelations(known);
+    this.#insertRelation(withActions({
+      ...relation,
       ...toEnds(reference),
       source: "manual",
-      cardinality: operation.cardinality ?? "N:1",
-      onDelete: operation.on_delete || undefined,
-      onUpdate: operation.on_update || undefined,
-    }), reference);
+      cardinality: operation.cardinality ?? (relation.cardinality === "1:N" ? "N:1" : relation.cardinality),
+    }, operation), reference);
   }
 
   #insertRelation(relation: Relation, reference: Reference, index = this.#schema.relations.length): void {
@@ -376,21 +390,16 @@ class Editor {
 
   #updateRelation(operation: Operation): void {
     const relations = this.#findRelations(operation);
-    const { cardinality, on_delete, on_update } = operation;
-    const [first] = relations;
+    const { cardinality } = operation;
+    const relation = chooseRelation(relations)!;
     // It stays the same relation, so that it can be merged with what somebody else changes in it.
-    const changed: Relation = {
-      ...first,
-      source: isSuggestion(first) ? "manual" : first.source,
-      onDelete: on_delete === undefined ? first.onDelete : on_delete || undefined,
-      onUpdate: on_update === undefined ? first.onUpdate : on_update || undefined,
-    };
-    const flow = getRelationFlow(first, this.#schema);
+    const changed = withActions({ ...relation, source: isSuggestion(relation) ? "manual" : relation.source }, operation);
+    const flow = getRelationFlow(relation, this.#schema);
     const reference = toReference(this.#findEnds(operation));
-    const turned: Relation = { ...changed, ...toEnds(reference), cardinality: cardinality ?? first.cardinality };
+    const turned: Relation = { ...changed, ...toEnds(reference), cardinality: cardinality ?? relation.cardinality };
     const isAsAsked = cardinality === undefined ||
       (isSameReference(flow, reference) && flow.label === getRelationFlow(turned, this.#schema).label);
-    const index = this.#schema.relations.indexOf(first);
+    const index = this.#schema.relations.indexOf(relations[0]);
     this.#removeRelations(relations);
     if (isAsAsked) this.#insertRelation(changed, flow, index);
     else this.#insertRelation(turned, reference, index);
@@ -405,7 +414,9 @@ class Editor {
     this.#schema = { ...this.#schema, relations: this.#schema.relations.filter((relation) => !relations.includes(relation)) };
     // A suggestion does not mark its column, so the mark of such a column has another reason.
     const isConfirmed = (relation: Relation) => !isSuggestion(relation);
-    const remaining = this.#schema.relations.filter(isConfirmed).map((relation) => getRelationFlow(relation, this.#schema));
+    const remaining = this.#schema.relations
+      .filter((relation) => isConfirmed(relation) && relation.cardinality !== "N:M")
+      .map((relation) => getRelationFlow(relation, this.#schema));
     for (const { childEntityId, childColumnId } of flows.filter((_, index) => isConfirmed(relations[index]))) {
       const isStillChild = remaining.some((flow) => flow.childEntityId === childEntityId && flow.childColumnId === childColumnId);
       if (!isStillChild) this.#markForeignKey(childEntityId, childColumnId, false);

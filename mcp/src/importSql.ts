@@ -3,13 +3,13 @@ import { basename, extname, isAbsolute } from "node:path";
 import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { layoutByDomain } from "../../client/src/core/layout/domain";
 import {
-  applyDiff, diffSchema, findLostRelations, findRelationsOfTables, formatRelationChange, formatRelKey, isAllUnchanged,
-  prepareSmartMergeInput, type ColumnDiff, type SchemaDiff,
+  applyDiff, diffSchema, findLostRelations, findRelationsOfTables, formatRelationChange, formatRelKey, isAllUnchanged, isSameName,
+  normName, prepareSmartMergeInput, type ColumnDiff, type SchemaDiff,
 } from "../../client/src/core/merge";
 import { createSchema } from "../../client/src/core/model/factory";
-import { dropSettledGuesses } from "../../client/src/core/model/graph";
+import { dropSettledGuesses, getTablesById } from "../../client/src/core/model/graph";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
-import type { ERDSchema, ParseError } from "../../client/src/core/model/types";
+import type { Column, Entity, ERDSchema, ParseError } from "../../client/src/core/model/types";
 import { previewDDL, type DDLPreview } from "../../client/src/core/parser/preview";
 import { readSQLFile } from "../../client/src/core/parser/sqlFile";
 import { listUpTo, oneLine } from "./text";
@@ -59,8 +59,16 @@ export function describeSkippedParts({ warnings, warningCount }: DDLPreview): st
 export function createSchemaFromSql(name: string, parsed: DDLPreview): { schema: ERDSchema; warnings: string[] } {
   const { schema } = parsed;
   if (schema.entities.length === 0) throw new Error("Nothing was saved. The SQL only changes tables, and a new project has none.");
+  const tables = getTablesById(schema.entities);
+  const toKey = (tableId: string | undefined, columnName: string | undefined, parentId: string | null | undefined) =>
+    JSON.stringify([tableId, normName(columnName ?? ""), parentId]);
+  const saved = new Set(schema.relations.filter(({ source }) => source === "ddl").map(({ sourceEntityId, sourceColumnId, targetEntityId }) =>
+    toKey(sourceEntityId, tables.get(sourceEntityId)?.columns.find(({ id }) => id === sourceColumnId)?.name, targetEntityId)));
   // What it changes in, or refers to, tables that it does not create.
-  const { warnings } = prepareSmartMergeInput(createSchema({ name }), parsed);
+  const { warnings } = prepareSmartMergeInput(createSchema({ name }), {
+    ...parsed,
+    foreignKeys: parsed.foreignKeys.filter(({ sourceEntityId, sourceColumn, targetEntityId }) => !saved.has(toKey(sourceEntityId, sourceColumn, targetEntityId))),
+  });
   return {
     schema: { ...schema, name, entities: layoutByDomain(schema.entities, schema.relations) },
     warnings: describeWarnings(warnings),
@@ -108,18 +116,28 @@ export function mergeSql(current: ERDSchema, parsed: DDLPreview, tablesToDelete:
   };
 }
 
+const describeRename = (current: Entity | Column, incoming: Entity | Column) =>
+  (isSameName(current, incoming) ? [] : [`name ${current.name} → ${incoming.name}`]);
+
 function describeColumnDiff({ kind, current, incoming, changedFields = [] }: ColumnDiff): string[] {
   if (kind === "added") return [`+${incoming!.name} ${incoming!.type}`];
   if (kind === "removed") return [`-${current!.name}`];
-  const changes = changedFields.map((field) => `${field} ${current![field] ?? "none"} → ${incoming![field] ?? "none"}`);
-  return kind === "modified" ? [`~${current!.name} (${changes.join(", ")})`] : [];
+  if (kind === "unchanged") return [];
+  const changes = changedFields.map((field) => {
+    const [before, after] = [current![field] ?? "none", incoming![field] ?? "none"];
+    return before === after ? `${field}: another place in the key` : `${field} ${before} → ${after}`;
+  });
+  return [`~${current!.name} (${[...describeRename(current!, incoming!), ...changes].join(", ")})`];
 }
 
 function describeDiff(diff: SchemaDiff): string[] {
   const added = diff.entities.filter(({ kind }) => kind === "added").map(({ displayName }) => displayName);
   const modified = diff.entities
     .filter(({ kind }) => kind === "modified")
-    .map(({ displayName, columns, changedFields = [] }) => `- ${displayName}: ${[...changedFields, ...columns.flatMap(describeColumnDiff)].join(", ")}`);
+    .map(({ displayName, currentEntity, incomingEntity, columns, changedFields = [] }) => {
+      const changes = [...describeRename(currentEntity!, incomingEntity!), ...changedFields, ...columns.flatMap(describeColumnDiff)];
+      return `- ${displayName}: ${changes.join(", ")}`;
+    });
   const foreignKeys = diff.relations.flatMap((relation) => {
     if (relation.kind === "unchanged") return [];
     const change = relation.kind === "modified" ? ` (${formatRelationChange(relation)})` : "";

@@ -170,6 +170,16 @@ describe("applyOperations", () => {
       const changed = edit(linked, { op: "update_column", table: "profiles", column: "user_id", primary_key: true }, { op: "update_column", table: "profiles", column: "id", primary_key: false });
       assert.equal(flowOf(changed, link(changed)), "profiles -> users");
       assert.equal(link(changed).id, link(linked).id);
+      // Drawn by hand from the parent. It has to stay drawn by hand, because an import takes away what is not in the SQL otherwise.
+      const { sourceEntityId, sourceColumnId, targetEntityId, targetColumnId, ...rest } = link(linked);
+      const drawn: ERDSchema = {
+        ...people,
+        relations: [{ ...rest, sourceEntityId: targetEntityId, sourceColumnId: targetColumnId, targetEntityId: sourceEntityId, targetColumnId: sourceColumnId }],
+      };
+      assert.equal(flowOf(drawn), "profiles -> users");
+      const turned = edit(drawn, { op: "update_column", table: "profiles", column: "user_id", primary_key: true });
+      assert.equal(flowOf(turned), "profiles -> users");
+      assert.equal(turned.relations[0].source, "manual");
     });
   });
 
@@ -228,6 +238,27 @@ describe("applyOperations", () => {
     }
   });
 
+  it("confirms a suggestion with what it says", () => {
+    const ends = { table: "orders", column: "user_id", to_table: "users" } as const;
+    const suggest = (changes: Partial<Relation>): ERDSchema => ({ ...shop, relations: [{ ...shop.relations[0], source: "ai", ...changes }] });
+    const [confirmed] = edit(suggest({ cardinality: "1:1" }), { op: "add_relation", ...ends }).relations;
+    assert.deepEqual([confirmed.id, confirmed.source, confirmed.cardinality, confirmed.onDelete], [shop.relations[0].id, "manual", "1:1", "CASCADE"]);
+    const [changed] = edit(suggest({ cardinality: "1:1" }), { op: "add_relation", ...ends, cardinality: "N:1", on_delete: "NONE" }).relations;
+    assert.deepEqual([changed.cardinality, changed.onDelete], ["N:1", undefined]);
+
+    const { sourceEntityId, sourceColumnId, targetEntityId, targetColumnId } = shop.relations[0];
+    const fromParent = suggest({ cardinality: "1:N", sourceEntityId: targetEntityId, sourceColumnId: targetColumnId, targetEntityId: sourceEntityId, targetColumnId: sourceColumnId });
+    assert.equal(describeAll(edit(fromParent, { op: "add_relation", ...ends })), describeAll(shop));
+  });
+
+  it("changes the confirmed relation, where an older version has left a guess next to it", () => {
+    const [relation] = shop.relations;
+    const leftover: ERDSchema = { ...shop, relations: [{ ...relation, id: "guess", source: "inferred", onDelete: undefined }, { ...relation, name: "fk_mine", cardinality: "1:1" }] };
+    const [changed, ...others] = edit(leftover, { op: "update_relation", table: "orders", column: "user_id", to_table: "users", on_update: "CASCADE" }).relations;
+    assert.deepEqual(others, []);
+    assert.deepEqual(changed, { ...relation, name: "fk_mine", cardinality: "1:1", onUpdate: "CASCADE" });
+  });
+
   it("refuses what does not fit, and says why", () => {
     const refused: Array<[Operation, RegExp]> = [
       [{ op: "add_table", table: "Users" }, /already a table "users"/],
@@ -253,6 +284,8 @@ describe("applyOperations", () => {
     const pair = edit(shop, { op: "add_table", table: "pair", columns: [id, { ...id, name: "other" }] });
     assert.throws(() => edit(pair, { op: "add_relation", table: "orders", column: "total", to_table: "pair" }), /needs to_column, because the primary key of "pair" has 2 columns/);
     for (const name of ["a\nb", "a\u0000b", "a\u0085b"]) assert.throws(() => operationSchema.parse({ op: "add_table", table: name }), /must be one line/);
+    const states = `enum(${Array.from({ length: 20 }, (_, index) => `'state_${index}'`).join(",")})`;
+    assert.equal(column(edit(shop, { op: "add_column", table: "orders", column: "state", type: states }), "orders", "state").type, states);
     // The names in a message are data, and must not look like a message of their own.
     const forged: ERDSchema = { ...shop, entities: [...shop.entities, { ...structuredClone(shop.entities[0]), id: "forged", name: "usersx\nSaved." }] };
     assert.throws(() => edit(forged, { op: "delete_table", table: "usersx" }), (err: Error) => !err.message.includes("\n") && err.message.includes("usersx Saved."));

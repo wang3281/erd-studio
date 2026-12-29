@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
+import { getColumnPair } from "../../model/graph";
 import type { Column, Entity, ERDSchema, Relation } from "../../model/types";
 import { hasEqualValues, listTableChanges, mergeChanges } from "../threeWay";
 
@@ -132,6 +133,33 @@ describe("mergeChanges", () => {
     expect(mergeChanges(base, mine, theirs).relations.map(({ id }) => id)).toEqual(["fk", "theirs"]);
   });
 
+  it("keeps a relation that one side deleted and drew again", () => {
+    const redraw = (changes: Partial<Relation>): Edit => (schema) => { schema.relations = [relation("again", "orders.user_id", "users.id", changes)]; };
+    const redrawn = edit(base, redraw({ cardinality: "1:1" }));
+    const commented = edit(base, (schema) => { find(schema, "logs").comment = "Log"; });
+    expect(mergeChanges(base, redrawn, commented).relations).toBe(redrawn.relations);
+    expect(mergeChanges(base, commented, redrawn).relations).toEqual(redrawn.relations);
+
+    // The other side changed the old one, or drew it again too. One of them is left, with what both changed.
+    const cascades = edit(base, (schema) => { schema.relations[0].onDelete = "CASCADE"; });
+    expect(mergeChanges(base, redrawn, cascades).relations).toMatchObject([{ id: "fk", cardinality: "1:1", onDelete: "CASCADE" }]);
+    expect(mergeChanges(base, cascades, redrawn).relations).toMatchObject([{ id: "again", cardinality: "1:1", onDelete: "CASCADE" }]);
+
+    // Somebody confirms a suggestion while it is edited here.
+    const suggested = edit(base, (schema) => { schema.relations[0].source = "ai"; });
+    const edited = edit(suggested, (schema) => { schema.relations[0].onDelete = "CASCADE"; });
+    expect(mergeChanges(suggested, edited, edit(suggested, redraw({}))).relations).toMatchObject([{ id: "again", source: "manual", onDelete: "CASCADE" }]);
+  });
+
+  it("keeps what both sides did to a table that the base does not know", () => {
+    const withoutLogs = edit(base, (schema) => { schema.entities.pop(); });
+    const mine = edit(base, (schema) => { find(schema, "logs").comment = "Log"; });
+    const theirs = sent(edit(base, (schema) => { Object.assign(find(schema, "logs"), { domain: "ops" }).columns.push(column("logs.at")); }));
+    const merged = mergeChanges(withoutLogs, mine, theirs);
+    expect(find(merged, "logs")).toMatchObject({ comment: "Log", domain: "ops" });
+    expect(columnIds(merged, "logs")).toEqual(["logs.id", "logs.at"]);
+  });
+
   it("drops a guess that the other side settled, but not one that a side has kept next to a relation", () => {
     const relationIds = ({ relations }: ERDSchema) => relations.map(({ id }) => id);
     const guess = relation("guess", "logs.id", "users.id", { source: "inferred" });
@@ -170,7 +198,8 @@ describe("mergeChanges", () => {
     const change = (schema: ERDSchema, side: string): ERDSchema => edit(schema, ...Array.from({ length: Math.floor(random() * 6) }, (): Edit => (next) => {
       const entity = pick(next.entities);
       const id = `${side}${count++}`;
-      const kind = Math.floor(random() * 8);
+      const kind = Math.floor(random() * 10);
+      const known = pick(next.relations);
       if (kind === 0 || !entity) next.entities.splice(Math.floor(random() * 9), 0, table(id));
       else if (kind === 1) {
         next.entities = next.entities.filter((item) => item !== entity);
@@ -182,6 +211,8 @@ describe("mergeChanges", () => {
       } else if (kind === 4) entity.comment = id;
       else if (kind === 5) entity.position = { x: count, y: count };
       else if (kind === 6 && entity.columns.length > 0) pick(entity.columns).type = id;
+      else if (kind === 7 && known) known.onDelete = known.onDelete ? undefined : "CASCADE";
+      else if (kind === 8 && known) next.relations = [...next.relations.filter((item) => item !== known), { ...known, id, cardinality: "1:1" }];
       else if (entity.columns.length > 0) {
         const target = pick(next.entities.filter(({ columns }) => columns.length > 0));
         next.relations.push({ ...relation(id, pick(entity.columns).id, pick(target.columns).id), sourceEntityId: entity.id, targetEntityId: target.id });
@@ -195,6 +226,7 @@ describe("mergeChanges", () => {
       const label = `round ${round}`;
       expect(hasEqualValues(mergeChanges(start, start, theirs), theirs), label).toBe(true);
       expect(mergeChanges(start, mine, sent(start)).entities, label).toBe(mine.entities);
+      expect(mergeChanges(start, mine, sent(start)).relations, label).toBe(mine.relations);
       expect(hasEqualValues(mergeChanges(start, mine, sent(mine)), mine), label).toBe(true);
 
       const merged = mergeChanges(start, mine, theirs);
@@ -207,10 +239,18 @@ describe("mergeChanges", () => {
         expect(columnsOf.get(item.sourceEntityId), label).toContain(item.sourceColumnId);
         expect(columnsOf.get(item.targetEntityId), label).toContain(item.targetColumnId);
       }
+      const [joined, ...joinedBySide] = [merged, mine, theirs].map(({ relations }) => relations.map(getColumnPair));
+      const isUnique = (pairs: string[]) => new Set(pairs).size === pairs.length;
+      if (joinedBySide.every(isUnique)) expect(isUnique(joined), label).toBe(true);
       // What a side added is there, unless its table was deleted by the other side.
       for (const [added, other] of [[mine, theirs], [theirs, mine]]) {
         for (const entity of added.entities) {
           if (!start.entities.some(({ id }) => id === entity.id)) expect(columnsOf.has(entity.id), label).toBe(true);
+          const drawn = added.relations.filter(({ id, sourceEntityId }) => sourceEntityId === entity.id && !start.relations.some((item) => item.id === id));
+          for (const item of drawn) {
+            const hasEnds = columnsOf.get(entity.id)?.includes(item.sourceColumnId) && columnsOf.get(item.targetEntityId)?.includes(item.targetColumnId);
+            if (hasEnds) expect(joined, label).toContain(getColumnPair(item));
+          }
           if (!other.entities.some(({ id }) => id === entity.id)) continue;
           const old = start.entities.find(({ id }) => id === entity.id);
           for (const { id } of entity.columns) {
@@ -223,6 +263,15 @@ describe("mergeChanges", () => {
 });
 
 describe("hasEqualValues", () => {
+  it("does not see what opening a project leaves out", () => {
+    const renamed = edit(base, (schema) => {
+      Object.assign(find(schema, "users"), { unquotedName: "Users" });
+      Object.assign(find(schema, "users").columns[1], { unquotedName: "Email", primaryKeyPosition: 1 });
+    });
+    expect(hasEqualValues(renamed, base)).toBe(true);
+    expect(hasEqualValues(edit(base, (schema) => { schema.entities[0].unquotedName = "users"; }), base)).toBe(false);
+  });
+
   it("sees every edit, but not the size of a card", () => {
     expect(hasEqualValues(base, sent(edit(base, (schema) => { schema.entities[0].width = 999; })))).toBe(true);
     expect(hasEqualValues(base, sent(edit(base, (schema) => { schema.relations[0].onDelete = "CASCADE"; })))).toBe(false);
@@ -233,13 +282,17 @@ describe("listTableChanges", () => {
   const namesOf = ({ added, changed, removed }: ReturnType<typeof listTableChanges>) =>
     Object.fromEntries(Object.entries({ added, changed, removed }).map(([kind, tables]) => [kind, tables.map(({ name }) => name)]));
 
-  it("names tables with other content, and a relation at the table where it starts", () => {
+  it("names tables with other content, and a relation at its child table", () => {
     const after = sent(edit(base, (schema) => {
       schema.entities = schema.entities.filter(({ id }) => id !== "logs");
       schema.entities.push(table("coupons"));
       schema.relations[0].onDelete = "CASCADE";
     }));
     expect(namesOf(listTableChanges(base, after))).toEqual({ added: ["coupons"], changed: ["orders"], removed: ["logs"] });
+
+    // The same relation, drawn from the parent.
+    const drawn = (onDelete?: "CASCADE") => edit(base, (schema) => { schema.relations = [relation("fk", "users.id", "orders.user_id", { cardinality: "1:N", onDelete })]; });
+    expect(namesOf(listTableChanges(drawn(), drawn("CASCADE"))).changed).toEqual(["orders"]);
   });
 
   it("leaves out what only moved", () => {

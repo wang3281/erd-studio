@@ -1,5 +1,5 @@
-import { findSettledGuesses, getColumnPair, getTablesById, isGuess } from "../model/graph";
-import type { Entity, ERDSchema, Relation } from "../model/types";
+import { findSettledGuesses, getColumnPair, getRelationFlow, getTablesById, isGuess } from "../model/graph";
+import type { Column, Entity, ERDSchema, Relation } from "../model/types";
 
 type Content = Pick<ERDSchema, "entities" | "relations">;
 
@@ -7,11 +7,20 @@ type Content = Pick<ERDSchema, "entities" | "relations">;
 const MEASURED: ReadonlySet<string> = new Set(["width", "height"]);
 const PLACEMENT: ReadonlySet<string> = new Set(["width", "height", "position"]);
 
-function isEqual(a: unknown, b: unknown, ignored?: ReadonlySet<string>): boolean {
+/** A renamed table or column still has its old `unquotedName`, for example. Opening the project leaves such values out. */
+function withoutStaleValues(item: object): object {
+  const { name, unquotedName = name, isPrimaryKey, primaryKeyPosition } = item as Partial<Column>;
+  const hasOtherName = unquotedName !== name;
+  const isOutOfKey = primaryKeyPosition !== undefined && !isPrimaryKey;
+  if (!hasOtherName && !isOutOfKey) return item;
+  return { ...item, ...(hasOtherName && { unquotedName: undefined }), ...(isOutOfKey && { primaryKeyPosition: undefined }) };
+}
+
+export function isEqual(a: unknown, b: unknown, ignored?: ReadonlySet<string>): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, index) => isEqual(item, b[index]));
-  const [left, right] = [a, b] as Record<string, unknown>[];
+  const [left, right] = [a, b].map(withoutStaleValues) as Record<string, unknown>[];
   for (const key in left) {
     if (!ignored?.has(key) && !isEqual(left[key], right[key])) return false;
   }
@@ -55,6 +64,11 @@ function hasOrderOf(list: readonly { id: string }[], base: readonly { id: string
   return base.filter(({ id }) => ids.has(id)).every(({ id }, index) => kept[index].id === id);
 }
 
+/** For what both sides have and the base does not know: everything in it counts as added. */
+function createEmptyBase<T extends { id: string }>(item: T): T {
+  return { id: item.id, ...("columns" in item && { columns: [] }) } as unknown as T;
+}
+
 function mergeList<T extends { id: string }>(
   base: T[],
   mine: T[],
@@ -69,7 +83,7 @@ function mergeList<T extends { id: string }>(
   for (const [id, item] of inMine) {
     const before = inBase.get(id);
     const other = inTheirs.get(id);
-    if (other) merged.set(id, mergeItem(before ?? other, item, other, merge));
+    if (other) merged.set(id, mergeItem(before ?? createEmptyBase(other), item, other, merge));
     else if (!before || !isEqual(item, before, PLACEMENT)) merged.set(id, item);
   }
   for (const [id, item] of inTheirs) {
@@ -108,26 +122,49 @@ function createEndsCheck(entities: readonly Entity[]): (relation: Relation) => b
 function withLostRelations({ entities, relations }: Content, base: Relation[]): Relation[] {
   const hasEnds = createEndsCheck(entities);
   const lost = base.filter((relation) => !hasEnds(relation));
-  return lost.length > 0 ? [...relations, ...lost] : relations;
+  if (lost.length === 0) return relations;
+  const kept = new Set(relations.map(({ id }) => id));
+  return [...relations, ...lost.filter(({ id }) => !kept.has(id))];
+}
+
+type Sides = Record<"base" | "mine" | "theirs", Relation[]>;
+
+/**
+ * Where the two sides join the same columns with a relation of their own, theirs
+ * stays, with what I changed in mine. Drawing a relation again makes a new one,
+ * so its base is the relation that was there before.
+ */
+function joinRedrawn(relations: Relation[], { base, mine, theirs }: Sides): Relation[] {
+  const listNew = (other: Relation[]) => {
+    const known = new Set(other.map(({ id }) => id));
+    return relations.filter((relation) => !known.has(relation.id) && !isGuess(relation));
+  };
+  const [onlyMine, onlyTheirs] = [listNew(theirs), listNew(mine)];
+  if (onlyMine.length === 0 || onlyTheirs.length === 0) return relations;
+
+  const byPair = new Map(onlyTheirs.map((relation) => [getColumnPair(relation), relation]));
+  const replacements = new Map<Relation, Relation[]>();
+  for (const drawn of onlyMine) {
+    const pair = getColumnPair(drawn);
+    const their = byPair.get(pair);
+    if (!their) continue;
+    replacements.set(drawn, []);
+    const before = base.find(({ id }) => id === drawn.id) ?? base.find((relation) => getColumnPair(relation) === pair);
+    if (before) replacements.set(their, [mergeProperties(before, { ...drawn, id: before.id, source: before.source }, their)]);
+  }
+  return relations.flatMap((relation) => replacements.get(relation) ?? [relation]);
 }
 
 /**
- * Leaves out the relations whose ends are gone, mine where both sides drew the same
- * one, and the guesses of one side that the other has settled. A side can hold a
+ * Leaves out the guesses of one side that the other has settled. A side can hold a
  * guess next to the relation that settles it, from a file or an older version of
  * the app. That stays, or else a merge would change what nobody has changed.
  */
-function cleanRelations(relations: Relation[], entities: Entity[], base: Relation[], mine: Relation[], theirs: Relation[]): Relation[] {
-  const hasEnds = createEndsCheck(entities);
-  const known = new Set([...base, ...theirs].map(({ id }) => id));
-  const isAnyNew = relations.some(({ id }) => !known.has(id));
-  const drawnByThem = new Set(isAnyNew ? theirs.filter((relation) => !isGuess(relation)).map(getColumnPair) : []);
-  const kept = relations.filter((relation) =>
-    hasEnds(relation) && (known.has(relation.id) || !drawnByThem.has(getColumnPair(relation))));
-  const settled = findSettledGuesses(kept);
-  if (settled.size === 0) return kept;
+function dropNewlySettled(relations: Relation[], { mine, theirs }: Sides): Relation[] {
+  const settled = findSettledGuesses(relations);
+  if (settled.size === 0) return relations;
   const settledBefore = new Set([mine, theirs].flatMap((side) => [...findSettledGuesses(side)].map(({ id }) => id)));
-  return kept.filter((relation) => !settled.has(relation) || settledBefore.has(relation.id));
+  return relations.filter((relation) => !settled.has(relation) || settledBefore.has(relation.id));
 }
 
 /**
@@ -142,13 +179,9 @@ function cleanRelations(relations: Relation[], entities: Entity[], base: Relatio
  */
 export function mergeChanges(base: Content, mine: ERDSchema, theirs: Content): ERDSchema {
   const entities = mergeList(base.entities, mine.entities, theirs.entities, mergeEntities);
-  const relations = cleanRelations(
-    mergeList(base.relations, withLostRelations(mine, base.relations), withLostRelations(theirs, base.relations), mergeProperties),
-    entities,
-    base.relations,
-    mine.relations,
-    theirs.relations,
-  );
+  const sides = { base: base.relations, mine: mine.relations, theirs: theirs.relations };
+  const merged = mergeList(base.relations, withLostRelations(mine, base.relations), withLostRelations(theirs, base.relations), mergeProperties);
+  const relations = dropNewlySettled(joinRedrawn(merged.filter(createEndsCheck(entities)), sides), sides);
   return { ...mine, entities, relations: keepIfSame(relations, mine.relations) };
 }
 
@@ -165,14 +198,14 @@ export interface TableChanges {
   removed: Entity[];
 }
 
-/** The tables that differ in more than their place. A relation belongs to the table where it starts. */
+/** The tables that differ in more than their place. A relation belongs to its child table, like the foreign key. */
 export function listTableChanges(before: Content, after: Content): TableChanges {
   const [oldTables, newTables] = [before, after].map(({ entities }) => new Map(entities.map((entity) => [entity.id, entity])));
   const oldRelations = new Map(before.relations.map((relation) => [relation.id, relation]));
   const newRelations = new Map(after.relations.map((relation) => [relation.id, relation]));
-  const redrawn = new Set([...before.relations, ...after.relations]
+  const redrawn = new Set([before, after].flatMap((schema) => schema.relations
     .filter(({ id }) => !isEqual(oldRelations.get(id), newRelations.get(id)))
-    .map(({ sourceEntityId }) => sourceEntityId));
+    .map((relation) => getRelationFlow(relation, schema).childEntityId)));
   return {
     added: after.entities.filter(({ id }) => !oldTables.has(id)),
     changed: after.entities.filter((entity) => {
