@@ -122,6 +122,9 @@ describe("a foreign key that is no longer in the DDL", () => {
     ["in parts inside a DO block", `${orders()} DO $$ BEGIN EXECUTE 'ALTER TABLE orders ADD FOREIGN KEY (' || quote_ident(c) || ') ' || 'REFERENCES users(id)'; END $$;`],
     ["in whole parts inside a DO block", `${orders()} DO $$ BEGIN EXECUTE 'ALTER TABLE orders ADD FOREIGN KEY (user_id) ' || E'REFERENCES users(id)'; END $$;`],
     ["with comments in it", `${orders()} DO $$ BEGIN ALTER TABLE orders ADD FOREIGN KEY /* owner */ (user_id) -- see (1)\n REFERENCES users(id); END $$;`],
+    ...["/* --- keys --- */", "/*--------*/", "-- the user's /* key", "x := ARRAY['image/*'];", "-- keys"].map((text) => (
+      [`after ${text}`, `${orders()} DO $$ BEGIN\n ${text}\n ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id);\nEND $$;`]
+    )),
     ["with a line break written as \\n", `${orders()} SET @s = 'ALTER TABLE orders ADD FOREIGN KEY (user_id)\\nREFERENCES users(id)';`],
     ["in a block of Oracle", `${orders()} BEGIN EXECUTE IMMEDIATE 'ALTER TABLE orders ADD FOREIGN KEY (user_id) REFERENCES users(id)'; END;`],
   ])("stays if the column has a key %s", (_, ddl) => {
@@ -176,6 +179,40 @@ describe("a foreign key that is no longer in the DDL", () => {
         expect(warnings).toEqual([]);
         expect(links(schema)).toEqual([`${link} N:1 ddl`]);
         expect(smartMerge(schema, ddl).isUnchanged).toBe(true);
+      }
+    }
+  });
+
+  it.each([
+    ["goose", "-- +goose Up", "-- +goose Down"],
+    ["dbmate", "-- migrate:up", "-- migrate:down"],
+    ["node-pg-migrate", "-- Up Migration", "-- Down Migration"],
+    ["a routine of MySQL", "", "DELIMITER ;;\nCREATE DEFINER=`root`@`%` PROCEDURE before_load()\nBEGIN", "END ;;\nDELIMITER ;"],
+    ["two routines of SQL Server", "", "GO\nALTER PROC before_load AS\nBEGIN", "END\nCREATE TRIGGER t ON users\nEND\nGO"],
+  ])("is still there if only the undo part of a migration, or a routine, drops it: %s", (_, up, down, end = up) => {
+    const undo = `${down}\nALTER TABLE orders DROP CONSTRAINT fk_owner;\n${end}\n`;
+    for (const key of [TO_USERS, " CONSTRAINT fk_owner REFERENCES users(id)"]) {
+      const { schema, isUnchanged } = smartMerge(current, `${up}\n${PARENTS}${orders(key)}\n${undo}${undo}`);
+      expect(isUnchanged).toBe(true);
+      expect(links(schema)).toEqual(links(current));
+    }
+    const { schema } = smartMerge(current, `${up}\n${PARENTS}${orders(TO_USERS)}\n${undo}CREATE TABLE event (id BIGINT);\nALTER TABLE orders DROP CONSTRAINT fk_owner;\n${undo}`);
+    expect(links(schema)).toEqual([]);
+  });
+
+  it("is still there if a migration ends with the part that undoes it", () => {
+    const migration = `-- migrate:up\r\n${PARENTS}${orders(TO_USERS)}\r\n\r\n-- migrate:down\r\nALTER TABLE orders DROP CONSTRAINT fk_owner;\r\nDROP TABLE orders;\r\n`;
+    expect(smartMerge(current, migration).isUnchanged).toBe(true);
+  });
+
+  it("is still there if the SQL makes a table of the same name in another schema", () => {
+    const tables = (PARENTS + orders(TO_USERS)).replaceAll("CREATE TABLE", "CREATE OR REPLACE TABLE");
+    for (const ddl of [tables, `USE a; ${tables}`, tables.replace(/TABLE |REFERENCES /g, "$&raw.public.")]) {
+      for (const name of ["archive.orders", "mart.public.orders"]) {
+        const { schema, isUnchanged, warnings } = smartMerge(current, `${ddl} CREATE OR REPLACE TABLE ${name} (day DATE);`);
+        expect(isUnchanged).toBe(true);
+        expect(links(schema)).toEqual(links(current));
+        expect(warnings).toEqual([expect.stringContaining('Duplicate table in DDL: "orders"')]);
       }
     }
   });

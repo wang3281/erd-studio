@@ -719,7 +719,9 @@ describe("LIKE in the columns of CREATE TABLE", () => {
     const names = (sql: string) => parseDDL(sql).schema.entities.at(-1)?.columns.map(({ name, type }) => `${name} ${type}`);
     expect(names("CREATE TABLE t (like INTEGER NOT NULL, dislike INTEGER);")).toEqual(["like INTEGER", "dislike INTEGER"]);
     expect(names("CREATE TABLE t (id INT, like INTEGER);")).toEqual(["id INT", "like INTEGER"]);
-    expect(names("CREATE TABLE t (like TEXT);")).toEqual(["like TEXT"]);
+    for (const type of ["TEXT", "NUMBER", "CHAR", "JSON", "INT8", "TIMESTAMP", "VARCHAR(20)"]) {
+      expect(names(`CREATE TABLE t (like ${type});`)).toEqual([`like ${type}`]);
+    }
     expect(names('CREATE TABLE a (id INT); CREATE TABLE t ("like" a);')).toEqual(["like a"]);
   });
 
@@ -727,27 +729,6 @@ describe("LIKE in the columns of CREATE TABLE", () => {
     const doubled = Array.from({ length: 30 }, (_, i) => `CREATE TABLE t${i + 1} (LIKE t${i}, LIKE t${i});`).join("\n");
     const { warnings } = parseDDL(`CREATE TABLE t0 (id INT);\n${doubled}`);
     expect(warnings.at(-1)?.message).toContain("could not copy the columns for LIKE");
-  });
-});
-
-describe("CREATE OR REPLACE TABLE", () => {
-  const PARENT = "CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE q (id INT PRIMARY KEY);";
-
-  it("takes the place of the table that the same SQL created before", () => {
-    const { schema, warnings } = parseDDL(`${PARENT} CREATE TABLE t (id INT, p_id INT REFERENCES p(id));
-      CREATE TABLE child (t_id INT REFERENCES t(id)); CREATE OR REPLACE TABLE t (id INT, q_id INT REFERENCES q(id));
-      ALTER TABLE t ADD COLUMN last INT;`);
-    expect(warnings).toEqual([]);
-    expect(schema.entities.map(({ name, columns }) => `${name}: ${columns.map((column) => column.name)}`)).toEqual([
-      "p: id", "q: id", "child: t_id", "t: id,q_id,last",
-    ]);
-    const nameOf = new Map(schema.entities.map(({ id, name }) => [id, name]));
-    expect(schema.relations.map((rel) => `${nameOf.get(rel.sourceEntityId)}->${nameOf.get(rel.targetEntityId)}`)).toEqual(["child->t", "t->q"]);
-  });
-
-  it("leaves a table of another schema alone", () => {
-    const { schema } = parseDDL("CREATE TABLE a.t (id INT); CREATE TABLE b.t (id INT); CREATE OR REPLACE TABLE b.t (id INT, x INT); CREATE OR REPLACE TABLE c.t (y INT);");
-    expect(schema.entities.map(({ columns }) => columns.map(({ name }) => name).join())).toEqual(["id", "id,x", "y"]);
   });
 });
 
@@ -787,10 +768,13 @@ it("reads many keys and changes of them in linear time", () => {
   parseDDL(`${table}ALTER TABLE t ADD FOREIGN KEY (a0) REFERENCES p(id);${Array.from({ length: 10_000 }, (_, i) => `ALTER TABLE t CHANGE COLUMN a${i} a${i + 1} INT;`).join("")}`);
   parseDDL(`SELECT '${"FOREIGN KEY a a a (".repeat(20_000)}', '${"FOREIGN KEY".padEnd(200_000)}', '${"FOREIGN ".repeat(20_000)}';`);
   parseDDL("INSERT INTO t.a.b.c VALUES (1);".repeat(20_000));
-  parseDDL("CREATE TABLE p (id INT PRIMARY KEY);" + "CREATE OR REPLACE TABLE t (a0 INT REFERENCES p(id));".repeat(10_000));
   parseDDL(table + "ALTER TABLE t ADD a1 INT REFERENCES p(id); ALTER TABLE t DROP COLUMN a1;".repeat(5_000));
-  for (const part of ["FOREIGN KEY /* ", "FOREIGN KEY -- (\n", "FOREIGN KEY (a) + N", "FOREIGN KEY (a) ''"]) {
-    parseDDL(`SELECT '${part.repeat(200_000 / part.length)}';`);
+  for (const part of [
+    "FOREIGN KEY /* ", "FOREIGN KEY /**/ ", "FOREIGN KEY -- (\n", "FOREIGN KEY (a) + N", "FOREIGN KEY (a) ''", "FOREIGN KEY (a) /* FOREIGN KEY (a) */",
+    `FOREIGN KEY${"/**/".repeat(40)}`, `FOREIGN KEY (a)${"/* */ ".repeat(40)}`, `FOREIGN KEY${" ".repeat(400)}`, `FOREIGN KEY ${"a".repeat(400)}`,
+  ]) {
+    parseDDL(`DO $$ ${part.repeat(200_000 / part.length)} $$;`);
   }
+  parseDDL(`${table}${"-- migrate:down\nALTER TABLE t DROP CONSTRAINT k;\n-- migrate:up\nCREATE PROCEDURE p()\n".repeat(10_000)}`);
   expect(performance.now() - started).toBeLessThan(3_000);
 });
