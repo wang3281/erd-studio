@@ -133,12 +133,12 @@ export function hasSameContent(a: Content, b: Content): boolean {
 }
 
 export interface TableChanges {
-  added: string[];
-  changed: string[];
-  removed: string[];
+  added: Entity[];
+  changed: Entity[];
+  removed: Entity[];
 }
 
-/** The names of the tables that differ in more than their place. A relation belongs to the table where it starts. */
+/** The tables that differ in more than their place. A relation belongs to the table where it starts. */
 export function listTableChanges(before: Content, after: Content): TableChanges {
   const [oldTables, newTables] = [before, after].map(({ entities }) => new Map(entities.map((entity) => [entity.id, entity])));
   const oldRelations = new Map(before.relations.map((relation) => [relation.id, relation]));
@@ -146,13 +146,12 @@ export function listTableChanges(before: Content, after: Content): TableChanges 
   const redrawn = new Set([...before.relations, ...after.relations]
     .filter(({ id }) => !isEqual(oldRelations.get(id), newRelations.get(id)))
     .map(({ sourceEntityId }) => sourceEntityId));
-  const names = (entities: Entity[]) => entities.map(({ name }) => name);
   return {
-    added: names(after.entities.filter(({ id }) => !oldTables.has(id))),
-    changed: names(after.entities.filter((entity) => {
+    added: after.entities.filter(({ id }) => !oldTables.has(id)),
+    changed: after.entities.filter((entity) => {
       const old = oldTables.get(entity.id);
       return old && (redrawn.has(entity.id) || !isEqual(old, entity, PLACEMENT));
-    })),
-    removed: names(before.entities.filter(({ id }) => !newTables.has(id))),
+    }),
+    removed: before.entities.filter(({ id }) => !newTables.has(id)),
   };
 }

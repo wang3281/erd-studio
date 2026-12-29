@@ -82,8 +82,11 @@ interface ToastState {
 /** Such as "추가 coupons · 변경 orders, users". */
 function describeTableChanges({ added, changed, removed }: TableChanges): string {
   return ([["추가", added], ["변경", changed], ["삭제", removed]] as const)
-    .filter(([, names]) => names.length > 0)
-    .map(([label, names]) => `${label} ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` 외 ${names.length - 3}개` : ""}`)
+    .filter(([, tables]) => tables.length > 0)
+    .map(([label, tables]) => {
+      const names = tables.slice(0, 3).map(({ name }) => name).join(", ");
+      return `${label} ${names}${tables.length > 3 ? ` 외 ${tables.length - 3}개` : ""}`;
+    })
     .join(" · ");
 }
 

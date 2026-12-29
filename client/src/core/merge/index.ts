@@ -17,3 +17,4 @@ export { applyDiff } from "./apply";
 export type { ApplyResult } from "./apply";
 export { materializeAltersToIncoming, prepareSmartMergeInput } from "./alters";
 export type { MaterializedAlters, PreparedSmartMergeInput } from "./alters";
+export { formatRelationChange, formatRelKey } from "./format";

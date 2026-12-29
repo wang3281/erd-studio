@@ -192,13 +192,16 @@ describe("mergeChanges", () => {
 });
 
 describe("listTableChanges", () => {
+  const namesOf = ({ added, changed, removed }: ReturnType<typeof listTableChanges>) =>
+    Object.fromEntries(Object.entries({ added, changed, removed }).map(([kind, tables]) => [kind, tables.map(({ name }) => name)]));
+
   it("names tables with other content, and a relation at the table where it starts", () => {
     const after = sent(edit(base, (schema) => {
       schema.entities = schema.entities.filter(({ id }) => id !== "logs");
       schema.entities.push(table("coupons"));
       schema.relations[0].onDelete = "CASCADE";
     }));
-    expect(listTableChanges(base, after)).toEqual({ added: ["coupons"], changed: ["orders"], removed: ["logs"] });
+    expect(namesOf(listTableChanges(base, after))).toEqual({ added: ["coupons"], changed: ["orders"], removed: ["logs"] });
   });
 
   it("leaves out what only moved", () => {

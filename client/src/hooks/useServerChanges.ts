@@ -37,7 +37,7 @@ export function useServerChanges({ state, dispatch, isPaused, onMerged }: Option
       const after = latest.current.state.schema;
       // It may as well be the answer to a save from here that is still on its way.
       const changes = listTableChanges(before, after);
-      const isVisible = Object.values(changes).some((names) => names.length > 0);
+      const isVisible = Object.values(changes).some((tables) => tables.length > 0);
       if (isVisible) latest.current.onMerged(changes);
       return isVisible;
     };
