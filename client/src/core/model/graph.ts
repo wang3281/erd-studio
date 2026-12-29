@@ -38,7 +38,7 @@ export function isGuess({ source, cardinality, onDelete, onUpdate }: Relation): 
 }
 
 /** The two columns that a relation joins, in either direction. An id can be any text, so it is quoted. */
-function getColumnPair({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }: Relation): string {
+export function getColumnPair({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }: Relation): string {
   return [JSON.stringify([sourceEntityId, sourceColumnId]), JSON.stringify([targetEntityId, targetColumnId])].sort().join();
 }
 

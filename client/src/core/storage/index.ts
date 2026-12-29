@@ -197,29 +197,66 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
     return null;
   }
   if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
+  const opened = await readProject(res);
+  if (!opened) return null;
+  rememberOpened(name, opened);
+  return opened.schema;
+}
+
+/**
+ * The project as somebody else has saved it since it was opened or saved here, or
+ * null. The next save then builds on that version, so what is unsaved here has to
+ * be merged with it at once.
+ */
+export async function loadNewerProject(name: string): Promise<ERDSchema | null> {
+  const known = loadedProjectVersions.get(name);
+  if (!known) return null;
+  const res = await request(`/api/projects/${encodeURIComponent(name)}`, { headers: { "If-None-Match": etagFor(known) } }, false);
+  if (!res.ok) return null;
+  const opened = await readProject(res);
+  // Opened or saved again while this answer was on its way.
+  if (!opened?.validator || opened.validator === known || loadedProjectVersions.get(name) !== known) return null;
+  rememberOpened(name, opened);
+  return opened.schema;
+}
+
+interface OpenedProject {
+  schema: ERDSchema;
+  validator: string | undefined;
+  /** Not the sanitized lists, because what they left out is still on the server. */
+  lists: Pick<ERDSchema, "entities" | "relations">;
+}
+
+async function readProject(res: Response): Promise<OpenedProject | null> {
   const data = (await res.json().catch(() => null)) as {
     schema?: unknown;
     updatedAt?: unknown;
     version?: unknown;
   } | null;
-  const schema = data?.schema;
-  if (!schema) return null;
+  if (!data?.schema) return null;
+  const { entities, relations = [] } = data.schema as ERDSchema;
+  return {
+    schema: readStoredSchema(data.schema),
+    validator: validatorFromResponse(res, data),
+    lists: { entities, relations },
+  };
+}
+
+/** A project from the server, whatever its size. Throws if it is not one. */
+export function readStoredSchema(schema: unknown): ERDSchema {
   const structureError = validateSchemaStructure(schema, { limitSize: false });
   if (structureError) throw new Error(`Invalid project schema: ${structureError}`);
-  const sanitizedSchema = sanitizeSchema(schema as ERDSchema);
-  const validator = validatorFromResponse(res, data);
-  if (validator) {
-    loadedProjectVersions.set(name, validator);
-    // Not the sanitized lists, because what they left out is still on the server.
-    const { entities, relations = [] } = schema as ERDSchema;
-    storedProject = { name, validator, lists: { entities, relations } };
-    if (listedProjectVersions.has(name)) {
-      listedProjectVersions.set(name, validator);
-    }
-  } else {
+  return sanitizeSchema(schema as ERDSchema);
+}
+
+function rememberOpened(name: string, { validator, lists }: OpenedProject): void {
+  if (!validator) {
     loadedProjectVersions.delete(name);
+    return;
   }
-  return sanitizedSchema;
+  loadedProjectVersions.set(name, validator);
+  storedProject = { name, validator, lists };
+  if (listedProjectVersions.has(name)) listedProjectVersions.set(name, validator);
 }
 
 /** The answer to a change, or null if the whole project should be sent instead. */

@@ -31,6 +31,8 @@ const SCHEMA_ACTIONS = new Set([
   "IMPORT_SCHEMA",
   "LOAD_SAMPLE",
   "APPLY_SCHEMA_DIFF",
+  // Undo takes back what an AI or a teammate has just saved, like a change made here.
+  "MERGE_SERVER_SCHEMA",
   "AUTO_LAYOUT",
   "APPLY_AI_RELATIONS",
 ]);

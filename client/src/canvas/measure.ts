@@ -9,7 +9,7 @@ const MAX_TEXTS_PER_FONT = 50_000;
 
 interface TextWidths {
   /** Keeps its font, because setting one takes about as long as measuring a text. */
-  ctx: CanvasRenderingContext2D;
+  ctx: { measureText: (text: string) => { width: number } };
   widths: Map<string, number>;
 }
 
@@ -59,15 +59,34 @@ function forgetChangedWidths(): void {
   }
 }
 
+function createCanvasContext(font: string): CanvasRenderingContext2D {
+  if (widthsByFont.size === 0) watchFonts();
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext("2d")!;
+  ctx.font = font;
+  return ctx;
+}
+
+/**
+ * For the MCP server, which has no canvas. The letters of the monospaced font are 0.6em
+ * wide and Hangul at most 1em. The app measures every table again when it opens a project.
+ */
+function createEstimatingContext(font: string): TextWidths["ctx"] {
+  const size = Number(/([\d.]+)px/.exec(font)?.[1]);
+  return {
+    measureText: (text) => ({
+      width: Array.from(text).reduce((sum, character) => sum + (character < "\u1100" ? 0.6 : 1) * size, 0),
+    }),
+  };
+}
+
 function getWidths(font: string): TextWidths {
   let known = widthsByFont.get(font);
   if (!known) {
-    if (widthsByFont.size === 0) watchFonts();
-    const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 1;
-    known = { ctx: canvas.getContext("2d")!, widths: new Map() };
-    known.ctx.font = font;
+    const ctx = typeof document === "undefined" ? createEstimatingContext(font) : createCanvasContext(font);
+    known = { ctx, widths: new Map() };
     widthsByFont.set(font, known);
   }
   return known;

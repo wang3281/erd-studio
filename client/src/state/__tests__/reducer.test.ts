@@ -24,6 +24,82 @@ beforeAll(() => {
   });
 });
 
+describe("changes that somebody else saved", () => {
+  const history = withHistory(reducer);
+  const columnsOf = (name: string) => [createColumn({ name: `${name}_id`, type: "BIGINT" })];
+  const users = createEntity({ name: "users", columns: columnsOf("users") });
+  const orders = createEntity({ name: "orders", columns: columnsOf("orders") });
+  const opened = history(createInitialState(), {
+    type: "LOAD_SCHEMA",
+    schema: { ...createInitialState().schema, name: "shop", entities: [users, orders], viewport: { x: 5, y: 6, zoom: 1.5 } },
+  });
+  const merge = (state: AppState, change: (schema: AppState["schema"]) => void, documentGeneration = state.documentGeneration) => {
+    const schema: AppState["schema"] = JSON.parse(JSON.stringify(opened.schema));
+    change(schema);
+    return history(state, { type: "MERGE_SERVER_SCHEMA", schema, documentGeneration });
+  };
+  const table = (state: AppState, id: string) => state.schema.entities.find((entity) => entity.id === id);
+
+  it("appear without a new camera, selection or unsaved mark, and undo takes them back", () => {
+    const selected = history(opened, { type: "SET_SELECTION", selection: { type: "entity", entityId: users.id } });
+    const merged = merge(selected, (schema) => {
+      schema.viewport = { x: 900, y: 900, zoom: 0.2 };
+      schema.entities[1].comment = "Purchases";
+    });
+    expect(table(merged, orders.id)?.comment).toBe("Purchases");
+    expect(table(merged, users.id)).toBe(table(selected, users.id));
+    expect(merged.schema.viewport).toEqual({ x: 5, y: 6, zoom: 1.5 });
+    expect(merged.viewport).toBe(selected.viewport);
+    expect(merged.selection).toBe(selected.selection);
+    expect(merged.documentGeneration).toBe(selected.documentGeneration);
+    expect(merged.persistence).toMatchObject({ dirty: false, saveState: "saved" });
+
+    const undone = history(merged, { type: "UNDO" });
+    expect(table(undone, orders.id)?.comment).toBeUndefined();
+    expect(undone.persistence.dirty).toBe(true);
+    // What was taken back does not return with the next change of somebody else.
+    const later = merge(undone, (schema) => {
+      schema.entities[1].comment = "Purchases";
+      schema.entities[0].comment = "People";
+    });
+    expect(table(later, orders.id)?.comment).toBeUndefined();
+    expect(table(later, users.id)?.comment).toBe("People");
+  });
+
+  it("are merged with what is unsaved here, which stays unsaved", () => {
+    const edited = history(opened, { type: "UPDATE_ENTITY", entityId: users.id, changes: { comment: "Mine" } });
+    const merged = merge(edited, (schema) => { schema.entities[1].comment = "Theirs"; });
+    expect(merged.schema.entities.map(({ comment }) => comment)).toEqual(["Mine", "Theirs"]);
+    expect(merged.persistence).toMatchObject({ dirty: true, saveState: "idle" });
+    // The same change on both sides leaves nothing to save.
+    expect(merge(edited, (schema) => { schema.entities[0].comment = "Mine"; }).persistence.dirty).toBe(false);
+  });
+
+  it("end the selection and the new relation of a table that they delete", () => {
+    const drawing = history(history(opened, { type: "SET_SELECTION", selection: { type: "entity", entityId: users.id } }), { type: "SET_MODE", mode: "addRelation" });
+    const started = history(drawing, {
+      type: "SET_ADD_RELATION_STATE",
+      state: { cardinality: "N:1", sourceEntityId: users.id, sourceColumnId: users.columns[0].id },
+    });
+    const merged = merge(started, (schema) => { schema.entities.shift(); });
+    expect(merged.schema.entities.map(({ id }) => id)).toEqual([orders.id]);
+    expect(merged).toMatchObject({ selection: { type: "none" }, mode: "select", addRelationState: null });
+  });
+
+  it("are left out after another project was opened, and for a local draft", () => {
+    expect(merge(opened, (schema) => { schema.entities.pop(); }, opened.documentGeneration - 1)).toBe(opened);
+    const draft = history(opened, { type: "IMPORT_SCHEMA", schema: opened.schema });
+    expect(merge(draft, (schema) => { schema.entities.pop(); })).toBe(draft);
+  });
+
+  it("add no undo step when nothing changes here", () => {
+    const edited = history(opened, { type: "UPDATE_ENTITY", entityId: users.id, changes: { comment: "Mine" } });
+    const merged = merge(edited, () => {});
+    expect(merged.history).toBe(edited.history);
+    expect(merged.schema).toBe(edited.schema);
+  });
+});
+
 describe("view state", () => {
   const users = createEntity({ name: "users" });
   const orders = createEntity({ name: "orders" });
@@ -510,6 +586,7 @@ describe("reducer", () => {
       hasPersistedProject: false,
       saveState: "idle",
       browserDraftAvailable: null,
+      serverSchema: null,
     });
 
     const edited = reducer(initial, {

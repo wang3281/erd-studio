@@ -1,7 +1,8 @@
-import type { AppState, Action } from "./types";
+import type { AppState, Action, Selection } from "./types";
 import type { ERDSchema, Relation } from "../core/model/types";
 import { createSchema } from "../core/model/factory";
 import { dropSettledGuesses } from "../core/model/graph";
+import { hasSameContent, mergeChanges } from "../core/merge/threeWay";
 import { recalcEntityDimensions } from "../canvas/measure";
 import { layoutByDomain } from "../core/layout/domain";
 import { loadThemePreference } from "./preferences";
@@ -71,6 +72,7 @@ export function createInitialState(): AppState {
       serverReachable: null,
       dirty: false,
       hasPersistedProject: false,
+      serverSchema: null,
       saveState: "idle",
       browserDraftAvailable: null,
     },
@@ -80,6 +82,21 @@ export function createInitialState(): AppState {
     history: [],
     future: [],
   };
+}
+
+function hasSelected({ entities, relations }: ERDSchema, selection: Selection): boolean {
+  switch (selection.type) {
+    case "none":
+      return true;
+    case "entity":
+      return entities.some(({ id }) => id === selection.entityId);
+    case "column":
+      return entities.some(({ id, columns }) => id === selection.entityId && columns.some((column) => column.id === selection.columnId));
+    case "entities":
+      return selection.entityIds.every((entityId) => entities.some(({ id }) => id === entityId));
+    case "relation":
+      return relations.some(({ id }) => id === selection.relationId);
+  }
 }
 
 /** Adds relations in place of the guesses between the same columns. */
@@ -258,6 +275,7 @@ function reduceCore(state: AppState, action: Action): AppState {
         persistence: {
           ...state.persistence,
           hasPersistedProject: false,
+          serverSchema: null,
         },
       };
 
@@ -330,10 +348,11 @@ function reduceCore(state: AppState, action: Action): AppState {
     case "SET_SCHEMA_NAME":
       return { ...state, schema: { ...state.schema, name: action.name } };
 
-    case "LOAD_SCHEMA":
+    case "LOAD_SCHEMA": {
+      const schema = recalcAllEntities(action.schema);
       return {
         ...state,
-        schema: recalcAllEntities(action.schema),
+        schema,
         viewport: action.schema.viewport
           ? { offsetX: action.schema.viewport.x, offsetY: action.schema.viewport.y, zoom: action.schema.viewport.zoom }
           : state.viewport,
@@ -347,9 +366,39 @@ function reduceCore(state: AppState, action: Action): AppState {
           ...state.persistence,
           dirty: false,
           hasPersistedProject: true,
+          serverSchema: schema,
           saveState: "saved",
         },
       };
+    }
+
+    case "MERGE_SERVER_SCHEMA": {
+      // Somebody else saved the open project. The camera stays, and so does what is unsaved here.
+      const { serverSchema } = state.persistence;
+      if (!serverSchema || action.documentGeneration !== state.documentGeneration) return state;
+      const theirs = recalcAllEntities(action.schema);
+      const merged = mergeChanges(serverSchema, state.schema, theirs);
+      const isUnsaved = !hasSameContent(merged, theirs);
+      const isDrawnDifferently = merged.entities !== state.schema.entities || merged.relations !== state.schema.relations;
+      const schema = isDrawnDifferently ? recalcAllEntities(merged) : state.schema;
+      const { addRelationState } = state;
+      const cancelsPendingRelation = addRelationState?.sourceEntityId !== undefined &&
+        !hasSelected(schema, { type: "column", entityId: addRelationState.sourceEntityId, columnId: addRelationState.sourceColumnId ?? "" });
+      return {
+        ...state,
+        schema,
+        view: pruneView(state.view, schema),
+        selection: hasSelected(schema, state.selection) ? state.selection : { type: "none" },
+        mode: cancelsPendingRelation ? "select" : state.mode,
+        addRelationState: cancelsPendingRelation ? null : addRelationState,
+        persistence: {
+          ...state.persistence,
+          dirty: isUnsaved,
+          serverSchema: theirs,
+          saveState: isUnsaved ? "idle" : "saved",
+        },
+      };
+    }
 
     case "LOAD_SAMPLE":
       return {
@@ -365,6 +414,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           ...state.persistence,
           dirty: false,
           hasPersistedProject: false,
+          serverSchema: null,
           saveState: "idle",
         },
       };
@@ -386,6 +436,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           ...state.persistence,
           dirty: true,
           hasPersistedProject: false,
+          serverSchema: null,
           saveState: "idle",
         },
       };
@@ -481,6 +532,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           ...state.persistence,
           dirty: isCurrent ? false : true,
           hasPersistedProject: true,
+          serverSchema: action.savedSchema ?? schema,
           saveState: isCurrent ? "saved" : "idle",
         },
       };
