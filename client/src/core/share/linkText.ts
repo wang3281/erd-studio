@@ -1,5 +1,5 @@
 /** The names that the server accepts for a project (server/src/routes/projects.ts). */
-const PROJECT_NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
+export const PROJECT_NAME_RE = /^[\w가-힣 .,_\-()[\]]{1,120}$/u;
 const TABLE_NAME_RE = /^[\w가-힣.$-]{1,120}$/u;
 const MAX_SHOWN_LENGTH = 40;
 

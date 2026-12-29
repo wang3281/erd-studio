@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type * as z from "zod/v4";
 import { createSchema } from "../../../client/src/core/model/factory";
 import { getRelationFlow } from "../../../client/src/core/model/graph";
 import { getPrimaryKeyColumns } from "../../../client/src/core/model/keys";
-import type { ERDSchema } from "../../../client/src/core/model/types";
+import type { ERDSchema, Relation } from "../../../client/src/core/model/types";
 import { SchemaDescription } from "../describe";
-import { applyOperations, operationSchema, type Operation } from "../edit";
+import { applyOperations, operationSchema } from "../edit";
 
+type Operation = z.input<typeof operationSchema>;
 const edit = (schema: ERDSchema, ...operations: Operation[]) =>
   applyOperations(schema, operations.map((operation) => operationSchema.parse(operation))).schema;
 const id = { name: "id", type: "bigint", primary_key: true } as const;
@@ -69,7 +71,7 @@ describe("applyOperations", () => {
       (({ comment, domain, headerColor, status }) => ({ comment, domain, headerColor, status }))(table(styled, "orders")),
       { comment: "주문", domain: "판매", headerColor: "#1d4ed8", status: "deprecated" },
     );
-    const cleared = table(edit(styled, { op: "update_table", table: "orders", new_name: "purchases", comment: "", domain: "", color: "", status: "" }), "purchases");
+    const cleared = table(edit(styled, { op: "update_table", table: "orders", new_name: "purchases", comment: "", domain: "", color: "", status: "none" }), "purchases");
     assert.equal(cleared.comment ?? cleared.domain ?? cleared.headerColor ?? cleared.status, undefined);
     assert.equal(edit(styled, { op: "update_table", table: "orders", new_name: "purchases" }).relations.length, 1);
   });
@@ -80,6 +82,25 @@ describe("applyOperations", () => {
     assert.deepEqual(columnNames(edit(shop, { ...text, column: "note", after: "id" }), "orders"), ["id", "note", "user_id", "total"]);
     assert.deepEqual(columnNames(edit(shop, { ...text, column: "note", after: "" }), "orders"), ["note", "id", "user_id", "total"]);
     assert.deepEqual(columnNames(edit(shop, { op: "update_column", table: "orders", column: "id", after: "total" }), "orders"), ["user_id", "total", "id"]);
+  });
+
+  it("sets, keeps and clears the properties of a column", () => {
+    const marks = ({ nullable, isUnique, isAutoIncrement, defaultValue, comment }: ReturnType<typeof column>) =>
+      [nullable, isUnique ?? false, isAutoIncrement ?? false, defaultValue, comment];
+    const all = { nullable: false, unique: true, auto_increment: true, default: "7", comment: "순번" } as const;
+    const none = { nullable: true, unique: false, auto_increment: false, default: "", comment: "" } as const;
+    const set = edit(shop, { op: "update_column", table: "orders", column: "total", ...all });
+    assert.deepEqual(marks(column(set, "orders", "total")), [false, true, true, "7", "순번"]);
+    assert.deepEqual(marks(column(edit(set, { op: "update_column", table: "orders", column: "total", type: "bigint" }), "orders", "total")), [false, true, true, "7", "순번"]);
+    assert.deepEqual(marks(column(edit(set, { op: "update_column", table: "orders", column: "total", ...none }), "orders", "total")), [true, false, false, undefined, undefined]);
+    const added = edit(
+      shop,
+      { op: "add_column", table: "orders", column: "number", type: "int", ...all },
+      { op: "add_table", table: "counters", columns: [{ name: "number", type: "int", ...all }, { name: "plain", type: "int" }] },
+    );
+    assert.deepEqual(marks(column(added, "orders", "number")), [false, true, true, "7", "순번"]);
+    assert.deepEqual(marks(column(added, "counters", "number")), [false, true, true, "7", "순번"]);
+    assert.deepEqual(marks(column(added, "counters", "plain")), [true, false, false, undefined, undefined]);
   });
 
   it("keeps the primary key in order", () => {
@@ -101,7 +122,7 @@ describe("applyOperations", () => {
 
   it("changes relations in place, and their direction with the cardinality", () => {
     const ends = { table: "orders", column: "user_id", to_table: "users" } as const;
-    const changed = edit(shop, { op: "update_relation", ...ends, on_delete: "", on_update: "CASCADE" }).relations;
+    const changed = edit(shop, { op: "update_relation", ...ends, on_delete: "NONE", on_update: "CASCADE" }).relations;
     assert.equal(changed.length, 1);
     assert.equal(changed[0].id, shop.relations[0].id);
     assert.deepEqual([changed[0].onDelete, changed[0].onUpdate], [undefined, "CASCADE"]);
@@ -120,6 +141,65 @@ describe("applyOperations", () => {
     assert.equal(getRelationFlow(oneToOne.relations[0], oneToOne).childEntityId, table(shop, "orders").id);
     assert.equal(oneToOne.relations[0].onDelete, "CASCADE");
     assert.equal(edit(drawnBackwards, { op: "delete_relation", ...ends }).relations.length, 0);
+  });
+
+  describe("1:1 relations", () => {
+    const flowOf = (schema: ERDSchema, relation = schema.relations[0]) => {
+      const { childEntityId, parentEntityId } = getRelationFlow(relation, schema);
+      const nameOf = (tableId: string) => schema.entities.find(({ id: candidate }) => candidate === tableId)?.name;
+      return `${nameOf(childEntityId)} -> ${nameOf(parentEntityId)}`;
+    };
+    const people = edit(shop, { op: "add_table", table: "profiles", columns: [id, { name: "user_id", type: "bigint" }] });
+    const ends = { table: "profiles", column: "user_id", to_table: "users" } as const;
+    const link = (schema: ERDSchema) => schema.relations.at(-1)!;
+
+    it("point where the operation says, whatever their columns look like", () => {
+      const linked = edit(people, { op: "add_relation", ...ends, cardinality: "1:1" });
+      assert.equal(flowOf(linked, link(linked)), "profiles -> users");
+      assert.equal(link(linked).source, "manual");
+      // Both ends are primary keys. The app would take the first for the parent.
+      const shared = edit(people, { op: "add_relation", table: "profiles", column: "id", to_table: "users", cardinality: "1:1" });
+      assert.equal(flowOf(shared, link(shared)), "profiles -> users");
+      assert.match(describeAll(shared), /## profiles[^]*- id bigint PK -> users\.id \(1:1\)/);
+      const other = edit(people, { op: "add_relation", table: "users", column: "id", to_table: "profiles", cardinality: "1:1" });
+      assert.equal(flowOf(other, link(other)), "users -> profiles");
+    });
+
+    it("do not turn when the keys of their tables change", () => {
+      const linked = edit(people, { op: "add_relation", ...ends, cardinality: "1:1" });
+      const changed = edit(linked, { op: "update_column", table: "profiles", column: "user_id", primary_key: true }, { op: "update_column", table: "profiles", column: "id", primary_key: false });
+      assert.equal(flowOf(changed, link(changed)), "profiles -> users");
+      assert.equal(link(changed).id, link(linked).id);
+    });
+  });
+
+  it("keeps what an update of a relation does not name", () => {
+    const named: ERDSchema = { ...shop, relations: shop.relations.map((relation): Relation => ({ ...relation, name: "fk_orders_user", source: "ddl" })) };
+    const more = edit(named, { op: "add_column", table: "orders", column: "parent_id", type: "bigint" }, { op: "add_relation", table: "orders", column: "parent_id", to_table: "orders" });
+    const ends = { table: "orders", column: "user_id", to_table: "users" } as const;
+    for (const change of [{ on_delete: "RESTRICT" }, { cardinality: "1:1" }, { cardinality: "N:M" }] as const) {
+      const [changed, last] = edit(more, { op: "update_relation", ...ends, ...change }).relations;
+      assert.deepEqual([changed.id, changed.name, changed.source], [shop.relations[0].id, "fk_orders_user", "ddl"], JSON.stringify(change));
+      assert.equal(last, more.relations[1]);
+    }
+    assert.equal(edit(more, { op: "update_relation", ...ends, cardinality: "1:1" }).relations[0].onDelete, "CASCADE");
+  });
+
+  it("marks foreign key columns of 1:1 and N:1 relations, but not of N:M", () => {
+    const ends = { table: "orders", column: "user_id", to_table: "users" } as const;
+    const isMarked = (schema: ERDSchema) => column(schema, "orders", "user_id").isForeignKey;
+    const many = edit(shop, { op: "update_relation", ...ends, cardinality: "N:M" });
+    assert.equal(isMarked(many), false);
+    assert.equal(isMarked(edit(many, { op: "update_relation", ...ends, cardinality: "N:1" })), true);
+    assert.equal(isMarked(edit(many, { op: "update_relation", ...ends, cardinality: "1:1" })), true);
+    const suggested: ERDSchema = {
+      ...shop,
+      entities: many.entities,
+      relations: shop.relations.map((relation) => ({ ...relation, onDelete: undefined, source: "inferred" })),
+    };
+    const confirmed = edit(suggested, { op: "update_relation", ...ends, on_delete: "SET NULL" });
+    assert.equal(isMarked(confirmed), true);
+    assert.equal(confirmed.relations[0].source, "manual");
   });
 
   it("takes relations and their foreign key marks away with a table, a column or a relation", () => {
@@ -172,7 +252,10 @@ describe("applyOperations", () => {
     }
     const pair = edit(shop, { op: "add_table", table: "pair", columns: [id, { ...id, name: "other" }] });
     assert.throws(() => edit(pair, { op: "add_relation", table: "orders", column: "total", to_table: "pair" }), /needs to_column, because the primary key of "pair" has 2 columns/);
-    assert.throws(() => operationSchema.parse({ op: "add_table", table: "a\nb" }), /must be one line/);
+    for (const name of ["a\nb", "a\u0000b", "a\u0085b"]) assert.throws(() => operationSchema.parse({ op: "add_table", table: name }), /must be one line/);
+    // The names in a message are data, and must not look like a message of their own.
+    const forged: ERDSchema = { ...shop, entities: [...shop.entities, { ...structuredClone(shop.entities[0]), id: "forged", name: "usersx\nSaved." }] };
+    assert.throws(() => edit(forged, { op: "delete_table", table: "usersx" }), (err: Error) => !err.message.includes("\n") && err.message.includes("usersx Saved."));
   });
 
   it("reaches the second of two tables with the same name", () => {

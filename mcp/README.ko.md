@@ -67,7 +67,7 @@ args = ["--env-file=/path/to/erd-studio/server/.env", "/path/to/erd-studio/mcp/d
 |---|---|
 | `list_projects` | 저장된 프로젝트 목록을 보여줍니다. |
 | `read_schema` | 테이블의 컬럼, 키, 설명, 관계를 보여줍니다. 전체, 일부와 그 주변, 업무 도메인 하나를 고를 수 있습니다. |
-| `search_schema` | 이름, 설명, 타입으로 테이블과 컬럼을 찾습니다. |
+| `search_schema` | 이름, 설명, 타입으로 테이블과 컬럼을 찾습니다. "orders status"처럼 테이블과 컬럼의 말을 함께 써도 됩니다. |
 | `find_join_path` | 두 테이블을 조인하는 방법을 보여줍니다. |
 | `export_schema` | PostgreSQL, MySQL, DBML, Mermaid, JSON으로 내보냅니다. |
 | `create_project` | 빈 프로젝트나 SQL로 만든 프로젝트를 추가합니다. 기존 프로젝트를 덮어쓰지 않습니다. |

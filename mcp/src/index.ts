@@ -11,7 +11,7 @@ try {
   setIdSeparator(`m${process.pid}-`);
   const api = new ErdApi(config);
   serveStdio(() => createMcpServer(api, config.appUrl));
-  console.error(`ERD Studio MCP server for ${config.appUrl.origin}${config.password ? "" : ", read only without EDIT_PASSWORD"}`);
+  console.error(`ERD Studio MCP server for ${config.appUrl.origin}${config.password ? "" : ", without EDIT_PASSWORD"}`);
 } catch (err) {
   console.error(err instanceof Error ? err.message : err);
   process.exitCode = 1;

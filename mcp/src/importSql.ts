@@ -1,16 +1,18 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute } from "node:path";
 import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { layoutByDomain } from "../../client/src/core/layout/domain";
 import {
-  applyDiff, diffSchema, findLostRelations, findRelationsOfTables, formatRelationChange, formatRelKey, isAllUnchanged, normName,
+  applyDiff, diffSchema, findLostRelations, findRelationsOfTables, formatRelationChange, formatRelKey, isAllUnchanged,
   prepareSmartMergeInput, type ColumnDiff, type SchemaDiff,
 } from "../../client/src/core/merge";
+import { createSchema } from "../../client/src/core/model/factory";
 import { dropSettledGuesses } from "../../client/src/core/model/graph";
+import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { ERDSchema, ParseError } from "../../client/src/core/model/types";
 import { previewDDL, type DDLPreview } from "../../client/src/core/parser/preview";
 import { readSQLFile } from "../../client/src/core/parser/sqlFile";
-import { countOf, listUpTo } from "./describe";
+import { listUpTo, oneLine } from "./text";
 
 const SQL_FILE_TYPES = [".sql", ".ddl"];
 const MAX_PROBLEMS = 20;
@@ -21,16 +23,21 @@ export async function readSql({ sql, file }: { sql?: string; file?: string }): P
   if (file === undefined) throw new Error("Give the SQL as sql, or the path of an SQL file as file.");
   if (!isAbsolute(file)) throw new Error("file must be an absolute path, because this server may run in another folder.");
   if (!SQL_FILE_TYPES.includes(extname(file).toLowerCase())) throw new Error(`file must end in ${SQL_FILE_TYPES.join(" or ")}.`);
-  const content = await readFile(file).catch(() => {
-    throw new Error(`${file} could not be read.`);
+  const info = await stat(file).catch(() => null);
+  // A pipe or a device could keep this server waiting for ever.
+  if (!info?.isFile()) throw new Error(`${file} could not be read, or is no file.`);
+  const { sql: text, problem } = await readSQLFile({
+    name: basename(file),
+    // Looked at first, because a dump with data can be larger than the memory.
+    size: info.size,
+    arrayBuffer: async () => new Uint8Array(await readFile(file)).buffer,
   });
-  const { sql: text, problem } = await readSQLFile(new File([content], basename(file)));
   if (text === null) throw new Error(problem);
   return text;
 }
 
 function listProblems(title: string, problems: readonly ParseError[], count: number): string {
-  const shown = problems.slice(0, MAX_PROBLEMS).map(({ line, message }) => `- line ${line}: ${message}`);
+  const shown = problems.slice(0, MAX_PROBLEMS).map(({ line, message }) => `- line ${line}: ${oneLine(message)}`);
   const rest = count - shown.length;
   return [title, ...shown, ...(rest > 0 ? [`- and ${rest} more`] : [])].join("\n");
 }
@@ -38,7 +45,7 @@ function listProblems(title: string, problems: readonly ParseError[], count: num
 export function parseSql(sql: string): DDLPreview {
   const parsed = previewDDL(sql);
   if (parsed.errorCount > 0) throw new Error(listProblems("Nothing was saved, because the SQL has errors:", parsed.errors, parsed.errorCount));
-  if (parsed.schema.entities.length === 0 && parsed.alters.length === 0) {
+  if (parsed.schema.entities.length === 0 && parsed.alters.length === 0 && parsed.foreignKeys.length === 0) {
     throw new Error(["Nothing was saved. The SQL has no CREATE TABLE or ALTER TABLE that can be read.", ...describeSkippedParts(parsed)].join("\n"));
   }
   return { ...parsed, schema: { ...parsed.schema, entities: parsed.schema.entities.map(recalcEntityDimensions) } };
@@ -49,25 +56,46 @@ export function describeSkippedParts({ warnings, warningCount }: DDLPreview): st
 }
 
 /** The tables of the SQL as a project of its own, like "Replace" in the app. */
-export function createSchemaFromSql(name: string, { schema, alters }: DDLPreview): ERDSchema {
-  if (schema.entities.length === 0) throw new Error(`Nothing was saved. The SQL only changes tables (${countOf(alters.length, "ALTER")}), and a new project has none.`);
-  return { ...schema, name, entities: layoutByDomain(schema.entities, schema.relations) };
+export function createSchemaFromSql(name: string, parsed: DDLPreview): { schema: ERDSchema; warnings: string[] } {
+  const { schema } = parsed;
+  if (schema.entities.length === 0) throw new Error("Nothing was saved. The SQL only changes tables, and a new project has none.");
+  // What it changes in, or refers to, tables that it does not create.
+  const { warnings } = prepareSmartMergeInput(createSchema({ name }), parsed);
+  return {
+    schema: { ...schema, name, entities: layoutByDomain(schema.entities, schema.relations) },
+    warnings: describeWarnings(warnings),
+  };
 }
+
+function describeWarnings(warnings: readonly string[]): string[] {
+  return listLines("Warnings:", [...new Set(warnings)].map((warning) => `- ${warning}`));
+}
+
+const listLines = (title: string, items: string[]) => (items.length > 0 ? [`${title}\n${listUpTo(items, 6_000, "\n")}`] : []);
+const listNames = (title: string, items: string[]) => (items.length > 0 ? [`${title}: ${listUpTo(items)}`] : []);
 
 /** Brings the SQL into a project like "Smart Merge" in the app, and says what changes. */
 export function mergeSql(current: ERDSchema, parsed: DDLPreview, tablesToDelete: readonly string[]): { schema: ERDSchema; report: string } {
   const prepared = prepareSmartMergeInput(current, parsed);
   const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
-  const removed = tablesToDelete.map((name) => {
-    const table = diff.leftOut.find((candidate) => normName(candidate.name) === normName(name));
-    if (!table) {
-      throw new Error(`Nothing was saved. delete_tables takes only tables of the project that the SQL does not mention, and "${name}" is none of them. Those are: ${listUpTo(diff.leftOut.map((entity) => entity.name)) || "none"}.`);
+  const naming = createTableNaming(current.entities);
+  const nameOf = ({ id }: { id: string }) => naming.nameOf(id)!;
+  const removeEntityIds = tablesToDelete.map((name) => {
+    const table = naming.find(name);
+    if (!table || !diff.leftOut.some(({ id }) => id === table.id)) {
+      throw new Error(`Nothing was saved. delete_tables takes only tables that the project has and this SQL leaves out. "${name}" is none of them. They are: ${listUpTo(diff.leftOut.map(nameOf)) || "none"}. edit_schema can delete any table.`);
     }
-    return table;
+    return table.id;
   });
-  const removeEntityIds = removed.map(({ id }) => id);
-  const report = describeDiff(current, diff, removeEntityIds, prepared.warnings);
-  if (isAllUnchanged(diff) && removed.length === 0) return { schema: current, report };
+  const [deleted, leftOut] = [true, false].map((isDeleted) => diff.leftOut.filter(({ id }) => removeEntityIds.includes(id) === isDeleted));
+  const report = [
+    ...describeDiff(diff),
+    ...listNames("Deleted tables", deleted.map(nameOf)),
+    ...listLines("Relations that go with deleted columns or tables:", listLostRelations(current, diff, removeEntityIds)),
+    ...listNames("Tables that the SQL does not mention, which stay as they are", leftOut.map(nameOf)),
+    ...describeWarnings([...prepared.warnings, ...diff.warnings]),
+  ].join("\n");
+  if (isAllUnchanged(diff) && deleted.length === 0) return { schema: current, report };
   const { entities, relations } = applyDiff(current, prepared.incoming, diff, { removeEntityIds }).schema;
   return {
     schema: {
@@ -87,31 +115,27 @@ function describeColumnDiff({ kind, current, incoming, changedFields = [] }: Col
   return kind === "modified" ? [`~${current!.name} (${changes.join(", ")})`] : [];
 }
 
-function describeDiff(current: ERDSchema, diff: SchemaDiff, removedIds: readonly string[], warnings: readonly string[]): string {
-  const ofKind = (kind: string) => diff.entities.filter((entity) => entity.kind === kind).map((entity) => entity.displayName);
+function describeDiff(diff: SchemaDiff): string[] {
+  const added = diff.entities.filter(({ kind }) => kind === "added").map(({ displayName }) => displayName);
   const modified = diff.entities
-    .filter((entity) => entity.kind === "modified")
+    .filter(({ kind }) => kind === "modified")
     .map(({ displayName, columns, changedFields = [] }) => `- ${displayName}: ${[...changedFields, ...columns.flatMap(describeColumnDiff)].join(", ")}`);
   const foreignKeys = diff.relations.flatMap((relation) => {
     if (relation.kind === "unchanged") return [];
     const change = relation.kind === "modified" ? ` (${formatRelationChange(relation)})` : "";
     return [`- ${relation.kind}: ${formatRelKey(relation.key)}${change}`];
   });
-  const lost = [
-    ...findLostRelations(current, diff),
-    ...findRelationsOfTables(current, new Set(removedIds)),
-  ].map(({ key }) => `- ${formatRelKey(key)}`);
-  const leftOut = diff.leftOut.filter(({ id }) => !removedIds.includes(id)).map(({ name }) => name);
-  const deleted = diff.leftOut.filter(({ id }) => removedIds.includes(id)).map(({ name }) => name);
-  const lines = (title: string, items: string[]) => (items.length > 0 ? [`${title}\n${listUpTo(items, 6_000, "\n")}`] : []);
-  const names = (title: string, items: string[]) => (items.length > 0 ? [`${title}: ${listUpTo(items)}`] : []);
   return [
-    ...names("New tables", ofKind("added")),
-    ...lines("Changed tables:", modified),
-    ...names("Deleted tables", deleted),
-    ...lines("Foreign keys:", foreignKeys),
-    ...lines("Relations drawn or suggested in the app that go with their columns or tables:", lost),
-    ...names("Tables that the SQL does not mention, which stay as they are", leftOut),
-    ...lines("Warnings:", [...new Set([...warnings, ...diff.warnings])].map((warning) => `- ${warning}`)),
-  ].join("\n");
+    ...listNames("New tables", added),
+    ...listLines("Changed tables:", modified),
+    ...listLines("Foreign keys:", foreignKeys),
+  ];
+}
+
+/** Those that are not among the foreign keys that the SQL removes. */
+function listLostRelations(current: ERDSchema, diff: SchemaDiff, deletedTableIds: readonly string[]): string[] {
+  const removed = new Set(diff.relations.filter(({ kind }) => kind === "removed").map(({ currentRelation }) => currentRelation));
+  const lost = [...findLostRelations(current, diff), ...findRelationsOfTables(current, new Set(deletedTableIds))]
+    .filter(({ relation }) => !removed.has(relation));
+  return [...new Set(lost.map(({ key }) => `- ${formatRelKey(key)}`))];
 }

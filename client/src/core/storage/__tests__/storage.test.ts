@@ -297,6 +297,29 @@ describe("storage", () => {
       await saveProject({ ...schema, viewport: { x: 8, y: 0, zoom: 1 } });
       expect(projects.get(schema.name)?.schema.viewport?.x).toBe(8);
     });
+
+    it("drops an answer if the project was opened again meanwhile, so that the next one is not empty", async () => {
+      const schema = createSchema({ name: "live-reopened" });
+      await saveProject(schema);
+      let answer: (response: Response) => void = () => {};
+      vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const newer = loadNewerProject(schema.name);
+      await loadProject(schema.name);
+      const changed = { ...schema, viewport: { x: 7, y: 0, zoom: 1 } };
+      projects.set(schema.name, { schema: changed, updatedAt: "new", version: 2 });
+      answer(jsonResponse({ schema: changed, updatedAt: "new", version: 2 }, 200, { ETag: '"new:2"' }));
+      expect(await newer).toBeNull();
+      expect((await loadNewerProject(schema.name))?.viewport?.x).toBe(7);
+    });
+
+    it("does not wait for ever", async () => {
+      const schema = createSchema({ name: "live-silent" });
+      await saveProject(schema);
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new Error("too late")));
+      vi.mocked(fetch).mockImplementationOnce((_, init) => (init?.signal?.aborted ? Promise.reject(init.signal.reason) : new Promise(() => {})));
+      await expect(loadNewerProject(schema.name)).rejects.toThrow("too late");
+      timeout.mockRestore();
+    });
   });
 
   it("exportToJSON + importFromJSON", () => {
@@ -369,6 +392,19 @@ describe("storage", () => {
       "ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE;",
     ]);
     expect(sql).not.toContain("left out");
+  });
+
+  it("importFromJSON drops a guess next to the relation that settled it", () => {
+    const { schema } = parseDDL("CREATE TABLE users (user_id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);");
+    const [guess] = schema.relations;
+    const read = (relations: ERDSchema["relations"]) =>
+      importFromJSON(exportToJSON({ ...schema, relations })).schema.relations.map(({ id }) => id);
+    expect(read([guess])).toEqual([guess.id]);
+    const turned = createRelation({
+      source: "manual", cardinality: "1:N",
+      sourceEntityId: guess.targetEntityId, sourceColumnId: guess.targetColumnId, targetEntityId: guess.sourceEntityId, targetColumnId: guess.sourceColumnId,
+    });
+    expect(read([guess, turned])).toEqual([turned.id]);
   });
 
   it("importFromJSON - invalid", () => {

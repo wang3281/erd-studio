@@ -2,14 +2,14 @@ import type { AppState, Action, Selection } from "./types";
 import type { ERDSchema, Relation } from "../core/model/types";
 import { createSchema } from "../core/model/factory";
 import { dropSettledGuesses } from "../core/model/graph";
-import { hasSameContent, mergeChanges } from "../core/merge/threeWay";
+import { hasEqualValues, mergeChanges } from "../core/merge/threeWay";
 import { recalcEntityDimensions } from "../canvas/measure";
 import { layoutByDomain } from "../core/layout/domain";
 import { loadThemePreference } from "./preferences";
 import { changeView, DEFAULT_VIEW, pruneView, resetView } from "./view";
 
 /** Recalc width+height for all entities in a schema. */
-function recalcAllEntities(schema: ERDSchema): ERDSchema {
+export function recalcAllEntities(schema: ERDSchema): ERDSchema {
   return {
     ...schema,
     entities: schema.entities.map(recalcEntityDimensions),
@@ -378,7 +378,7 @@ function reduceCore(state: AppState, action: Action): AppState {
       if (!serverSchema || action.documentGeneration !== state.documentGeneration) return state;
       const theirs = recalcAllEntities(action.schema);
       const merged = mergeChanges(serverSchema, state.schema, theirs);
-      const isUnsaved = !hasSameContent(merged, theirs);
+      const isUnsaved = !hasEqualValues(merged, theirs);
       const isDrawnDifferently = merged.entities !== state.schema.entities || merged.relations !== state.schema.relations;
       const schema = isDrawnDifferently ? recalcAllEntities(merged) : state.schema;
       const { addRelationState } = state;

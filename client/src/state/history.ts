@@ -1,3 +1,5 @@
+import { hasTableChanges, listTableChanges, mergeChanges } from "../core/merge/threeWay";
+import { recalcAllEntities } from "./reducer";
 import type { AppState, Action } from "./types";
 import { pruneView } from "./view";
 
@@ -31,11 +33,22 @@ const SCHEMA_ACTIONS = new Set([
   "IMPORT_SCHEMA",
   "LOAD_SAMPLE",
   "APPLY_SCHEMA_DIFF",
-  // Undo takes back what an AI or a teammate has just saved, like a change made here.
   "MERGE_SERVER_SCHEMA",
   "AUTO_LAYOUT",
   "APPLY_AI_RELATIONS",
 ]);
+
+/** Undo takes back what an AI or a teammate has just saved, like a change made here. All other steps keep it. */
+function followServerChanges(state: AppState, newState: AppState): AppState {
+  const follow = (step: AppState["schema"]) => recalcAllEntities(mergeChanges(state.schema, step, newState.schema));
+  // Without a message about it, the next undo should not be about it either.
+  const isAnnounced = hasTableChanges(listTableChanges(state.schema, newState.schema));
+  return {
+    ...newState,
+    history: isAnnounced ? [...state.history, state.schema].slice(-MAX_HISTORY) : state.history.map(follow),
+    future: state.future.map(follow),
+  };
+}
 
 export function withHistory(
   baseReducer: (state: AppState, action: Action) => AppState,
@@ -116,6 +129,8 @@ export function withHistory(
         future: [],
       };
     }
+
+    if (action.type === "MERGE_SERVER_SCHEMA") return followServerChanges(state, newState);
 
     if (SCHEMA_ACTIONS.has(action.type)) {
       const newHistory = [...state.history, state.schema];

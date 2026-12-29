@@ -1,5 +1,6 @@
 import { takeStartupProject } from "../startup/index";
 import { MAX_DOMAIN_LENGTH } from "../model/domains";
+import { dropSettledGuesses } from "../model/graph";
 import { REFERENTIAL_ACTIONS } from "../model/types";
 import { createProjectChange } from "./projectChange";
 import type {
@@ -79,6 +80,11 @@ let storedProject: { name: string; validator: string; lists: Pick<ERDSchema, "en
  */
 const MAX_FAILED_CHANGES = 2;
 let failedChanges = 0;
+
+/** How often a project was opened. An answer from before the last time is about another state of the screen. */
+let openCount = 0;
+/** Browsers wait for minutes, and a save may wait for this answer. */
+const NEWER_PROJECT_TIMEOUT_MS = 60_000;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -199,6 +205,7 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
   if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
   const opened = await readProject(res);
   if (!opened) return null;
+  openCount++;
   rememberOpened(name, opened);
   return opened.schema;
 }
@@ -211,11 +218,16 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
 export async function loadNewerProject(name: string): Promise<ERDSchema | null> {
   const known = loadedProjectVersions.get(name);
   if (!known) return null;
-  const res = await request(`/api/projects/${encodeURIComponent(name)}`, { headers: { "If-None-Match": etagFor(known) } }, false);
+  const openCountBefore = openCount;
+  const res = await request(`/api/projects/${encodeURIComponent(name)}`, {
+    headers: { "If-None-Match": etagFor(known) },
+    signal: AbortSignal.timeout(NEWER_PROJECT_TIMEOUT_MS),
+  }, false);
   if (!res.ok) return null;
   const opened = await readProject(res);
   // Opened or saved again while this answer was on its way.
-  if (!opened?.validator || opened.validator === known || loadedProjectVersions.get(name) !== known) return null;
+  if (openCount !== openCountBefore || loadedProjectVersions.get(name) !== known) return null;
+  if (!opened?.validator || opened.validator === known) return null;
   rememberOpened(name, opened);
   return opened.schema;
 }
@@ -557,7 +569,8 @@ function sanitizeSchema(schema: ERDSchema): ERDSchema {
     version: 1,
     name: schema.name,
     entities,
-    relations,
+    // Older versions saved a guess next to the relation that settled it.
+    relations: dropSettledGuesses(relations),
     viewport: sanitizeViewport(schema.viewport),
   };
 }

@@ -67,7 +67,7 @@ If the app does not find `node`, write its full path, which `which node` shows. 
 |---|---|
 | `list_projects` | Lists the saved projects. |
 | `read_schema` | Shows tables with columns, keys, comments and relations: all, some with their neighbours, or one business domain. |
-| `search_schema` | Finds tables and columns by name, comment or type. |
+| `search_schema` | Finds tables and columns by name, comment or type, also with words such as "orders status". |
 | `find_join_path` | Shows how to join two tables. |
 | `export_schema` | Writes PostgreSQL, MySQL, DBML, Mermaid or JSON. |
 | `create_project` | Creates a project, empty or from SQL. Never replaces one. |

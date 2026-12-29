@@ -1,5 +1,4 @@
 import { serializeSharedView } from "../../client/src/core/share/viewUrl";
-import { normalizeSingleLineText } from "../../client/src/core/generator/ddl";
 import { isSuggestion } from "../../client/src/core/merge/diff";
 import { groupByDomain, resolveDomains, type Domain, type DomainGroup } from "../../client/src/core/model/domains";
 import { getNeighborhood, getRelationFlow } from "../../client/src/core/model/graph";
@@ -8,24 +7,13 @@ import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { Column, Entity, ERDSchema, Relation } from "../../client/src/core/model/types";
 import { findTable } from "./edit";
 import { suggestNames } from "./names";
+import { countOf, listUpTo, oneLine, takeUpTo } from "./text";
 
 /** About 10,000 tokens. Claude Code, for one, refuses answers of more than 25,000. */
 const MAX_LENGTH = 30_000;
 const CARDINALITY = { "1 : N": "N:1", "1 : 1": "1:1", "N : M": "N:M" } as const;
 
-/** Texts of a project come from anywhere, so they must not look like lines of this description. */
-const oneLine = (text: string) => normalizeSingleLineText(text).trim();
 const quoted = (text: string | undefined) => (text ? ` "${oneLine(text)}"` : "");
-
-/** `items` as far as they are shorter than `maxLength`, and how many are left. */
-export function listUpTo(items: readonly string[], maxLength = 2_000, separator = ", "): string {
-  let length = 0;
-  const count = items.findIndex((item) => (length += item.length + separator.length) > maxLength);
-  if (count === -1) return items.join(separator);
-  const shown = items.slice(0, Math.max(1, count));
-  const rest = items.length - shown.length;
-  return [...shown, ...(rest > 0 ? [`and ${rest} more`] : [])].join(separator);
-}
 
 /** The project as text that takes few tokens and still says everything an SQL file does. */
 export class SchemaDescription {
@@ -55,13 +43,14 @@ export class SchemaDescription {
       const { childEntityId, childColumnId, parentEntityId, parentColumnId, label } = getRelationFlow(relation, schema);
       const [child, parent] = [JSON.stringify([childEntityId, childColumnId]), JSON.stringify([parentEntityId, parentColumnId])];
       const parentName = `${this.#tableNames.get(parentEntityId)}.${columnNames.get(parent)}`;
-      const details = [CARDINALITY[label], ...describeActions(relation), ...(isSuggestion(relation) ? ["suggestion, not confirmed"] : [])];
+      const status = isSuggestion(relation) ? ["suggestion, not confirmed"] : [];
+      const details = [CARDINALITY[label], ...describeActions(relation), ...status];
       add(this.#references, child, `-> ${parentName} (${details.join(", ")})`);
-      add(this.#referrers, parentEntityId, `${this.#tableNames.get(childEntityId)}.${columnNames.get(child)} -> ${columnNames.get(parent)}`);
+      add(this.#referrers, parentEntityId, `${this.#tableNames.get(childEntityId)}.${columnNames.get(child)} -> ${columnNames.get(parent)}${status.map((text) => ` (${text})`).join("")}`);
     }
   }
 
-  /** Which tables an answer is about. All of them without a choice. */
+  /** The tables with these names and those near them, or the ones of a domain. */
   select({ tables, domain, depth = 0 }: { tables?: readonly string[]; domain?: string; depth?: number }): Entity[] {
     const ids = new Set<string>();
     for (const name of tables ?? []) {
@@ -74,7 +63,7 @@ export class SchemaDescription {
       if (!group) throw new Error(`There is no domain "${domain}". ${suggestNames(domain, this.#groups.map(({ domain: { label } }) => label), "read_schema without a choice shows all.")}`);
       group.entities.forEach(({ id }) => ids.add(id));
     }
-    return tables || domain !== undefined ? this.#schema.entities.filter(({ id }) => ids.has(id)) : this.#schema.entities;
+    return this.#schema.entities.filter(({ id }) => ids.has(id));
   }
 
   describeTables(tables: readonly Entity[], maxLength = MAX_LENGTH): string {
@@ -91,36 +80,47 @@ export class SchemaDescription {
     return blocks.join("\n\n");
   }
 
-  /** Everything if that is short enough, or else the names of the tables by domain. */
+  /** Everything if that is short enough, or else the names of the tables by domain, with their comments if there is room. */
   describeAll(): string {
     const { entities } = this.#schema;
     if (entities.length === 0) return "The project has no tables yet.";
     const full = entities.map((table) => this.#describeTable(table)).join("\n\n");
     if (full.length <= MAX_LENGTH) return full;
-    const maxLength = Math.max(200, Math.floor(MAX_LENGTH / this.#groups.length));
-    return [
+    const listTables = (nameTable: (table: Entity) => string, maxLength: number) => [
       "The project is too large to show at once. These are its tables by domain. Read the ones you need with `tables` or `domain`, or find them with search_schema.",
-      ...this.#groups.map(({ domain, entities: tables }) =>
-        `${domain.label} (${tables.length}): ${listUpTo(tables.map(({ id }) => this.#tableNames.get(id)!), maxLength)}`),
+      ...this.#groups.map(({ domain, entities: tables }) => `${oneLine(domain.label)} (${tables.length}): ${listUpTo(tables.map(nameTable), maxLength)}`),
     ].join("\n\n");
+    const nameOf = ({ id }: Entity) => this.#tableNames.get(id)!;
+    const withComments = listTables((table) => nameOf(table) + quoted(table.comment), Infinity);
+    return withComments.length <= MAX_LENGTH ? withComments : listTables(nameOf, Math.max(200, Math.floor(MAX_LENGTH / this.#groups.length)));
   }
 
-  /** Tables and columns whose name, comment or type has all the words. */
-  search(query: string): string[] {
-    const words = query.normalize("NFC").toLowerCase().split(/\s+/).filter(Boolean);
-    const matches = (...texts: Array<string | undefined>) => {
-      const text = texts.join(" ").normalize("NFC").toLowerCase();
-      return words.every((word) => text.includes(word));
-    };
-    return this.#schema.entities.flatMap((table) => {
+  /**
+   * Tables and columns whose name, comment or type has all the words. For a column
+   * some of them can stand in its table, as in "orders status" or "orders.status".
+   */
+  search(query: string): string {
+    const normalize = (...texts: Array<string | undefined>) => texts.join(" ").normalize("NFC").toLowerCase();
+    const words = normalize(query).split(/[\s.]+/).filter(Boolean);
+    const found = this.#schema.entities.flatMap((table) => {
       const name = this.#tableNames.get(table.id)!;
+      const tableText = normalize(table.name, table.comment);
+      const missing = words.filter((word) => !tableText.includes(word));
+      const columns = table.columns.filter((column) => {
+        const text = normalize(column.name, column.comment, column.type);
+        return missing.every((word) => text.includes(word)) && words.some((word) => text.includes(word));
+      });
       return [
-        ...(matches(table.name, table.comment) ? [`${name}${quoted(table.comment)} (table, ${table.columns.length} columns)`] : []),
-        ...table.columns
-          .filter((column) => matches(column.name, column.comment, column.type))
-          .map((column) => `${name}.${this.#describeColumn(table, column)}`),
+        ...(missing.length === 0 ? [`${name}${quoted(table.comment)} (table, ${countOf(table.columns.length, "column")})`] : []),
+        ...columns.map((column) => `${name}.${this.#describeColumn(table, column)}`),
       ];
     });
+    if (found.length === 0) return `Nothing contains "${query}".`;
+    const shown = takeUpTo(found, MAX_LENGTH);
+    const title = shown.length < found.length
+      ? `${found.length} found. These are the first ${shown.length}. Add a word, such as a part of the table name, to see the others:`
+      : `${found.length} found:`;
+    return [title, ...shown].join("\n");
   }
 
   #describeTable(table: Entity): string {
@@ -151,10 +151,6 @@ export class SchemaDescription {
 
 function describeActions({ onDelete, onUpdate }: Relation): string[] {
   return [...(onDelete ? [`ON DELETE ${onDelete}`] : []), ...(onUpdate ? [`ON UPDATE ${onUpdate}`] : [])];
-}
-
-export function countOf(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** Where a person sees the project, or one table of it. */

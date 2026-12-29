@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createColumn, createEntity, createRelation, createSchema } from "../../../client/src/core/model/factory";
 import type { ERDSchema } from "../../../client/src/core/model/types";
-import { linkTo, listUpTo, SchemaDescription } from "../describe";
+import { linkTo, SchemaDescription } from "../describe";
 import { suggestNames } from "../names";
+import { listUpTo } from "../text";
 
 function createLargeSchema(count: number): ERDSchema {
   const entities = Array.from({ length: count }, (_, index) => createEntity({
@@ -38,7 +39,7 @@ describe("SchemaDescription", () => {
     assert.deepEqual(names({ tables: ["user_table_4"] }), ["user_table_4"]);
     assert.deepEqual(names({ tables: ["user_table_4"], depth: 1 }), ["order_table_3", "user_table_4", "order_table_5"]);
     assert.deepEqual(names({ domain: "order" }), names({ domain: "주문/결제" }));
-    assert.equal(names({}).length, 9);
+    assert.deepEqual(names({}), []);
     assert.throws(() => names({ domain: "주문" }), /There is no domain "주문"\. Similar names: 주문\/결제\./);
   });
 
@@ -50,6 +51,15 @@ describe("SchemaDescription", () => {
     });
     const text = new SchemaDescription({ ...createSchema({ name: "x" }), entities: [entity] }).describeAll();
     assert.equal(text.split(/[\r\n\u2028]/).length, 2);
+    const hidden = createEntity({ name: "no\u200Btes\u{E0041}", columns: [createColumn({ name: "id", type: "int", comment: "\u202Eabc" })] });
+    assert.doesNotMatch(new SchemaDescription({ ...createSchema({ name: "x" }), entities: [hidden] }).describeAll(), /[\u200B\u202E\u{E0041}]/u);
+  });
+
+  it("says how many matches it does not show", () => {
+    const [title, ...shown] = new SchemaDescription(createLargeSchema(2_000)).search("column").split("\n");
+    assert.match(title, /^20000 found\. These are the first \d+\. Add a word/);
+    assert.equal(title.match(/first (\d+)/)?.[1], String(shown.length));
+    assert.ok(shown.join("\n").length <= 30_000);
   });
 
   it("searches names, comments and types for all words", () => {
@@ -58,11 +68,17 @@ describe("SchemaDescription", () => {
       comment: "주문",
       columns: [createColumn({ name: "status", type: "varchar(20)", comment: "주문 상태" }), createColumn({ name: "paid_at", type: "timestamptz" })],
     });
-    const search = (query: string) => new SchemaDescription({ ...createSchema({ name: "x" }), entities: [entity] }).search(query);
-    assert.deepEqual(search("주문"), ['orders "주문" (table, 2 columns)', 'orders.status varchar(20) "주문 상태"']);
-    assert.deepEqual(search("상태 STATUS"), ['orders.status varchar(20) "주문 상태"']);
-    assert.deepEqual(search("timestamp"), ["orders.paid_at timestamptz"]);
-    assert.deepEqual(search("refund"), []);
+    const description = new SchemaDescription({ ...createSchema({ name: "x" }), entities: [entity] });
+    const search = (query: string) => description.search(query).split("\n");
+    assert.deepEqual(search("주문"), ["2 found:", 'orders "주문" (table, 2 columns)', 'orders.status varchar(20) "주문 상태"']);
+    assert.deepEqual(search("상태 STATUS"), ["1 found:", 'orders.status varchar(20) "주문 상태"']);
+    assert.deepEqual(search("timestamp"), ["1 found:", "orders.paid_at timestamptz"]);
+    assert.deepEqual(search("refund"), ['Nothing contains "refund".']);
+    // The way people and AIs name a column.
+    for (const query of ["orders status", "orders.status", "status 주문"]) {
+      assert.deepEqual(search(query), ["1 found:", 'orders.status varchar(20) "주문 상태"'], query);
+    }
+    assert.deepEqual(search("orders refund"), ['Nothing contains "orders refund".']);
   });
 });
 

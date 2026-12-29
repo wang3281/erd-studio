@@ -1,15 +1,6 @@
-import { dropSettledGuesses, getColumnPair, isGuess } from "../model/graph";
-import type { Column, Entity, ERDSchema, Relation } from "../model/types";
+import { dropSettledGuesses, getColumnPair, getTablesById, isGuess } from "../model/graph";
+import type { Entity, ERDSchema, Relation } from "../model/types";
 
-/**
- * Brings together two versions of a project that were both made from `base`, such
- * as one with unsaved changes and one that somebody else saved in the meantime.
- *
- * Tables, columns and relations are followed by id, and every property of them on
- * its own. Where both sides changed the same property, `mine` wins. What one side
- * deleted is gone unless the other side changed it, so no work is lost without a
- * word. Where a table stands does not count as a change of it.
- */
 type Content = Pick<ERDSchema, "entities" | "relations">;
 
 /** The size of a card follows from its content. */
@@ -48,12 +39,13 @@ function mergeItem<T extends object>(base: T, mine: T, theirs: T, merge: (base: 
   return merge(base, mine, theirs);
 }
 
-function mergeColumns(base: Column[], mine: Column[], theirs: Column[]): Column[] {
-  return mergeList(base, mine, theirs, mergeProperties);
+function mergeEntities(base: Entity, mine: Entity, theirs: Entity): Entity {
+  return { ...mergeProperties(base, mine, theirs), columns: mergeList(base.columns, mine.columns, theirs.columns, mergeProperties) };
 }
 
-function mergeEntities(base: Entity, mine: Entity, theirs: Entity): Entity {
-  return { ...mergeProperties(base, mine, theirs), columns: mergeColumns(base.columns, mine.columns, theirs.columns) };
+/** `list`, but as the same object as `mine` if it holds the same items, so that they are not drawn again. */
+function keepIfSame<T>(list: T[], mine: T[]): T[] {
+  return list.length === mine.length && list.every((item, index) => item === mine[index]) ? mine : list;
 }
 
 function hasOrderOf(list: readonly { id: string }[], base: readonly { id: string }[]): boolean {
@@ -69,6 +61,8 @@ function mergeList<T extends { id: string }>(
   theirs: T[],
   merge: (base: T, mine: T, theirs: T) => T,
 ): T[] {
+  // Saves most of the time when a change goes into every step of a long history.
+  if (theirs === base) return mine;
   const byId = (list: T[]) => new Map(list.map((item) => [item.id, item]));
   const [inBase, inMine, inTheirs] = [byId(base), byId(mine), byId(theirs)];
   const merged = new Map<string, T>();
@@ -99,34 +93,57 @@ function mergeList<T extends { id: string }>(
     const item = merged.get(id);
     if (item) list.push(item, ...(following.get(id) ?? []));
   }
-  return list.length === mine.length && list.every((item, index) => item === mine[index]) ? mine : list;
+  return keepIfSame(list, mine);
+}
+
+/** Whether both columns that a relation joins are there. */
+function createEndsCheck(entities: readonly Entity[]): (relation: Relation) => boolean {
+  const tables = getTablesById(entities);
+  const hasColumn = (tableId: string, columnId: string) => tables.get(tableId)?.columns.some(({ id }) => id === columnId) ?? false;
+  return ({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }) =>
+    hasColumn(sourceEntityId, sourceColumnId) && hasColumn(targetEntityId, targetColumnId);
+}
+
+/** With the relations that a side lost only because it deleted their table or column, which the other side may keep. */
+function withLostRelations({ entities, relations }: Content, base: Relation[]): Relation[] {
+  const hasEnds = createEndsCheck(entities);
+  const lost = base.filter((relation) => !hasEnds(relation));
+  return lost.length > 0 ? [...relations, ...lost] : relations;
 }
 
 /** Leaves out the relations whose ends are gone, and mine where both sides drew the same one. */
 function cleanRelations(relations: Relation[], entities: Entity[], base: Relation[], theirs: Relation[]): Relation[] {
-  const columns = new Map(entities.map((entity) => [entity.id, new Set(entity.columns.map(({ id }) => id))]));
+  const hasEnds = createEndsCheck(entities);
   const known = new Set([...base, ...theirs].map(({ id }) => id));
-  const drawnByThem = new Set(theirs.filter((relation) => !isGuess(relation)).map(getColumnPair));
-  const kept = dropSettledGuesses(relations.filter((relation) =>
-    columns.get(relation.sourceEntityId)?.has(relation.sourceColumnId) &&
-    columns.get(relation.targetEntityId)?.has(relation.targetColumnId) &&
-    (known.has(relation.id) || !drawnByThem.has(getColumnPair(relation)))));
-  return kept.length === relations.length ? relations : kept;
+  const isAnyNew = relations.some(({ id }) => !known.has(id));
+  const drawnByThem = new Set(isAnyNew ? theirs.filter((relation) => !isGuess(relation)).map(getColumnPair) : []);
+  return dropSettledGuesses(relations.filter((relation) =>
+    hasEnds(relation) && (known.has(relation.id) || !drawnByThem.has(getColumnPair(relation)))));
 }
 
-/** `mine` with the changes that lead from `base` to `theirs`. Lists without a change stay the same objects. */
+/**
+ * Brings together two versions of a project that were both made from `base`, such
+ * as one with unsaved changes and one that somebody else saved in the meantime.
+ *
+ * Tables, columns and relations are followed by id, and every property of them on
+ * its own. Where both sides changed the same property, `mine` wins. What one side
+ * deleted is gone unless the other side changed it, so no work is lost without a
+ * word. Where a table stands does not count as a change of it. Lists without a
+ * change stay the same objects.
+ */
 export function mergeChanges(base: Content, mine: ERDSchema, theirs: Content): ERDSchema {
   const entities = mergeList(base.entities, mine.entities, theirs.entities, mergeEntities);
   const relations = cleanRelations(
-    mergeList(base.relations, mine.relations, theirs.relations, mergeProperties),
+    mergeList(base.relations, withLostRelations(mine, base.relations), withLostRelations(theirs, base.relations), mergeProperties),
     entities,
     base.relations,
     theirs.relations,
   );
-  return { ...mine, entities, relations };
+  return { ...mine, entities, relations: keepIfSame(relations, mine.relations) };
 }
 
-export function hasSameContent(a: Content, b: Content): boolean {
+/** Whether two versions hold the same values. The size of a card and the camera do not count. */
+export function hasEqualValues(a: Content, b: Content): boolean {
   return a.entities.length === b.entities.length &&
     a.entities.every((entity, index) => isEqual(entity, b.entities[index], MEASURED)) &&
     isEqual(a.relations, b.relations);

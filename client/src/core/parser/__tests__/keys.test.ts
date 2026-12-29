@@ -226,6 +226,8 @@ describe("tables of the same name in several schemas", () => {
     expect(unreadKeys.map(({ key }) => key)).toEqual(["primary", "unique", "foreign"]);
     expect(links("CREATE TABLE a.t (id INT); CREATE TABLE b.t (id INT); COMMENT ON TABLE t IS 'x'; COMMENT ON COLUMN t.id IS 'y';").messages)
       .toEqual(["TABLE", "COLUMN"].map((kind) => `COMMENT ON ${kind} t: tables in several schemas have this name - skipped`));
+    expect(links("CREATE TABLE a (id INT); COMMENT ON TABLE t IS 'x'; COMMENT ON COLUMN t.id IS 'y';").messages)
+      .toEqual(["TABLE", "COLUMN"].map((kind) => `COMMENT ON ${kind} t: this DDL does not create the table - skipped`));
   });
 
   it.each(["public", "dbo"])("reads a name without a schema as the table in %s", (schema) => {

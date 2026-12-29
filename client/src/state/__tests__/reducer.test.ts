@@ -98,6 +98,36 @@ describe("changes that somebody else saved", () => {
     expect(merged.history).toBe(edited.history);
     expect(merged.schema).toBe(edited.schema);
   });
+
+  it("leave the undone steps in place, which keep them when they are redone", () => {
+    const edited = history(opened, { type: "ADD_COLUMN", entityId: users.id, column: createColumn({ name: "mine", type: "INT" }) });
+    const merged = merge(history(edited, { type: "UNDO" }), (schema) => {
+      schema.entities[0].columns.push(createColumn({ name: "theirs", type: "INT" }));
+    });
+    const redone = table(history(merged, { type: "REDO" }), users.id)!;
+    expect(redone.columns.map(({ name }) => name).sort()).toEqual(["mine", "theirs", "users_id"]);
+    expect(redone.height).toBeGreaterThan(table(edited, users.id)!.height);
+  });
+
+  it("are no step to undo if they only move tables, which happens without a message", () => {
+    const edited = history(opened, { type: "UPDATE_ENTITY", entityId: users.id, changes: { comment: "Mine" } });
+    const merged = merge(edited, (schema) => { schema.entities[1].position = { x: 900, y: 300 }; });
+    const undone = history(merged, { type: "UNDO" });
+    expect(table(undone, users.id)?.comment).toBeUndefined();
+    expect(table(undone, orders.id)?.position).toEqual({ x: 900, y: 300 });
+  });
+
+  it("build on the version that was saved here last", () => {
+    const comment = (state: AppState, text: string) => history(state, { type: "UPDATE_ENTITY", entityId: users.id, changes: { comment: text } });
+    const save = (state: AppState, saved: AppState) => history(state, { type: "MARK_SAVED", savedSchema: saved.schema });
+    const edited = comment(opened, "Saved");
+    const overwritten = merge(save(edited, edited), (schema) => { schema.entities[0].comment = "Theirs"; });
+    expect(table(overwritten, users.id)?.comment).toBe("Theirs");
+    // What was typed while the save was on its way is not saved yet.
+    const typing = merge(save(comment(edited, "Typing"), edited), (schema) => { schema.entities[0].comment = "Saved"; });
+    expect(table(typing, users.id)?.comment).toBe("Typing");
+    expect(typing.persistence.dirty).toBe(true);
+  });
 });
 
 describe("view state", () => {

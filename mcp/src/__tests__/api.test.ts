@@ -95,9 +95,18 @@ it("says what to do when nothing or something else answers", async () => {
     assert.match(await (await connect(url)).fail("list_projects"), /unexpected answer \(200\)\. Is the ERD Studio server running/);
   });
   assert.match(await (await connect(address!)).fail("list_projects"), /does not answer at .* \(ECONNREFUSED\)\. Start its server and its app/);
+});
 
-  await withServer((_, res) => res.writeHead(302, { Location: "http://127.0.0.1:1/" }).end(), async (url) => {
-    assert.match(await (await connect(url)).fail("list_projects"), /does not answer at/);
+it("does not follow a redirect, which could take the password to somebody else", async () => {
+  await withServer((_, res) => res.end('{"ok":true,"projects":[]}'), async (elsewhere, received) => {
+    await withServer((req, res) => {
+      if (req.url === "/api/auth/login") res.writeHead(307, { Location: new URL("/login", elsewhere).href }).end();
+      else res.writeHead(401).end('{"ok":false}');
+    }, async (url, requests) => {
+      assert.match(await (await connect(url)).fail("list_projects"), /does not answer at/);
+      assert.deepEqual(requests, ["GET /api/projects", "POST /api/auth/login"]);
+      assert.deepEqual(received, []);
+    });
   });
 });
 
@@ -111,6 +120,6 @@ it("gives up when others keep saving, without overwriting them", async () => {
   }, async (url, requests) => {
     const { fail } = await connect(url);
     assert.match(await fail("edit_schema", { project: "x", operations: [{ op: "add_table", table: "a" }] }), /nothing was changed/);
-    assert.equal(requests.filter((request) => request.startsWith("PUT")).length, 4);
+    assert.equal(requests.filter((request) => request.startsWith("PUT")).length, 10);
   });
 });

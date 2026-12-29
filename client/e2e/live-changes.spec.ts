@@ -159,3 +159,14 @@ test("a table that only moved elsewhere moves here without a message", async ({ 
   await expect(toast).toHaveCount(0);
   await expect(statusbar).toContainText("Saved");
 });
+
+test("unsaved changes are saved by themselves, together with what somebody else saved", async ({ page }) => {
+  await page.clock.install();
+  const { project, saveElsewhere, statusbar, names, comment } = await openProject(page);
+  await comment("users", "Mine");
+  saveElsewhere((tables) => tables.push(table("coupons", 800)));
+  await page.clock.runFor(31_000);
+  await expect(statusbar).toContainText("Saved");
+  expect(names()).toEqual(["users", "orders", "coupons"]);
+  expect(project.schema.entities[0].comment).toBe("Mine");
+});

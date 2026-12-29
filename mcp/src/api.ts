@@ -1,13 +1,14 @@
-import { hasSameContent, mergeChanges } from "../../client/src/core/merge/threeWay";
+import { hasEqualValues, mergeChanges } from "../../client/src/core/merge/threeWay";
 import type { ERDSchema } from "../../client/src/core/model/types";
+import { PROJECT_NAME_RE } from "../../client/src/core/share/linkText";
 import { getSizeProblem, readStoredSchema } from "../../client/src/core/storage/index";
 import type { Config } from "./config";
 import { suggestNames } from "./names";
 
 const TIMEOUT_MS = 30_000;
-const MAX_SAVE_ATTEMPTS = 4;
-/** The same rule as NAME_RE of the server, except for names that a URL takes for a folder. */
-const PROJECT_NAME_RE = /^(?!\.{1,2}$)[\w가-힣 .,_\-()[\]]{1,120}$/u;
+const MAX_SAVE_ATTEMPTS = 10;
+/** A URL takes "." and ".." for a folder. */
+const isProjectName = (name: string) => PROJECT_NAME_RE.test(name) && !/^\.{1,2}$/.test(name);
 
 export interface ProjectMeta {
   name: string;
@@ -55,7 +56,7 @@ export class ErdApi {
   }
 
   async createProject(schema: ERDSchema): Promise<void> {
-    if (!PROJECT_NAME_RE.test(schema.name)) {
+    if (!isProjectName(schema.name)) {
       throw new Error("A project name has 1 to 120 characters: letters, digits, Hangul, spaces and . , _ - ( ) [ ]");
     }
     if (!await this.#save(schema, { "If-None-Match": "*" })) {
@@ -71,7 +72,7 @@ export class ErdApi {
     for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt += 1) {
       const { schema: before, etag } = await this.#load(name);
       const after = change(before);
-      if (hasSameContent(before, after)) return { before, after: before, isSaved: false };
+      if (hasEqualValues(before, after)) return { before, after: before, isSaved: false };
       if (await this.#save(after, { "If-Match": etag })) return { before, after, isSaved: true };
     }
     throw new Error(`Others keep saving "${name}" at the same time, so nothing was changed. Try again in a moment.`);
@@ -79,7 +80,7 @@ export class ErdApi {
 
   async #load(name: string): Promise<StoredProject> {
     const known = this.#latest?.name === name ? this.#latest : null;
-    const res = PROJECT_NAME_RE.test(name)
+    const res = isProjectName(name)
       ? await this.#request(toPath(name), { headers: known ? { "If-None-Match": known.etag } : {} })
       : null;
     if (known && res?.status === 304) return known;

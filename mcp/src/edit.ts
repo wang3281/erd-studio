@@ -4,22 +4,24 @@ import { layoutByDomain } from "../../client/src/core/layout/domain";
 import { isSuggestion, normName } from "../../client/src/core/merge/diff";
 import { MAX_DOMAIN_LENGTH } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation } from "../../client/src/core/model/factory";
-import { getColumnPair, getRelationFlow } from "../../client/src/core/model/graph";
+import { getColumnPair, getRelationFlow, type RelationFlow } from "../../client/src/core/model/graph";
 import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import {
   REFERENTIAL_ACTIONS, type Column, type Entity, type ERDSchema, type Relation,
 } from "../../client/src/core/model/types";
-import { suggestNames } from "./names";
+import { createRelationNaming, suggestNames } from "./names";
 import { placeNewTables } from "./placement";
+import { oneLine } from "./text";
 
-const name = z.string().trim().min(1).max(128).regex(/^\P{Cc}*$/u, "must be one line");
+const name = z.string().trim().min(1).max(128).regex(/^[^\x00-\x1f\x7f-\x9f]*$/, "must be one line");
 const text = z.string().max(2_000);
-const action = z.enum(["", ...REFERENTIAL_ACTIONS]);
+/** Some AI clients refuse a list of choices with an empty one. */
+const action = z.enum(["NONE", ...REFERENTIAL_ACTIONS]).describe("NONE removes it").transform((value) => (value === "NONE" ? "" : value));
 
 const columnFields = {
   type: name.describe("SQL type as it should appear in the DDL, such as varchar(255)"),
-  nullable: z.boolean(),
+  nullable: z.boolean().describe("Default for a new column: true, except in the primary key"),
   primary_key: z.boolean(),
   unique: z.boolean(),
   auto_increment: z.boolean(),
@@ -48,7 +50,8 @@ export const operationSchema = z.strictObject({
   domain: z.string().trim().max(MAX_DOMAIN_LENGTH)
     .describe("Business domain that groups tables. An empty text lets the app derive it from the name").optional(),
   color: z.string().regex(/^(#[0-9a-fA-F]{6})?$/, "must be like #1d4ed8, or empty").describe("Header color of a table, #rrggbb").optional(),
-  status: z.enum(["", "new", "existing", "modified", "deprecated"]).describe("Badge of a table").optional(),
+  status: z.enum(["none", "new", "existing", "modified", "deprecated"]).describe("Badge of a table. none removes it")
+    .transform((value) => (value === "none" ? "" : value)).optional(),
   columns: z.array(newColumn).max(500).describe("add_table: its columns in order").optional(),
   type: type.optional(),
   ...z.object(columnMarks).partial().shape,
@@ -164,6 +167,29 @@ interface RelationEnds {
   parentColumn: Column;
 }
 
+/** Which column refers to which. */
+type Reference = Omit<RelationFlow, "label">;
+
+const isSameReference = (a: Reference, b: Reference) => a.childEntityId === b.childEntityId && a.childColumnId === b.childColumnId;
+
+/**
+ * For a 1:1 relation that was drawn by hand, the marks of its columns decide which
+ * end is the child. Where they would say the opposite of `reference`, the relation
+ * is stored like a foreign key from SQL, which always starts at the child.
+ */
+function keepDirection(relation: Relation, reference: Reference, schema: ERDSchema): Relation {
+  if (isSameReference(getRelationFlow(relation, schema), reference)) return relation;
+  return { ...relation, ...toEnds(reference), source: "ddl" };
+}
+
+const toEnds = ({ childEntityId, childColumnId, parentEntityId, parentColumnId }: Reference) => ({
+  sourceEntityId: childEntityId, sourceColumnId: childColumnId, targetEntityId: parentEntityId, targetColumnId: parentColumnId,
+});
+
+const toReference = ({ child, childColumn, parent, parentColumn }: RelationEnds): Reference => ({
+  childEntityId: child.id, childColumnId: childColumn.id, parentEntityId: parent.id, parentColumnId: parentColumn.id,
+});
+
 /** Applies operations one after another to a copy of a project. */
 class Editor {
   /** What happened beyond the words of the operations. */
@@ -205,10 +231,13 @@ class Editor {
 
   #replaceTable(table: Entity): void {
     const measured = recalcEntityDimensions(table);
-    this.#schema = {
-      ...this.#schema,
-      entities: this.#schema.entities.map((entity) => (entity.id === table.id ? measured : entity)),
-    };
+    const before = this.#schema;
+    const after = { ...before, entities: before.entities.map((entity) => (entity.id === table.id ? measured : entity)) };
+    // Another key of the table must not turn a relation that nobody asked to change.
+    const relations = before.relations.map((relation) =>
+      (relation.cardinality === "1:1" ? keepDirection(relation, getRelationFlow(relation, before), after) : relation));
+    const isSame = relations.every((relation, index) => relation === before.relations[index]);
+    this.#schema = isSame ? after : { ...after, relations };
   }
 
   #addTable({ table: tableName, comment, domain, color, status, columns: definitions = [] }: Operation): void {
@@ -328,58 +357,50 @@ class Editor {
     }
     // A suggestion of the app between the same columns is confirmed by this.
     this.#removeRelations(known);
-    this.#connect(ends, {
+    const reference = toReference(ends);
+    this.#insertRelation(createRelation({
+      ...toEnds(reference),
+      source: "manual",
       cardinality: operation.cardinality ?? "N:1",
       onDelete: operation.on_delete || undefined,
       onUpdate: operation.on_update || undefined,
-    });
+    }), reference);
   }
 
-  #connect(
-    { child, childColumn, parent, parentColumn }: RelationEnds,
-    definition: Pick<Relation, "cardinality" | "onDelete" | "onUpdate">,
-  ): void {
-    const relation = createRelation({
-      sourceEntityId: child.id,
-      sourceColumnId: childColumn.id,
-      targetEntityId: parent.id,
-      targetColumnId: parentColumn.id,
-      source: "manual",
-      ...definition,
-    });
-    this.#schema = { ...this.#schema, relations: [...this.#schema.relations, relation] };
-    if (definition.cardinality !== "N:M") this.#markForeignKey(child.id, childColumn.id, true);
+  #insertRelation(relation: Relation, reference: Reference, index = this.#schema.relations.length): void {
+    if (relation.cardinality !== "N:M") this.#markForeignKey(reference.childEntityId, reference.childColumnId, true);
+    const relations = [...this.#schema.relations];
+    relations.splice(index, 0, keepDirection(relation, reference, this.#schema));
+    this.#schema = { ...this.#schema, relations };
   }
 
   #updateRelation(operation: Operation): void {
     const relations = this.#findRelations(operation);
     const { cardinality, on_delete, on_update } = operation;
-    const toActions = ({ onDelete, onUpdate }: Relation) => ({
-      onDelete: on_delete === undefined ? onDelete : on_delete || undefined,
-      onUpdate: on_update === undefined ? onUpdate : on_update || undefined,
-    });
-    if (cardinality !== undefined) {
-      this.#removeRelations(relations);
-      this.#connect(this.#findEnds(operation), { cardinality, ...toActions(relations[0]) });
-      return;
-    }
-    this.#schema = {
-      ...this.#schema,
-      relations: this.#schema.relations.map((relation) => (relations.includes(relation)
-        ? { ...relation, ...toActions(relation), source: isSuggestion(relation) ? "manual" : relation.source }
-        : relation)),
+    const [first] = relations;
+    // It stays the same relation, so that it can be merged with what somebody else changes in it.
+    const changed: Relation = {
+      ...first,
+      source: isSuggestion(first) ? "manual" : first.source,
+      onDelete: on_delete === undefined ? first.onDelete : on_delete || undefined,
+      onUpdate: on_update === undefined ? first.onUpdate : on_update || undefined,
     };
+    const flow = getRelationFlow(first, this.#schema);
+    const reference = toReference(this.#findEnds(operation));
+    const turned: Relation = { ...changed, ...toEnds(reference), cardinality: cardinality ?? first.cardinality };
+    const isAsAsked = cardinality === undefined ||
+      (isSameReference(flow, reference) && flow.label === getRelationFlow(turned, this.#schema).label);
+    const index = this.#schema.relations.indexOf(first);
+    this.#removeRelations(relations);
+    if (isAsAsked) this.#insertRelation(changed, flow, index);
+    else this.#insertRelation(turned, reference, index);
   }
 
   #removeRelations(relations: readonly Relation[], reason?: string): void {
     const flows = relations.map((relation) => getRelationFlow(relation, this.#schema));
     if (reason) {
-      const { nameOf } = createTableNaming(this.#schema.entities);
-      const columnName = (entityId: string, columnId: string) => this.#schema.entities
-        .find(({ id }) => id === entityId)?.columns.find(({ id }) => id === columnId)?.name;
-      for (const { childEntityId, childColumnId, parentEntityId, parentColumnId } of flows) {
-        this.notes.push(`The relation ${nameOf(childEntityId)}.${columnName(childEntityId, childColumnId)} -> ${nameOf(parentEntityId)}.${columnName(parentEntityId, parentColumnId)} went with ${reason}.`);
-      }
+      const toName = createRelationNaming(this.#schema);
+      this.notes.push(...relations.map((relation) => `The relation ${toName(relation)} went with ${reason}.`));
     }
     this.#schema = { ...this.#schema, relations: this.#schema.relations.filter((relation) => !relations.includes(relation)) };
     // A suggestion does not mark its column, so the mark of such a column has another reason.
@@ -408,7 +429,7 @@ export function applyOperations(schema: ERDSchema, operations: readonly Operatio
       editor.apply(operation);
     } catch (err) {
       const target = [operation.table, operation.column].filter(Boolean).join(".");
-      throw new Error(`Nothing was saved. operations[${index}] (${[operation.op, target].filter(Boolean).join(" ")}): ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Nothing was saved. operations[${index}] (${[operation.op, target].filter(Boolean).join(" ")}): ${oneLine(err instanceof Error ? err.message : String(err))}`);
     }
   });
   return { schema: editor.finish(), notes: editor.notes };

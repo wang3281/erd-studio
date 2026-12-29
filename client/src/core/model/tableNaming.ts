@@ -11,6 +11,7 @@ export function createTableNaming(entities: readonly Entity[]) {
     if (same) same.push(entity);
     else byName.set(entity.name, [entity]);
   }
+  const normalize = (name: string) => name.normalize("NFC").toLowerCase();
   return {
     nameOf: (id: string): string | undefined => {
       const entity = entities.find((candidate) => candidate.id === id);
@@ -22,7 +23,7 @@ export function createTableNaming(entities: readonly Entity[]) {
       if (exact) return exact;
       const numbered = /^(.+)~(\d{1,4})$/.exec(name);
       return (numbered && byName.get(numbered[1])?.[Number(numbered[2]) - 1])
-        ?? entities.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+        ?? entities.find((candidate) => normalize(candidate.name) === normalize(name));
     },
   };
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createColumn, createEntity, createRelation, createSchema } from "../../model/factory";
 import type { Column, Entity, ERDSchema, Relation } from "../../model/types";
-import { hasSameContent, listTableChanges, mergeChanges } from "../threeWay";
+import { hasEqualValues, listTableChanges, mergeChanges } from "../threeWay";
 
 const column = (id: string, changes: Partial<Column> = {}): Column => ({ ...createColumn({ name: id, type: "BIGINT" }), id, ...changes });
 const table = (name: string, columns = [column(`${name}.id`)]): Entity => ({ ...createEntity({ name, columns }), id: name });
@@ -50,7 +50,7 @@ describe("mergeChanges", () => {
       schema.relations.push(relation("log", "logs.id", "users.id"));
     }));
     const merged = mergeChanges(base, base, theirs);
-    expect(hasSameContent(merged, theirs)).toBe(true);
+    expect(hasEqualValues(merged, theirs)).toBe(true);
     expect(find(merged, "orders")).toBe(find(base, "orders"));
     expect(merged.relations[0]).toBe(base.relations[0]);
   });
@@ -97,6 +97,20 @@ describe("mergeChanges", () => {
     expect(find(mergeChanges(base, edit(base, movesLogs), edit(base, withoutLogs)), "logs")).toBeUndefined();
     expect(columnIds(mergeChanges(base, edit(base, editsLogs), edit(base, withoutLogs)), "logs")).toEqual(["logs.id", "logs.at"]);
     expect(columnIds(mergeChanges(base, edit(base, withoutLogs), edit(base, editsLogs)), "logs")).toEqual(["logs.id", "logs.at"]);
+  });
+
+  it("keeps the relations of a table or column that one side deleted and the other side changed", () => {
+    const withoutOrders = edit(base, (schema) => { schema.entities.splice(1, 1); schema.relations = []; });
+    const withoutColumn = edit(base, (schema) => { find(schema, "orders").columns.pop(); schema.relations = []; });
+    const changed = edit(base, (schema) => { find(schema, "orders").columns[1].comment = "Buyer"; });
+    const onlyDeleted = edit(base, (schema) => { schema.relations = []; });
+    for (const deleted of [withoutOrders, withoutColumn]) {
+      expect(mergeChanges(base, changed, sent(deleted)).relations).toEqual(base.relations);
+      expect(mergeChanges(base, deleted, sent(changed)).relations).toEqual(base.relations);
+      expect(mergeChanges(base, deleted, sent(base)).relations).toBe(deleted.relations);
+    }
+    expect(mergeChanges(base, onlyDeleted, sent(changed)).relations).toEqual([]);
+    expect(mergeChanges(base, changed, sent(onlyDeleted)).relations).toEqual([]);
   });
 
   it("drops relations whose table or column is gone", () => {
@@ -162,13 +176,13 @@ describe("mergeChanges", () => {
       const mine = change(start, "m");
       const theirs = sent(change(start, "t"));
       const label = `round ${round}`;
-      expect(hasSameContent(mergeChanges(start, start, theirs), theirs), label).toBe(true);
+      expect(hasEqualValues(mergeChanges(start, start, theirs), theirs), label).toBe(true);
       expect(mergeChanges(start, mine, sent(start)).entities, label).toBe(mine.entities);
-      expect(hasSameContent(mergeChanges(start, mine, sent(mine)), mine), label).toBe(true);
+      expect(hasEqualValues(mergeChanges(start, mine, sent(mine)), mine), label).toBe(true);
 
       const merged = mergeChanges(start, mine, theirs);
       // Nothing is left to take over after a merge.
-      expect(hasSameContent(mergeChanges(theirs, merged, theirs), merged), label).toBe(true);
+      expect(hasEqualValues(mergeChanges(theirs, merged, theirs), merged), label).toBe(true);
       const ids = merged.entities.flatMap((entity) => [entity.id, ...entity.columns.map(({ id }) => id)]);
       expect(new Set(ids).size, label).toBe(ids.length);
       const columnsOf = new Map(merged.entities.map((entity) => [entity.id, entity.columns.map(({ id }) => id)]));
@@ -191,6 +205,13 @@ describe("mergeChanges", () => {
   });
 });
 
+describe("hasEqualValues", () => {
+  it("sees every edit, but not the size of a card", () => {
+    expect(hasEqualValues(base, sent(edit(base, (schema) => { schema.entities[0].width = 999; })))).toBe(true);
+    expect(hasEqualValues(base, sent(edit(base, (schema) => { schema.relations[0].onDelete = "CASCADE"; })))).toBe(false);
+  });
+});
+
 describe("listTableChanges", () => {
   const namesOf = ({ added, changed, removed }: ReturnType<typeof listTableChanges>) =>
     Object.fromEntries(Object.entries({ added, changed, removed }).map(([kind, tables]) => [kind, tables.map(({ name }) => name)]));
@@ -207,6 +228,6 @@ describe("listTableChanges", () => {
   it("leaves out what only moved", () => {
     const after = sent(edit(base, (schema) => { find(schema, "users").position = { x: 5, y: 5 }; }));
     expect(listTableChanges(base, after)).toEqual({ added: [], changed: [], removed: [] });
-    expect(hasSameContent(base, after)).toBe(false);
+    expect(hasEqualValues(base, after)).toBe(false);
   });
 });

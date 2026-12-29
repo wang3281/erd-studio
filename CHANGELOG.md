@@ -13,6 +13,7 @@ All notable changes will be documented in this file. The project follows Semanti
 
 - Saving a project that somebody else saved meanwhile merges both versions, table by table and field by field. It used to stop with "Save conflict". If both changed the same field, what is saved last stays.
 - `GET /api/projects/:name` answers `304` if `If-None-Match` names the current version. Such answers do not count towards the limit on anonymous reads.
+- DDL import says so when it skips a `COMMENT ON` for a table that the SQL does not create.
 
 ## 0.1.0-alpha.4 — 2026-12-29
 
