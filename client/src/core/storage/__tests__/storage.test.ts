@@ -394,19 +394,6 @@ describe("storage", () => {
     expect(sql).not.toContain("left out");
   });
 
-  it("importFromJSON drops a guess next to the relation that settled it", () => {
-    const { schema } = parseDDL("CREATE TABLE users (user_id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT);");
-    const [guess] = schema.relations;
-    const read = (relations: ERDSchema["relations"]) =>
-      importFromJSON(exportToJSON({ ...schema, relations })).schema.relations.map(({ id }) => id);
-    expect(read([guess])).toEqual([guess.id]);
-    const turned = createRelation({
-      source: "manual", cardinality: "1:N",
-      sourceEntityId: guess.targetEntityId, sourceColumnId: guess.targetColumnId, targetEntityId: guess.sourceEntityId, targetColumnId: guess.sourceColumnId,
-    });
-    expect(read([guess, turned])).toEqual([turned.id]);
-  });
-
   it("importFromJSON - invalid", () => {
     const result = importFromJSON("not json");
     expect(result.error).not.toBeNull();

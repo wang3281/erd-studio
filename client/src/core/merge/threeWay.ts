@@ -1,4 +1,4 @@
-import { dropSettledGuesses, getColumnPair, getTablesById, isGuess } from "../model/graph";
+import { findSettledGuesses, getColumnPair, getTablesById, isGuess } from "../model/graph";
 import type { Entity, ERDSchema, Relation } from "../model/types";
 
 type Content = Pick<ERDSchema, "entities" | "relations">;
@@ -111,14 +111,23 @@ function withLostRelations({ entities, relations }: Content, base: Relation[]): 
   return lost.length > 0 ? [...relations, ...lost] : relations;
 }
 
-/** Leaves out the relations whose ends are gone, and mine where both sides drew the same one. */
-function cleanRelations(relations: Relation[], entities: Entity[], base: Relation[], theirs: Relation[]): Relation[] {
+/**
+ * Leaves out the relations whose ends are gone, mine where both sides drew the same
+ * one, and the guesses of one side that the other has settled. A side can hold a
+ * guess next to the relation that settles it, from a file or an older version of
+ * the app. That stays, or else a merge would change what nobody has changed.
+ */
+function cleanRelations(relations: Relation[], entities: Entity[], base: Relation[], mine: Relation[], theirs: Relation[]): Relation[] {
   const hasEnds = createEndsCheck(entities);
   const known = new Set([...base, ...theirs].map(({ id }) => id));
   const isAnyNew = relations.some(({ id }) => !known.has(id));
   const drawnByThem = new Set(isAnyNew ? theirs.filter((relation) => !isGuess(relation)).map(getColumnPair) : []);
-  return dropSettledGuesses(relations.filter((relation) =>
-    hasEnds(relation) && (known.has(relation.id) || !drawnByThem.has(getColumnPair(relation)))));
+  const kept = relations.filter((relation) =>
+    hasEnds(relation) && (known.has(relation.id) || !drawnByThem.has(getColumnPair(relation))));
+  const settled = findSettledGuesses(kept);
+  if (settled.size === 0) return kept;
+  const settledBefore = new Set([mine, theirs].flatMap((side) => [...findSettledGuesses(side)].map(({ id }) => id)));
+  return kept.filter((relation) => !settled.has(relation) || settledBefore.has(relation.id));
 }
 
 /**
@@ -137,6 +146,7 @@ export function mergeChanges(base: Content, mine: ERDSchema, theirs: Content): E
     mergeList(base.relations, withLostRelations(mine, base.relations), withLostRelations(theirs, base.relations), mergeProperties),
     entities,
     base.relations,
+    mine.relations,
     theirs.relations,
   );
   return { ...mine, entities, relations: keepIfSame(relations, mine.relations) };

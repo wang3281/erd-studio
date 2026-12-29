@@ -44,11 +44,17 @@ export function getColumnPair({ sourceEntityId, sourceColumnId, targetEntityId, 
   return [JSON.stringify([sourceEntityId, sourceColumnId]), JSON.stringify([targetEntityId, targetColumnId])].sort().join();
 }
 
-/** Leaves out the guesses that a confirmed relation between the same two columns has settled. */
+/** The guesses that a confirmed relation between the same two columns has settled. */
+export function findSettledGuesses(relations: readonly Relation[]): ReadonlySet<Relation> {
+  const guesses = relations.filter(isGuess);
+  if (guesses.length === 0) return new Set();
+  const confirmed = new Set(relations.filter((relation) => !isGuess(relation)).map(getColumnPair));
+  return new Set(guesses.filter((guess) => confirmed.has(getColumnPair(guess))));
+}
+
 export function dropSettledGuesses(relations: readonly Relation[]): Relation[] {
-  if (!relations.some(isGuess)) return [...relations];
-  const settled = new Set(relations.filter((relation) => !isGuess(relation)).map(getColumnPair));
-  return relations.filter((relation) => !isGuess(relation) || !settled.has(getColumnPair(relation)));
+  const settled = findSettledGuesses(relations);
+  return relations.filter((relation) => !settled.has(relation));
 }
 
 const tablesById = new WeakMap<readonly Entity[], ReadonlyMap<string, Entity>>();

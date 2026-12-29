@@ -1,6 +1,5 @@
 import { takeStartupProject } from "../startup/index";
 import { MAX_DOMAIN_LENGTH } from "../model/domains";
-import { dropSettledGuesses } from "../model/graph";
 import { REFERENTIAL_ACTIONS } from "../model/types";
 import { createProjectChange } from "./projectChange";
 import type {
@@ -569,8 +568,7 @@ function sanitizeSchema(schema: ERDSchema): ERDSchema {
     version: 1,
     name: schema.name,
     entities,
-    // Older versions saved a guess next to the relation that settled it.
-    relations: dropSettledGuesses(relations),
+    relations,
     viewport: sanitizeViewport(schema.viewport),
   };
 }

@@ -132,6 +132,23 @@ describe("mergeChanges", () => {
     expect(mergeChanges(base, mine, theirs).relations.map(({ id }) => id)).toEqual(["fk", "theirs"]);
   });
 
+  it("drops a guess that the other side settled, but not one that a side has kept next to a relation", () => {
+    const relationIds = ({ relations }: ERDSchema) => relations.map(({ id }) => id);
+    const guess = relation("guess", "logs.id", "users.id", { source: "inferred" });
+    const guessed = edit(base, (schema) => { schema.relations.push(guess); });
+    const settled = edit(base, (schema) => { schema.relations.push(relation("drawn", "users.id", "logs.id")); });
+    expect(relationIds(mergeChanges(guessed, guessed, settled))).toEqual(["fk", "drawn"]);
+    expect(relationIds(mergeChanges(guessed, settled, sent(guessed)))).toEqual(["fk", "drawn"]);
+    expect(relationIds(mergeChanges(base, guessed, settled))).toEqual(["fk", "drawn"]);
+
+    // A file, or a project of an older version, can hold both.
+    const both = edit(settled, (schema) => { schema.relations.push(guess); });
+    const commented = sent(edit(both, (schema) => { find(schema, "users").comment = "People"; }));
+    expect(hasEqualValues(mergeChanges(both, both, commented), commented)).toBe(true);
+    expect(mergeChanges(both, both, sent(both)).relations).toBe(both.relations);
+    expect(relationIds(mergeChanges(base, base, sent(both)))).toEqual(["fk", "drawn", "guess"]);
+  });
+
   it("keeps the order that one side gave the columns", () => {
     const reversed = edit(base, (schema) => { find(schema, "users").columns.reverse(); });
     const added = edit(base, (schema) => { find(schema, "users").columns.push(column("users.phone")); });
