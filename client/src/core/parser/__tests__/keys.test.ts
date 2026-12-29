@@ -203,6 +203,13 @@ describe("tables of the same name in several schemas", () => {
     ]);
   });
 
+  it("names the columns of a foreign key that it cannot draw, if it can read them", () => {
+    const unread = (key: string) => links(`CREATE TABLE t (a INT, b INT, ${key});`).unreadKeys;
+    expect(unread("FOREIGN KEY (a, b) REFERENCES u (a, b)")).toEqual([{ tableName: "t", key: "foreign", columnNames: ["a", "b"] }]);
+    expect(unread("FOREIGN KEY (a) REFERENCES (id)")).toEqual([{ tableName: "t", key: "foreign", columnNames: ["a"] }]);
+    expect(unread("FOREIGN KEY a REFERENCES u (id)")).toEqual([{ tableName: "t", key: "foreign" }]);
+  });
+
   it("finds a table that only one of the statements names with its schema", () => {
     expect(read("CREATE TABLE users (id INT); ALTER TABLE public.users ADD PRIMARY KEY (id);").keyOf("users")).toEqual(["id"]);
     expect(read("CREATE TABLE public.users (id INT); ALTER TABLE users ADD PRIMARY KEY (id);").keyOf("users")).toEqual(["id"]);
@@ -651,4 +658,123 @@ it("reads the next value of a sequence as auto-increment in CREATE TABLE too", (
     [false, true, "nextval('s')"],
     [false, false, "nextval('a')*nextval('b')"],
   ]);
+});
+
+it.each([
+  ["CREATE TABLE b PARTITION OF a FOR VALUES IN (1);", "CREATE TABLE b: no list of columns - skipped"],
+  ["CREATE TABLE b LIKE a;", "CREATE TABLE b: no list of columns - skipped"],
+  ["CREATE TABLE b (LIKE app.other, name TEXT);", "CREATE TABLE b: could not copy the columns for LIKE - skipped"],
+  ["CREATE TABLE b (name TEXT, LIKE other INCLUDING ALL);", "CREATE TABLE b: could not copy the columns for LIKE - skipped"],
+  ["DO $$ BEGIN ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES a(id); END $$;", "FOREIGN KEY inside a string or a code block - skipped"],
+  ["EXEC('ALTER TABLE a ADD FOREIGN KEY (id) REFERENCES a(id)');", "FOREIGN KEY inside a string or a code block - skipped"],
+])("says that it skips %s", (statement, message) => {
+  const { schema, warnings } = parseDDL(`CREATE TABLE a (id INT);\n${statement}`);
+  expect(schema.entities.map(({ name }) => name)).toEqual(["a"]);
+  expect(warnings).toMatchObject([{ line: 2, message }]);
+});
+
+it.each(["2fa_codes", ":name"])("skips a temporary table called %s without an error", (name) => {
+  const { schema, errors } = parseDDL(`CREATE TABLE a (id INT);\nCREATE TEMPORARY TABLE ${name} (id INT);\nCREATE TABLE z (id INT);`);
+  expect(errors).toEqual([]);
+  expect(schema.entities.map(({ name }) => name)).toEqual(["a", "z"]);
+});
+
+describe("LIKE in the columns of CREATE TABLE", () => {
+  const SOURCE = `CREATE TABLE a (y INT NOT NULL, x VARCHAR(20) DEFAULT 'n' UNIQUE, old INT, up INT REFERENCES a(x), PRIMARY KEY (x, y));
+    COMMENT ON COLUMN a.y IS 'Year'; ALTER TABLE a DROP COLUMN old;`;
+  const copy = (columns: string) => {
+    const { schema, warnings } = parseDDL(`${SOURCE} CREATE TABLE b (${columns});`);
+    expect(warnings).toEqual([]);
+    const [a, b] = schema.entities;
+    expect(b.columns.map(({ id }) => id)).not.toEqual(expect.arrayContaining([a.columns[0].id]));
+    return { schema, columns: b.columns };
+  };
+
+  it("copies the columns of a table in the same SQL, next to others", () => {
+    const { schema, columns } = copy("id INT PRIMARY KEY, LIKE a, a_x INT REFERENCES a(x)");
+    expect(columns).toMatchObject([
+      { name: "id", isPrimaryKey: true },
+      { name: "y", type: "INT", nullable: false, isPrimaryKey: false },
+      { name: "x", type: "VARCHAR(20)", nullable: false, isPrimaryKey: false, isUnique: false },
+      { name: "up", isForeignKey: false },
+      { name: "a_x", isForeignKey: true },
+    ]);
+    expect(columns.map(({ defaultValue, comment }) => defaultValue ?? comment)).toEqual(Array(5).fill(undefined));
+    expect(schema.relations).toHaveLength(2);
+  });
+
+  it("copies keys, default values and comments only if it says so", () => {
+    for (const options of ["INCLUDING ALL", "INCLUDING DEFAULTS INCLUDING COMMENTS EXCLUDING STATISTICS INCLUDING INDEXES"]) {
+      const { columns } = copy(`LIKE a ${options}`);
+      expect(getPrimaryKeyColumns(columns).map(({ name }) => name)).toEqual(["x", "y"]);
+      expect(columns).toMatchObject([{ comment: "Year" }, { isUnique: true, defaultValue: "'n'" }, { isForeignKey: false }]);
+    }
+    const counters = parseDDL("CREATE TABLE a (id SERIAL); CREATE TABLE b (LIKE a INCLUDING IDENTITY); CREATE TABLE c (LIKE a);").schema.entities;
+    expect(counters.map((entity) => entity.columns[0].isAutoIncrement)).toEqual([true, true, false]);
+    const { columns } = copy("LIKE a INCLUDING ALL EXCLUDING INDEXES");
+    expect(columns).toMatchObject([{ comment: "Year", isPrimaryKey: false }, { isUnique: false, defaultValue: "'n'" }, {}]);
+  });
+
+  it("is a column called like if a type follows, as SQLite allows", () => {
+    const names = (sql: string) => parseDDL(sql).schema.entities.at(-1)?.columns.map(({ name, type }) => `${name} ${type}`);
+    expect(names("CREATE TABLE t (like INTEGER NOT NULL, dislike INTEGER);")).toEqual(["like INTEGER", "dislike INTEGER"]);
+    expect(names("CREATE TABLE t (id INT, like INTEGER);")).toEqual(["id INT", "like INTEGER"]);
+    for (const type of ["TEXT", "NUMBER", "CHAR", "JSON", "INT8", "TIMESTAMP", "VARCHAR(20)"]) {
+      expect(names(`CREATE TABLE t (like ${type});`)).toEqual([`like ${type}`]);
+    }
+    expect(names('CREATE TABLE a (id INT); CREATE TABLE t ("like" a);')).toEqual(["like a"]);
+  });
+
+  it("does not copy without end", () => {
+    const doubled = Array.from({ length: 30 }, (_, i) => `CREATE TABLE t${i + 1} (LIKE t${i}, LIKE t${i});`).join("\n");
+    const { warnings } = parseDDL(`CREATE TABLE t0 (id INT);\n${doubled}`);
+    expect(warnings.at(-1)?.message).toContain("could not copy the columns for LIKE");
+  });
+});
+
+it("keeps the name of a foreign key that stands with its column", () => {
+  const named = (definition: string) => {
+    const { schema, warnings } = parseDDL(`CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (a INT ${definition});`);
+    expect(warnings).toEqual([]);
+    return schema.relations.map(({ name, onDelete }) => [name, onDelete]);
+  };
+  expect(named("CONSTRAINT nn NOT NULL CONSTRAINT fk REFERENCES p(id) ON DELETE CASCADE CONSTRAINT u UNIQUE")).toEqual([["fk", "CASCADE"]]);
+  expect(named("CONSTRAINT [fk] FOREIGN KEY REFERENCES p(id)")).toEqual([["fk", undefined]]);
+  expect(named("CONSTRAINT nn NOT NULL REFERENCES p(id)")).toEqual([[undefined, undefined]]);
+  expect(named("CONSTRAINT REFERENCES p(id)")).toEqual([[undefined, undefined]]);
+  expect(named("CONSTRAINT fk REFERENCES p(id)); ALTER TABLE t DROP CONSTRAINT fk; CREATE TABLE z (id INT")).toEqual([]);
+});
+
+it("follows the column of the table that a foreign key belongs to in the end", () => {
+  // The table of the same name in database b comes after the foreign key.
+  const { schema } = parseDDL(`USE a; CREATE TABLE users (id INT PRIMARY KEY);
+    USE b; CREATE TABLE orders (user_id INT, FOREIGN KEY (user_id) REFERENCES users(id)); CREATE TABLE users (id INT PRIMARY KEY);
+    ALTER TABLE a.users CHANGE id uid INT;`);
+  expect(schema.relations.map(({ targetEntityId }) => targetEntityId)).toEqual([schema.entities[2].id]);
+});
+
+it("keeps the mark of a column until its last foreign key is dropped", () => {
+  const sql = `CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (a INT, CONSTRAINT x FOREIGN KEY (a) REFERENCES p(id), CONSTRAINT y FOREIGN KEY (a) REFERENCES p(id));
+    ALTER TABLE t DROP CONSTRAINT x;`;
+  const mark = (ddl: string) => parseDDL(ddl).schema.entities[1].columns[0].isForeignKey;
+  expect(mark(sql)).toBe(true);
+  expect(mark(`${sql} ALTER TABLE t DROP CONSTRAINT y;`)).toBe(false);
+});
+
+it("reads many keys and changes of them in linear time", () => {
+  const table = "CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (id INT, a0 INT);";
+  const started = performance.now();
+  parseDDL(table + "ALTER TABLE t ADD CONSTRAINT k FOREIGN KEY (id) REFERENCES p(id); ALTER TABLE t DROP CONSTRAINT k;".repeat(10_000));
+  parseDDL(`${table}ALTER TABLE t ADD FOREIGN KEY (a0) REFERENCES p(id);${Array.from({ length: 10_000 }, (_, i) => `ALTER TABLE t CHANGE COLUMN a${i} a${i + 1} INT;`).join("")}`);
+  parseDDL(`SELECT '${"FOREIGN KEY a a a (".repeat(20_000)}', '${"FOREIGN KEY".padEnd(200_000)}', '${"FOREIGN ".repeat(20_000)}';`);
+  parseDDL("INSERT INTO t.a.b.c VALUES (1);".repeat(20_000));
+  parseDDL(table + "ALTER TABLE t ADD a1 INT REFERENCES p(id); ALTER TABLE t DROP COLUMN a1;".repeat(5_000));
+  for (const part of [
+    "FOREIGN KEY /* ", "FOREIGN KEY /**/ ", "FOREIGN KEY -- (\n", "FOREIGN KEY (a) + N", "FOREIGN KEY (a) ''", "FOREIGN KEY (a) /* FOREIGN KEY (a) */",
+    `FOREIGN KEY${"/**/".repeat(40)}`, `FOREIGN KEY (a)${"/* */ ".repeat(40)}`, `FOREIGN KEY${" ".repeat(400)}`, `FOREIGN KEY ${"a".repeat(400)}`,
+  ]) {
+    parseDDL(`DO $$ ${part.repeat(200_000 / part.length)} $$;`);
+  }
+  parseDDL(`${table}${"-- migrate:down\nALTER TABLE t DROP CONSTRAINT k;\n-- migrate:up\nCREATE PROCEDURE p()\n".repeat(10_000)}`);
+  expect(performance.now() - started).toBeLessThan(3_000);
 });

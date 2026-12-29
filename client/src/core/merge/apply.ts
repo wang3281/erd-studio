@@ -1,9 +1,10 @@
 import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
+import { getRelationFlow } from "../model/graph";
 import { createMeasuredTables, findEmptyPosition } from "../layout/index";
 import { recalcEntityDimensions } from "../../canvas/measure";
-import type { ApplyOptions, ColumnDiff, SchemaDiff } from "./types";
+import type { ApplyOptions, ColumnDiff, RelationDiff, SchemaDiff } from "./types";
 import { DEFAULT_APPLY_OPTIONS } from "./types";
-import { isSameName, normName } from "./diff";
+import { isSameComment, isSameName, isSuggestion, normName } from "./diff";
 
 export interface ApplyResult {
   schema: ERDSchema;
@@ -18,7 +19,7 @@ export interface ApplyResult {
  * Build a merged ERDSchema by applying a SchemaDiff against `current`, drawing
  * incoming column/entity content from `incoming`. Preserves user-edited
  * metadata: position, headerColor, comment (when not changed by DDL),
- * existing entity/column ids, and all non-ddl relations.
+ * existing entity/column ids, and the relations made in the app.
  */
 export function applyDiff(
   current: ERDSchema,
@@ -53,7 +54,8 @@ export function applyDiff(
   const seen = new Set<string>();
   for (const e of current.entities) {
     const k = normName(e.name);
-    ordered.push(seen.has(k) ? { key: k, untouched: e } : { key: k });
+    if (removeEntityIdSet.has(e.id)) removedEntityIds.push(e.id);
+    else ordered.push(seen.has(k) ? { key: k, untouched: e } : { key: k });
     seen.add(k);
   }
   for (const e of incoming.entities) {
@@ -77,7 +79,7 @@ export function applyDiff(
     }
     const d = diffByKey.get(k);
     if (!d) {
-      // Defensive: entity present in current but missing from diff means unchanged.
+      // Not named in a partial import.
       const cur = currentByKey.get(k);
       if (cur) merged.push(cur);
       continue;
@@ -85,13 +87,8 @@ export function applyDiff(
     switch (d.kind) {
       case "removed": {
         const cur = d.currentEntity;
-        const explicitlyDelete = removeEntityIdSet.has(cur.id);
-        if (!explicitlyDelete && opts.markRemovedAsDeprecated) {
-          merged.push({ ...cur, status: "deprecated" });
-        } else {
-          // Hard delete.
-          removedEntityIds.push(cur.id);
-        }
+        if (opts.markRemovedAsDeprecated) merged.push({ ...cur, status: "deprecated" });
+        else removedEntityIds.push(cur.id);
         break;
       }
       case "added": {
@@ -117,7 +114,7 @@ export function applyDiff(
           ...cur,
           ...mergeName(cur, inc),
           // Update comment from incoming when DDL provides one; otherwise preserve current.
-          comment: inc.comment !== undefined ? inc.comment : cur.comment,
+          comment: isSameComment(cur.comment, inc.comment) ? cur.comment : inc.comment,
           columns: mergedColumns,
           status: "modified",
         };
@@ -128,8 +125,8 @@ export function applyDiff(
   }
 
   // ---- Relations ----
-  // 1) Carry through every non-ddl relation from current, dropping any whose endpoint entity/column no longer exists.
-  // 2) For ddl relations, follow the diff: keep unchanged (preserve id), drop removed, add new (rebind ids by name).
+  // 1) Carry through every relation that the diff does not list, dropping any whose endpoint entity/column no longer exists.
+  // 2) For the others, follow the diff: keep unchanged (preserve id), drop removed, add new (rebind ids by name).
   const mergedEntityById = new Map<string, Entity>();
   const mergedEntityByKey = new Map<string, Entity>();
   for (const e of merged) {
@@ -177,39 +174,62 @@ export function applyDiff(
 
   const mergedRelations: Relation[] = [];
 
-  // Carry through non-ddl relations.
+  // Which end of a 1:1 relation drawn by hand holds the key depends on the marks
+  // of both columns, and the import can change those.
+  const isSourceChild = (relation: Relation, schema: ERDSchema) => {
+    const { childEntityId, childColumnId } = getRelationFlow(relation, schema);
+    return childEntityId === relation.sourceEntityId && childColumnId === relation.sourceColumnId;
+  };
+  const turn = (r: Relation): Relation => ({
+    ...r,
+    sourceEntityId: r.targetEntityId,
+    sourceColumnId: r.targetColumnId,
+    targetEntityId: r.sourceEntityId,
+    targetColumnId: r.sourceColumnId,
+  });
+
+  /** The DDL has the last word on a relation that it has too. */
+  function directLikeForeignKey(r: Relation, { currentRelation, incomingRelation, isReversed = false }: RelationDiff): Relation {
+    if (r.cardinality !== "1:1" || !currentRelation || !incomingRelation) return r;
+    const hasKeyAtSource = isSourceChild(currentRelation, current) !== isReversed;
+    if (isSourceChild(r, mergedMarks) === hasKeyAtSource) return r;
+    const fromChild = hasKeyAtSource ? r : turn(r);
+    return isSourceChild(fromChild, mergedMarks) ? fromChild : { ...fromChild, source: "ddl" };
+  }
+
+  /** One that the DDL does not have keeps its direction, if its ends can say it. */
+  function keepDirection(r: Relation): Relation {
+    if (r.cardinality !== "1:1" || r.source !== "manual") return r;
+    const wasSourceChild = isSourceChild(r, current);
+    if (isSourceChild(r, mergedMarks) === wasSourceChild) return r;
+    const turned = turn(r);
+    return isSourceChild(turned, mergedMarks) === wasSourceChild ? r : turned;
+  }
+
+  const mergedMarks: ERDSchema = { ...current, entities: merged, relations: [] };
+  const listed = new Set(diff.relations.map((rd) => rd.currentRelation));
   for (const r of current.relations) {
-    if (r.source === "ddl") continue;
+    if (listed.has(r)) continue;
     if (!endpointStillValid(r.sourceEntityId, r.sourceColumnId) || !endpointStillValid(r.targetEntityId, r.targetColumnId)) {
       removedRelationIds.push(r.id);
       continue;
     }
-    mergedRelations.push(r);
+    mergedRelations.push(keepDirection(r));
   }
 
-  // Process ddl relations from the diff.
-  // Build a lookup from current ddl relation key -> Relation (preserve id when unchanged).
   for (const rd of diff.relations) {
     if ((rd.kind === "unchanged" || rd.kind === "modified") && rd.currentRelation) {
       // Re-validate endpoint after potential column name/casing changes.
-      const r: Relation = { ...rd.currentRelation };
-      if (rd.incomingRelation) {
-        const { name, unquotedName, onDelete, onUpdate } = rd.incomingRelation;
-        if (name !== undefined && name !== r.name) {
-          r.name = name;
-          if (unquotedName) r.unquotedName = unquotedName;
-          else delete r.unquotedName;
-        }
-        if (onDelete) r.onDelete = onDelete;
-        else delete r.onDelete;
-        if (onUpdate) r.onUpdate = onUpdate;
-        else delete r.onUpdate;
+      const r = rd.incomingRelation ? mergeRelation(rd.currentRelation, rd.incomingRelation) : { ...rd.currentRelation };
+      if (removeEntityIdSet.has(r.sourceEntityId) || removeEntityIdSet.has(r.targetEntityId)) {
+        removedRelationIds.push(r.id);
+        continue;
       }
       if (
         endpointStillValid(r.sourceEntityId, r.sourceColumnId) &&
         endpointStillValid(r.targetEntityId, r.targetColumnId)
       ) {
-        mergedRelations.push(r);
+        mergedRelations.push(directLikeForeignKey(r, rd));
         continue;
       }
       const cur = currentById.get(r.sourceEntityId);
@@ -230,13 +250,13 @@ export function applyDiff(
         removedRelationIds.push(r.id);
         continue;
       }
-      mergedRelations.push({
+      mergedRelations.push(directLikeForeignKey({
         ...r,
         sourceEntityId: sLookup.entityId,
         sourceColumnId: sLookup.columnId,
         targetEntityId: tLookup.entityId,
         targetColumnId: tLookup.columnId,
-      });
+      }, rd));
       continue;
     }
 
@@ -287,6 +307,26 @@ export function applyDiff(
 }
 
 /**
+ * The same foreign key on both sides. The cardinality comes from the app, since
+ * the DDL has none.
+ */
+function mergeRelation(cur: Relation, inc: Relation): Relation {
+  const r: Relation = { ...cur };
+  const { name, unquotedName, onDelete, onUpdate } = inc;
+  if (name !== undefined && name !== r.name) {
+    r.name = name;
+    if (unquotedName) r.unquotedName = unquotedName;
+    else delete r.unquotedName;
+  }
+  if (onDelete) r.onDelete = onDelete;
+  else delete r.onDelete;
+  if (onUpdate) r.onUpdate = onUpdate;
+  else delete r.onUpdate;
+  if (isSuggestion(r)) r.source = "ddl";
+  return r;
+}
+
+/**
  * The import decides how a name is written. A name that stays the same also
  * keeps its quotes, or the names of one table would differ in that after an
  * import that changes only some columns.
@@ -326,7 +366,7 @@ function mergeColumns(colDiffs: ColumnDiff[]): Column[] {
         isUnique: inc.isUnique,
         isAutoIncrement: inc.isAutoIncrement,
         defaultValue: inc.defaultValue,
-        comment: inc.comment !== undefined ? inc.comment : cur.comment,
+        comment: isSameComment(cur.comment, inc.comment) ? cur.comment : inc.comment,
       });
     }
   }

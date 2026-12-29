@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll } from "vitest";
 import { applyDiff } from "../apply";
-import { diffSchema, findLostRelations } from "../diff";
+import { diffSchema, findLostRelations, findRelationsOfTables } from "../diff";
 import { materializeAltersToIncoming, prepareSmartMergeInput } from "../index";
 import { parseDDL } from "../../parser/index";
 import { findEmptyPosition } from "../../layout/index";
@@ -167,8 +167,8 @@ describe("applyDiff", () => {
     current.relations = [draw(1, "manual"), draw(2, "ai"), draw(2, "manual", true), draw(3, "manual")];
 
     const merge = (ddl: string) => {
-      const { incoming, touchedEntityKeys } = prepareSmartMergeInput(current, parseDDL(ddl));
-      const diff = diffSchema(current, incoming, { mode: "partial", touchedEntityKeys });
+      const { incoming, diffOptions } = prepareSmartMergeInput(current, parseDDL(ddl));
+      const diff = diffSchema(current, incoming, diffOptions);
       const lost = findLostRelations(current, diff);
       // The preview says exactly what applying does.
       expect(applyDiff(current, incoming, diff).removedRelationIds).toEqual(lost.map(({ relation }) => relation.id));
@@ -194,7 +194,7 @@ describe("applyDiff", () => {
     const diff = diffSchema(current, incoming);
     expect(findLostRelations(current, diff)).toEqual([]);
     expect(applyDiff(current, incoming, diff).removedRelationIds).toEqual([]);
-    expect(findLostRelations(current, diff, [a.id])).toHaveLength(1);
+    expect(findRelationsOfTables(current, new Set([a.id]))).toHaveLength(1);
     expect(applyDiff(current, incoming, diff, { removeEntityIds: [a.id] }).removedRelationIds).toEqual([current.relations[0].id]);
   });
 
@@ -359,10 +359,7 @@ describe("applyDiff", () => {
 
 function smartMerge(current: ERDSchema, ddl: string) {
   const prepared = prepareSmartMergeInput(current, parseDDL(ddl));
-  const diff = diffSchema(current, prepared.incoming, {
-    mode: "partial",
-    touchedEntityKeys: prepared.touchedEntityKeys,
-  });
+  const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
   const result = applyDiff(current, prepared.incoming, diff);
   // Whatever a merge makes has to open again after it was saved.
   expect(importFromJSON(exportToJSON(result.schema)).error).toBeNull();

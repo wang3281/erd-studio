@@ -14,7 +14,7 @@ beforeAll(() => {
 /** The steps of the import dialog in Smart Merge mode. */
 function smartMerge(current: ERDSchema, ddl: string) {
   const prepared = prepareSmartMergeInput(current, parseDDL(ddl));
-  const diff = diffSchema(current, prepared.incoming, { mode: "partial", touchedEntityKeys: prepared.touchedEntityKeys });
+  const diff = diffSchema(current, prepared.incoming, prepared.diffOptions);
   return {
     schema: applyDiff(current, prepared.incoming, diff).schema,
     diff,
@@ -77,16 +77,18 @@ describe("Smart Merge and keys", () => {
     const result = smartMerge(current, `${TABLES_ONLY}
       ALTER TABLE users ADD CONSTRAINT p PRIMARY KEY USING INDEX i;
       ALTER TABLE orders ADD CONSTRAINT p PRIMARY KEY USING INDEX i2;
+      ALTER TABLE orders ADD CONSTRAINT f FOREIGN KEY (user_id) REFERENCES (id);
       CREATE UNIQUE INDEX u ON users (lower(email));`);
     expect(keys(result.schema)).toEqual(keys(current));
   });
 
-  it("removes a primary key and a unique mark that the DDL no longer has", () => {
+  it("removes the keys that the DDL no longer has", () => {
     const { tables, relations } = keys(smartMerge(current, TABLES_ONLY).schema);
-    expect(tables[0]).toMatchObject({ primary: [], unique: [] });
-    // The relation stays in a partial import, and so does the mark of its column.
-    expect(tables[1].foreign).toEqual(["user_id"]);
-    expect(relations).toEqual(keys(current).relations);
+    expect(tables).toEqual([
+      { name: "users", primary: [], unique: [], foreign: [] },
+      { name: "orders", primary: [], unique: [], foreign: [] },
+    ]);
+    expect(relations).toEqual([]);
   });
 
   it("resolves REFERENCES without a column against the canvas", () => {

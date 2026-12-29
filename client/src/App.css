@@ -768,8 +768,9 @@ kbd {
   font-weight: var(--font-weight-semibold);
 }
 
-.diff-stat-warn {
-  color: var(--color-status-warning);
+/* Only gets the focus so that no control has it when the dialog opens. */
+[data-initial-focus]:focus {
+  outline: none;
 }
 
 .diff-sections {
@@ -807,24 +808,29 @@ kbd {
 }
 .diff-section-warn {
   background: var(--color-bg-warning-soft);
+  overflow-wrap: anywhere;
 }
 
-.row-group {
+.row-group,
+.row-group-text {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
-/* The names of rows that are not drawn yet, each where its row will be: a name and the empty line
-   after it are as high as a row with its gap. `content-visibility: auto` would hide them from screen
-   readers. Ligatures take most of the time that the browser needs for thousands of names. */
+/* The names of rows that are not drawn yet, each as high as its row will be, also where a long name
+   takes several lines. `content-visibility: auto` would hide them from screen readers. Ligatures take
+   most of the time that the browser needs for thousands of names. */
 .row-group-text {
-  padding: calc((var(--row-height) - var(--space-3)) / 4) var(--space-3);
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
   font-variant-ligatures: none;
-  line-height: calc((var(--row-height) + var(--space-3)) / 2);
-  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.row-group-text > div {
+  min-height: var(--row-height);
+  padding: var(--space-3) calc(var(--space-3) + var(--row-aside)) var(--space-3) var(--space-3);
 }
 
 .diff-row {
@@ -859,6 +865,7 @@ kbd {
 .diff-row-name {
   font-weight: var(--font-weight-semibold);
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .diff-row-meta {
@@ -875,6 +882,11 @@ kbd {
   gap: var(--space-2);
   color: var(--color-status-danger);
   font-size: var(--font-size-xs);
+}
+
+.diff-delete-all {
+  align-self: flex-end;
+  padding: 0 var(--space-3);
 }
 
 .diff-pill {
@@ -918,6 +930,7 @@ kbd {
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
 }
 .diff-col-added { background: var(--color-bg-success-soft); }
 .diff-col-modified { background: var(--color-bg-warning-soft); }

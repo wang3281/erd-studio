@@ -12,7 +12,8 @@ import { createRelation } from "../model/factory";
 import { getRelationFlow } from "../model/graph";
 import { MAX_COLUMNS_PER_ENTITY } from "../storage/index";
 import { applyColumnChanges, getPrimaryKeyColumns, redefineColumn, replaceKeyColumn, setPrimaryKey } from "../model/keys";
-import { normName } from "./diff";
+import { isForeignKeyStated, normName } from "./diff";
+import type { DiffOptions, UnclearForeignKey } from "./types";
 
 export interface MaterializedAlters {
   incoming: ERDSchema;
@@ -22,6 +23,8 @@ export interface MaterializedAlters {
 
 export interface PreparedSmartMergeInput extends MaterializedAlters {
   unresolvedForeignKeys: ParsedForeignKey[];
+  /** What diffSchema has to know about the import. */
+  diffOptions: DiffOptions;
 }
 
 interface EntityColumnIndex {
@@ -253,6 +256,8 @@ export function prepareSmartMergeInput(
       normName(targetEntity.name),
       normName(targetColumn.name),
       foreignKey.cardinality,
+      foreignKey.onDelete,
+      foreignKey.onUpdate,
     ].join("|");
     if (seen.has(key)) continue;
     seen.add(key);
@@ -270,39 +275,81 @@ export function prepareSmartMergeInput(
     }));
   }
 
+  const diffOptions: DiffOptions = {
+    mode: "partial",
+    touchedEntityKeys: materialized.touchedEntityKeys,
+    createdEntityKeys: new Set(parsed.schema.entities.map((entity) => normName(entity.name))),
+    namedEntityKeys: new Set([...parsed.namedTables].map(normName)),
+    unclearForeignKeys: findUnclearForeignKeys(),
+  };
+
   keepUnreadKeys(parsed.unreadKeys);
   keepForeignKeyMarksOfRelations();
+
+  function findUnclearForeignKeys(): Map<string, UnclearForeignKey[]> {
+    const byTable = new Map<string, UnclearForeignKey[]>();
+    const add = (tableName: string, unclear: UnclearForeignKey) => {
+      const tableKey = normName(tableName);
+      const ofTable = byTable.get(tableKey);
+      if (ofTable) ofTable.push(unclear);
+      else byTable.set(tableKey, [unclear]);
+    };
+    for (const { tableName, key, columnNames } of parsed.unreadKeys) {
+      if (key === "foreign") add(tableName, { columnKeys: columnNames?.map(normName) });
+    }
+    for (const { sourceTable, sourceColumn, targetTable } of unresolvedForeignKeys) {
+      add(sourceTable, { columnKeys: [normName(sourceColumn)], parentKey: normName(targetTable) });
+    }
+    return byTable;
+  }
 
   /**
    * A key that the import holds in a form that was not understood is not a key
    * that it lacks, so the marks on the canvas stay.
    */
   function keepUnreadKeys(unreadKeys: UnreadKey[]): void {
-    const keysByTable = new Map<string, Set<UnreadKey["key"]>>();
-    for (const { tableName, key } of unreadKeys) {
-      const tableKey = normName(tableName);
-      keysByTable.set(tableKey, (keysByTable.get(tableKey) ?? new Set()).add(key));
+    const keysByTable = new Map<string, UnreadKey[]>();
+    for (const unread of unreadKeys) {
+      const tableKey = normName(unread.tableName);
+      const ofTable = keysByTable.get(tableKey);
+      if (ofTable) ofTable.push(unread);
+      else keysByTable.set(tableKey, [unread]);
     }
-    for (const [tableKey, keys] of keysByTable) {
+    for (const [tableKey, unread] of keysByTable) {
+      const kinds = new Set(unread.filter(({ columnNames }) => !columnNames).map(({ key }) => key));
+      const foreignColumns = new Set(unread.flatMap(({ columnNames }) => columnNames ?? []).map(normName));
       const onCanvas = findCurrentEntity(tableKey);
       const columns = new Map(incomingByKey.get(tableKey)?.columns.map((column) => [normName(column.name), column]));
       for (const currentColumn of onCanvas?.columns ?? []) {
-        const column = columns.get(normName(currentColumn.name));
+        const columnKey = normName(currentColumn.name);
+        const column = columns.get(columnKey);
         if (!column) continue;
-        if (keys.has("primary") && currentColumn.isPrimaryKey && !column.isPrimaryKey) {
+        if (kinds.has("primary") && currentColumn.isPrimaryKey && !column.isPrimaryKey) {
           column.isPrimaryKey = true;
           column.nullable = false;
           if (currentColumn.primaryKeyPosition !== undefined) column.primaryKeyPosition = currentColumn.primaryKeyPosition;
         }
-        if (keys.has("unique") && currentColumn.isUnique) column.isUnique = true;
-        if (keys.has("foreign") && currentColumn.isForeignKey) column.isForeignKey = true;
+        if (kinds.has("unique") && currentColumn.isUnique) column.isUnique = true;
+        if ((kinds.has("foreign") || foreignColumns.has(columnKey)) && currentColumn.isForeignKey) column.isForeignKey = true;
       }
     }
+  }
+
+  /** What an ALTER leaves of a canvas column has its id. Another canvas column can have its name by then. */
+  function findImportedColumn(imported: Entity | undefined, table: Entity, column: Column): Column | undefined {
+    const sameId = imported?.columns.find(({ id }) => id === column.id);
+    if (sameId) return sameId;
+    const sameName = findColumn(imported, column.name);
+    return table.columns.some(({ id }) => id === sameName?.id) ? undefined : sameName;
   }
 
   /** The merge keeps relations that the import does not mention, so their columns keep the mark too. */
   function keepForeignKeyMarksOfRelations(): void {
     if (current.relations.length === 0 || incoming.entities.length === 0) return;
+    const toEnds = (child: Entity, childColumn: Column, parent: Entity, parentColumn: Column) =>
+      JSON.stringify([child.id, childColumn.id, parent.id, parentColumn.id]);
+    const importedKeys = new Set(incoming.relations.map(({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }) =>
+      JSON.stringify([sourceEntityId, sourceColumnId, targetEntityId, targetColumnId])));
     const currentById = new Map(current.entities.map((entity) => [entity.id, entity]));
     for (const relation of current.relations) {
       const flow = getRelationFlow(relation, current);
@@ -316,9 +363,23 @@ export function prepareSmartMergeInput(
       const importedParent = parent && findCurrentEntity(parent.name) === parent
         ? incomingByKey.get(normName(parent.name))
         : undefined;
-      if (importedParent && parentColumn && !findColumn(importedParent, parentColumn.name)) continue;
-      const column = findColumn(incomingByKey.get(normName(child.name)), childColumn.name);
-      if (column) column.isForeignKey = true;
+      const importedParentColumn = parent && parentColumn && findImportedColumn(importedParent, parent, parentColumn);
+      if (importedParent && parentColumn && !importedParentColumn) continue;
+      // The merge drops a foreign key that the import would have, and sets the mark of one that it has.
+      if (relation.source === "ddl" && relation.cardinality !== "N:M" && parent && isForeignKeyStated(
+        { childTable: normName(child.name), childColumn: normName(childColumn.name), parentTable: normName(parent.name) },
+        diffOptions,
+      )) continue;
+      const importedChild = incomingByKey.get(normName(child.name));
+      const column = findImportedColumn(importedChild, child, childColumn);
+      if (!importedChild || !column) continue;
+      // The merge turns a 1:1 relation of the app if the import has the key at the other end only.
+      if (
+        relation.source !== "ddl" && relation.cardinality === "1:1" && importedParent && importedParentColumn &&
+        importedKeys.has(toEnds(importedParent, importedParentColumn, importedChild, column)) &&
+        !importedKeys.has(toEnds(importedChild, column, importedParent, importedParentColumn))
+      ) continue;
+      column.isForeignKey = true;
     }
   }
 
@@ -327,6 +388,7 @@ export function prepareSmartMergeInput(
     touchedEntityKeys: materialized.touchedEntityKeys,
     warnings,
     unresolvedForeignKeys,
+    diffOptions,
   };
 }
 

@@ -43,12 +43,20 @@ interface CurrentSchema {
   isDatabase: boolean;
 }
 
+/** A column that foreign keys name at one of their ends. A later CHANGE COLUMN changes the name for all of them. */
+interface ColumnInKeys {
+  name: string;
+  keys: Set<PendingForeignKey>;
+}
+
 /** A foreign key whose target is looked up once every table has been read. */
 interface PendingForeignKey {
   /** Absent if the table that holds the key is not in the text. */
   relation?: Relation;
   foreignKey: ParsedForeignKey;
   target: TableName;
+  sourceColumn: ColumnInKeys;
+  targetColumn?: ColumnInKeys;
   sourceSchema?: string;
   /** What was current where the key is written. */
   current: CurrentSchema;
@@ -76,10 +84,24 @@ interface ParserState {
   duplicateColumnsByNormName: Map<string, Map<string, Column[]>>;
   removedColumns: Set<Column>;
   entitiesWithRemovedColumns: Set<Entity>;
+  /** The foreign keys of tables in this text, by table and name of the constraint. */
+  foreignKeysByName: Map<string, PendingForeignKey>;
+  droppedForeignKeys: Set<ParsedForeignKey>;
+  /** The columns that hold foreign keys, by their table and name at this point of the text. */
+  sourceColumns: Map<string, ColumnInKeys>;
+  /** All foreign keys, and the changes of columns between them. The table that a key refers to can come later. */
+  keySteps: (PendingForeignKey | { table: StatementTable; alter: AlterDirective })[];
   pendingForeignKeys: PendingForeignKey[];
+  /** The parts of the text that do not run with the rest, the first one last. */
+  separateParts: TextPart[];
+  /** How many columns LIKE has copied. */
+  copiedColumnCount: number;
   alters: AlterDirective[];
   foreignKeys: ParsedForeignKey[];
   unreadKeys: UnreadKey[];
+  namedTables: Set<string>;
+  /** Whether a DO block or an EXEC holds a foreign key. Its text is not read. */
+  hasForeignKeyInCode: boolean;
   errors: ParseError[];
   warnings: ParseWarning[];
   newlineOffsets: number[];
@@ -139,6 +161,12 @@ function readIdentifier(state: ParserState): string | null {
 }
 
 function readTableName(state: ParserState): TableName | null {
+  const table = readQualifiedName(state);
+  if (table) state.namedTables.add(table.name);
+  return table;
+}
+
+function readQualifiedName(state: ParserState): TableName | null {
   const first = readIdentifier(state);
   if (!first) return null;
   const parts = [first];
@@ -634,6 +662,7 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
   let defaultValue: string | undefined;
   let comment: string | undefined;
   let inlineRef: ForeignKeyTarget | null = null;
+  let referenceName: WrittenName | undefined;
   let onUpdate: string | undefined;
 
   // PostgreSQL serial pseudo-types are sugar for an integer type plus an
@@ -671,6 +700,16 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
     if (matchKeyword(state, "DEFAULT")) {
       advance(state);
       defaultValue = readDefaultExpression(state);
+      continue;
+    }
+    if (matchKeyword(state, "CONSTRAINT")) {
+      advance(state);
+      // SQL Server allows FOREIGN KEY after the name.
+      const next = state.tokens.slice(state.pos + 1, state.pos + 4).map(({ value }) => value).join(" ");
+      if (/^(?:FOREIGN KEY )?REFERENCES\b/i.test(next)) {
+        referenceName = readConstraintName(state);
+        if (expectKeyword(state, "FOREIGN")) expectKeyword(state, "KEY");
+      }
       continue;
     }
     if (matchKeyword(state, "REFERENCES")) {
@@ -711,7 +750,7 @@ function parseColumnDefinition(state: ParserState, tableName: string): ParsedCol
         inlineRef = target;
       }
       const actions = readForeignKeyActions(state);
-      if (inlineRef) inlineRef = { ...inlineRef, ...actions };
+      if (inlineRef) inlineRef = { ...inlineRef, ...actions, ...referenceName };
       continue;
     }
     if (matchKeyword(state, "COMMENT")) {
@@ -909,8 +948,48 @@ function warnMissingColumns(state: ParserState, position: number, tableName: str
 }
 
 function queueOrApplyAlter(state: ParserState, table: StatementTable, alter: AlterDirective, position: number): void {
+  if (alter.kind === "renameColumn" || alter.kind === "dropColumn") {
+    changeColumnInKeys(state, state.sourceColumns, table, alter);
+    state.keySteps.push({ table, alter });
+  }
   if (table.entity) applyAlterToCreatedEntity(state, table.entity, alter, position);
   else state.alters.push(alter);
+}
+
+function getColumnRef({ name, entity }: StatementTable, columnName: string): string {
+  return JSON.stringify([entity?.id ?? null, entity ? null : normName(name), normName(columnName)]);
+}
+
+function noteColumnInKey(columns: Map<string, ColumnInKeys>, table: StatementTable, columnName: string): ColumnInKeys {
+  const ref = getColumnRef(table, columnName);
+  const column = columns.get(ref) ?? { name: columnName, keys: new Set() };
+  columns.set(ref, column);
+  return column;
+}
+
+/** Foreign keys follow a column that gets another name, and go with one that is dropped. */
+function changeColumnInKeys(state: ParserState, columns: Map<string, ColumnInKeys>, table: StatementTable, alter: AlterDirective): void {
+  if (alter.kind !== "renameColumn" && alter.kind !== "dropColumn") return;
+  const ref = getColumnRef(table, alter.kind === "renameColumn" ? alter.from : alter.columnName);
+  const column = columns.get(ref);
+  if (!column) return;
+  columns.delete(ref);
+  if (alter.kind === "dropColumn") {
+    for (const pending of column.keys) removeForeignKey(state, pending);
+  } else {
+    column.name = alter.column.name;
+    columns.set(getColumnRef(table, column.name), column);
+  }
+}
+
+function removeForeignKey(state: ParserState, pending: PendingForeignKey): void {
+  const { foreignKey, sourceColumn, relation } = pending;
+  if (state.droppedForeignKeys.has(foreignKey)) return;
+  state.droppedForeignKeys.add(foreignKey);
+  sourceColumn.keys.delete(pending);
+  const entity = relation && state.entityById.get(relation.sourceEntityId);
+  const column = entity && findColumnByName(state, entity, sourceColumn.name);
+  if (column && sourceColumn.keys.size === 0) column.isForeignKey = false;
 }
 
 /** Keeps a foreign key, and draws it if the table that holds it is in the same text. */
@@ -925,7 +1004,15 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
     ...rest,
   };
   state.foreignKeys.push(foreignKey);
-  const pending: PendingForeignKey = { foreignKey, target, sourceSchema: schema, current: state.current };
+  const pending: PendingForeignKey = {
+    foreignKey,
+    target,
+    sourceColumn: noteColumnInKey(state.sourceColumns, { name: tableName, entity }, columnName),
+    sourceSchema: schema,
+    current: state.current,
+  };
+  pending.sourceColumn.keys.add(pending);
+  state.keySteps.push(pending);
   if (!entity) {
     state.pendingForeignKeys.push(pending);
     return;
@@ -940,21 +1027,82 @@ function addForeignKey(state: ParserState, { name: tableName, schema, entity }: 
     return;
   }
   column.isForeignKey = true;
-  state.pendingForeignKeys.push({
-    ...pending,
-    relation: createRelation({
-      sourceEntityId: entity.id,
-      sourceColumnId: column.id,
-      targetEntityId: "",
-      targetColumnId: "",
-      cardinality: "N:1",
-      source: "ddl",
-      name: end.name,
-      unquotedName: end.unquotedName,
-      onDelete: end.onDelete,
-      onUpdate: end.onUpdate,
-    }),
+  // PostgreSQL makes up such a name for a key without one.
+  const nameKey = getConstraintRef(entity, end.name ?? `${tableName}_${columnName}_fkey`);
+  const sameName = state.foreignKeysByName.get(nameKey);
+  if (end.name !== undefined || !sameName || state.droppedForeignKeys.has(sameName.foreignKey)) {
+    state.foreignKeysByName.set(nameKey, pending);
+  }
+  pending.relation = createRelation({
+    sourceEntityId: entity.id,
+    sourceColumnId: column.id,
+    targetEntityId: "",
+    targetColumnId: "",
+    cardinality: "N:1",
+    source: "ddl",
+    name: end.name,
+    unquotedName: end.unquotedName,
+    onDelete: end.onDelete,
+    onUpdate: end.onUpdate,
   });
+  state.pendingForeignKeys.push(pending);
+}
+
+function getConstraintRef(entity: Entity, name: string): string {
+  return JSON.stringify([entity.id, normName(name)]);
+}
+
+interface TextPart {
+  start: number;
+  end: number;
+}
+
+/** The part of a migration that undoes it, up to the next migration: goose, dbmate, sql-migrate, node-pg-migrate. */
+const DOWN_PART = /^[ \t]*--[ \t]*(?:(?<start>\+(?:goose|migrate)[ \t]+Down|migrate:down|Down[ \t]+Migration)|\+(?:goose|migrate)[ \t]+Up|migrate:up|Up[ \t]+Migration)\b/gim;
+/** The code of a routine in MySQL and SQL Server, up to the line that ends it. PostgreSQL has it in a string. */
+const ROUTINE = /^[ \t]*(?:(?<start>(?:CREATE|ALTER)\b(?:(?!\b(?:TABLE|INDEX|VIEW)\b)[^\n;])*\b(?:PROC(?:EDURE)?|FUNCTION|TRIGGER|EVENT)\b)|(?:GO|DELIMITER\b.*)[ \t]*\r?$)/gim;
+
+function findSeparateParts(input: string): TextPart[] {
+  const parts: TextPart[] = [];
+  for (const [marker, atEnd] of [[DOWN_PART, input.length], [ROUTINE, null]] as const) {
+    let start: number | null = null;
+    for (const { index, groups } of input.matchAll(marker)) {
+      if (groups?.start !== undefined) start ??= index;
+      else if (start !== null) {
+        parts.push({ start, end: index });
+        start = null;
+      }
+    }
+    if (start !== null && atEnd !== null) parts.push({ start, end: atEnd });
+  }
+  return parts.sort((a, b) => b.start - a.start);
+}
+
+function isInSeparatePart({ tokens, pos, separateParts }: ParserState): boolean {
+  const position = tokens[pos]?.position ?? 0;
+  while (separateParts.length > 0 && separateParts[separateParts.length - 1].end < position) separateParts.pop();
+  return separateParts.length > 0 && separateParts[separateParts.length - 1].start < position;
+}
+
+/** Reads `CONSTRAINT name` or `FOREIGN KEY name` after DROP. False, without a step, if this text has no such foreign key. */
+function dropForeignKey(state: ParserState, entity: Entity): boolean {
+  const start = state.pos;
+  if (isInSeparatePart(state)) return false;
+  if (expectKeyword(state, "CONSTRAINT") || (expectKeyword(state, "FOREIGN") && expectKeyword(state, "KEY"))) {
+    if (matchKeyword(state, "IF") && state.tokens[state.pos + 1]?.value.toUpperCase() === "EXISTS") {
+      advance(state);
+      advance(state);
+    }
+    const nameKey = getConstraintRef(entity, readIdentifier(state) ?? "");
+    const dropped = state.foreignKeysByName.get(nameKey);
+    if (dropped) {
+      state.foreignKeysByName.delete(nameKey);
+      removeForeignKey(state, dropped);
+      return true;
+    }
+  }
+  state.pos = start;
+  return false;
 }
 
 /** Reads the name after CONSTRAINT, which can be missing. */
@@ -997,9 +1145,9 @@ function parseTableForeignKey(
   malformedMessage: string,
 ): { column: string; target: ForeignKeyTarget } | null {
   advance(state); // consume FOREIGN
-  const reject = (message: string): null => {
+  const reject = (message: string, columnNames?: string[]): null => {
     addWarning(state, startToken.position, message, constraint?.name ?? "FOREIGN KEY");
-    state.unreadKeys.push({ tableName, key: "foreign" });
+    state.unreadKeys.push({ tableName, key: "foreign", ...(columnNames ? { columnNames } : {}) });
     skipToListDelimiter(state);
     return null;
   };
@@ -1014,8 +1162,8 @@ function parseTableForeignKey(
   const hasRefCols = matchSymbol(state, "(");
   const refCols = refTable && hasRefCols ? readIdentifierList(state) : null;
 
-  if (fkCols.length !== 1 || (refCols && refCols.length !== 1)) return reject("Composite FOREIGN KEY ignored");
-  if (!refTable || (hasRefCols && !refCols)) return reject(malformedMessage);
+  if (fkCols.length !== 1 || (refCols && refCols.length !== 1)) return reject("Composite FOREIGN KEY ignored", fkCols);
+  if (!refTable || (hasRefCols && !refCols)) return reject(malformedMessage, fkCols);
 
   const actions = readForeignKeyActions(state);
   skipToListDelimiter(state);
@@ -1213,15 +1361,37 @@ function isTypeParameterList(state: ParserState, open: number): boolean {
     /^(?:N?VARCHAR|VARBINARY) MAX$|^GEO(?:METRY|GRAPHY) (?:MULTI)?(?:POINT|LINESTRING|POLYGON)Z?M?$|^NUMBER \*$/i.test(`${typeName.value} ${first!.value}`);
 }
 
-function parseCreateTable(state: ParserState): void {
+/** Words between CREATE and TABLE. */
+const TABLE_KIND_WORDS = new Set(["OR", "REPLACE", "GLOBAL", "LOCAL", "TEMPORARY", "TEMP", "UNLOGGED", "FOREIGN", "EXTERNAL", "VIRTUAL"]);
+
+/** Moves past TABLE, with any words in front of it. Null if another object is created. */
+function readTableKind(state: ParserState): { isTemporary: boolean } | null {
+  let position = state.pos;
+  let isTemporary = false;
+  while (TABLE_KIND_WORDS.has(state.tokens[position]?.value.toUpperCase() ?? "")) {
+    if (/^TEMP/i.test(state.tokens[position].value)) isTemporary = true;
+    position++;
+  }
+  const token = state.tokens[position];
+  if (token?.type !== "KEYWORD" || token.value.toUpperCase() !== "TABLE") return null;
+  state.pos = position + 1;
+  return { isTemporary };
+}
+
+function parseCreateTable(state: ParserState, isTemporary: boolean): void {
   // skip optional IF NOT EXISTS
   if (expectKeyword(state, "IF")) {
     expectKeyword(state, "NOT");
     expectKeyword(state, "EXISTS");
   }
 
+  const nameToken = peek(state);
   const table = isRecoveryStatementStart(state) ? null : readTableName(state);
   const unquotedName = unquotedNameOf(state, state.tokens[state.pos - 1]);
+  if (isTemporary) {
+    skipToNextStatement(state);
+    return;
+  }
   if (!table) {
     state.errors.push({
       line: getLineNumber(state.newlineOffsets, peek(state)?.position ?? 0),
@@ -1233,10 +1403,12 @@ function parseCreateTable(state: ParserState): void {
   }
   const tableName = table.name;
 
-  if (!expectSymbol(state, "(")) {
+  const skipTable = (reason: string) => {
+    addWarning(state, nameToken?.position ?? 0, `CREATE TABLE ${tableName}: ${reason} - skipped`, tableName);
     skipToNextStatement(state);
-    return;
-  }
+  };
+  // PARTITION OF, LIKE, OF and AS SELECT
+  if (!expectSymbol(state, "(")) return skipTable("no list of columns");
 
   const columns: Column[] = [];
   const tableLevelPKs: string[] = [];
@@ -1285,6 +1457,7 @@ function parseCreateTable(state: ParserState): void {
         continue;
       }
 
+      noteSkippedForeignKey(state, tableName);
       addWarning(
         state,
         constraintToken.position,
@@ -1324,6 +1497,14 @@ function parseCreateTable(state: ParserState): void {
         snippet: kw.value,
       });
       skipToListDelimiter(state);
+      expectSymbol(state, ",");
+      continue;
+    }
+
+    const copied = readLikeClause(state);
+    if (copied === "unknown") return skipTable("could not copy the columns for LIKE");
+    if (copied) {
+      columns.push(...copied);
       expectSymbol(state, ",");
       continue;
     }
@@ -1411,6 +1592,53 @@ function parseCreateTable(state: ParserState): void {
   for (const { column, target } of tableLevelFKs) {
     addForeignKey(state, { ...table, entity }, column, target);
   }
+}
+
+const MAX_COPIED_COLUMNS = 40_000;
+
+/** What can stand after a column called `like`, which SQLite allows. */
+const TYPE_NAME = /^(?:(?:TINY|SMALL|MEDIUM|BIG)?INT|INT[248]|INTEGER|LONG|TEXT|STRING|N?(?:VAR)?CHAR|VARCHAR2|[BC]LOB|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL|NUMBER|BIT|BOOL(?:EAN)?|DATE(?:TIME)?|TIME(?:STAMP)?|JSONB?|UUID|ANY)$/i;
+
+/**
+ * Reads `LIKE table [INCLUDING …]` in a list of columns, and copies the columns
+ * of the table if it is in this text. Null, without a step, for anything else.
+ */
+function readLikeClause(state: ParserState): Column[] | "unknown" | null {
+  if (!matchWord(state, "LIKE") || isQuoted(state, peek(state)!)) return null;
+  const start = state.pos;
+  advance(state);
+  const table = readTableName(state);
+  const found = table ? findEntity(state, table) : undefined;
+  const source = typeof found === "object" ? found : undefined;
+  const isEnd = matchSymbol(state, ",") || matchSymbol(state, ")");
+  if (!table || !(isEnd ? !TYPE_NAME.test(table.name) : matchWord(state, "INCLUDING") || matchWord(state, "EXCLUDING"))) {
+    state.pos = start;
+    return null;
+  }
+  const optionsStart = state.pos;
+  skipToListDelimiter(state);
+  if (!source || state.copiedColumnCount + source.columns.length > MAX_COPIED_COLUMNS) return "unknown";
+  state.copiedColumnCount += source.columns.length;
+  const options = state.tokens.slice(optionsStart, state.pos).map(({ value }) => value.toUpperCase());
+  // The last one that names an option counts, as in INCLUDING ALL EXCLUDING INDEXES.
+  const includes = (option: string) => (
+    options[Math.max(options.lastIndexOf(option), options.lastIndexOf("ALL")) - 1] === "INCLUDING"
+  );
+  const hasKeys = includes("INDEXES"), hasDefaults = includes("DEFAULTS"), hasComments = includes("COMMENTS");
+  return source.columns.filter((column) => !state.removedColumns.has(column)).map((column) => ({
+    ...createColumn({
+      name: column.name,
+      unquotedName: column.unquotedName,
+      type: column.type,
+      nullable: column.nullable,
+      isPrimaryKey: hasKeys && column.isPrimaryKey,
+      isUnique: hasKeys && column.isUnique,
+      isAutoIncrement: (hasDefaults || includes("IDENTITY")) && column.isAutoIncrement,
+      defaultValue: hasDefaults ? column.defaultValue : undefined,
+      comment: hasComments ? column.comment : undefined,
+    }),
+    ...(hasKeys && column.primaryKeyPosition ? { primaryKeyPosition: column.primaryKeyPosition } : {}),
+  }));
 }
 
 function parseCreateIndex(state: ParserState): void {
@@ -1561,6 +1789,21 @@ function isQuoted(state: ParserState, token: Token): boolean {
   return state.input[token.position] !== token.value[0];
 }
 
+const BEFORE_TABLE_NAME = /^(?:INTO|ON|FROM|JOIN|REFERENCES|TABLES?|UPDATE|COPY|TRUNCATE)$/i;
+
+/** Notes the tables that a skipped part names, from token `start` on. A table that it drops is none of them. */
+function noteNamedTables(state: ParserState, start: number): void {
+  const isWord = (token: Token | undefined) => token?.type === "IDENTIFIER" || token?.type === "KEYWORD";
+  for (let index = start; index < state.pos; index++) {
+    const { value } = state.tokens[index];
+    if (!isWord(state.tokens[index]) || !BEFORE_TABLE_NAME.test(value) || !isWord(state.tokens[index + 1])) continue;
+    if (/^TABLE$/i.test(value) && /^DROP$/i.test(state.tokens[index - 1]?.value ?? "")) continue;
+    let last = index + 1;
+    while (state.tokens[last + 1]?.value === "." && isWord(state.tokens[last + 2])) last += 2;
+    if (last < state.pos) state.namedTables.add(state.tokens[last].value);
+  }
+}
+
 /** What stands before a name in a list of ALTER TABLE actions. */
 const BEFORE_NAME = /^(?:,|ADD|COLUMN|ALTER|MODIFY|CHANGE|DROP|RENAME|TO|EXISTS|CONSTRAINT|AFTER|REFERENCES)$/i;
 
@@ -1608,6 +1851,12 @@ function parseAlterAction(state: ParserState, table: StatementTable, tablePositi
   const warnSkipped = (what: string, snippet = tableName) =>
     addWarning(state, position, `ALTER TABLE ${tableName}: ${what} skipped`, snippet);
 
+  // SQL Server scripts every key as ALTER TABLE t WITH CHECK ADD CONSTRAINT ...
+  if (matchWord(state, "WITH") && /^(?:NO)?CHECK$/i.test(state.tokens[state.pos + 1]?.value ?? "")) {
+    advance(state);
+    advance(state);
+  }
+
   if (expectKeyword(state, "ADD")) {
     parseAlterAdd(state, table, tablePosition);
     return;
@@ -1616,6 +1865,7 @@ function parseAlterAction(state: ParserState, table: StatementTable, tablePositi
   if (expectKeyword(state, "DROP")) {
     const target = peek(state);
     if (target?.type === "KEYWORD" && DROP_OBJECT_WORDS.has(target.value.toUpperCase()) && !isDropOfColumnCalledKey(state)) {
+      if (table.entity && dropForeignKey(state, table.entity)) return;
       warnSkipped(`unsupported DROP ${target.value.toUpperCase()}`, target.value);
       return;
     }
@@ -1668,7 +1918,20 @@ function parseAlterAction(state: ParserState, table: StatementTable, tablePositi
   }
 
   if (actionToken && actionToken.type !== "SYMBOL" && SILENT_ALTER_ACTIONS.has(actionToken.value.toUpperCase())) return;
+  noteSkippedForeignKey(state, tableName);
   warnSkipped("unsupported operation");
+}
+
+/** The import has the foreign key in a part that gets skipped, so the merge must not take it for gone. */
+function noteSkippedForeignKey(state: ParserState, tableName: string): void {
+  const start = state.pos;
+  skipToListDelimiter(state);
+  const skipped = state.tokens.slice(start, state.pos);
+  noteNamedTables(state, start);
+  state.pos = start;
+  if (skipped.some(({ type, value }) => type === "KEYWORD" && /^(?:FOREIGN|REFERENCES)$/i.test(value))) {
+    state.unreadKeys.push({ tableName, key: "foreign" });
+  }
 }
 
 /** The part of ALTER COLUMN after the name. Null for a form that is not read. */
@@ -1718,6 +1981,7 @@ function parseAlterAdd(state: ParserState, table: StatementTable, tablePosition:
     return;
   }
   if (hasConstraint) {
+    noteSkippedForeignKey(state, tableName);
     addWarning(state, position, `ALTER TABLE ${tableName}: unsupported ADD CONSTRAINT skipped`, constraint?.name ?? "CONSTRAINT");
     return;
   }
@@ -1778,9 +2042,25 @@ function resolveRelations(state: ParserState): Relation[] {
     return key;
   };
 
+  const targetColumns = new Map<string, ColumnInKeys>();
+  for (const step of state.keySteps) {
+    if ("alter" in step) {
+      changeColumnInKeys(state, targetColumns, step.table, step.alter);
+      continue;
+    }
+    const { foreignKey, target } = step;
+    const entity = findTargetEntity(state, step);
+    if (foreignKey.targetColumn === undefined || entity === "elsewhere") continue;
+    step.targetColumn = noteColumnInKey(targetColumns, { name: target.name, entity }, foreignKey.targetColumn);
+    step.targetColumn.keys.add(step);
+  }
+
   const resolved: Relation[] = [];
   for (const pending of state.pendingForeignKeys) {
     const { relation, foreignKey, target } = pending;
+    if (state.droppedForeignKeys.has(foreignKey)) continue;
+    foreignKey.sourceColumn = pending.sourceColumn.name;
+    if (pending.targetColumn) foreignKey.targetColumn = pending.targetColumn.name;
     // A table that is not in this text can still be on the canvas. Smart Merge looks there.
     const targetEntity = findTargetEntity(state, pending);
     if (targetEntity === "elsewhere") {
@@ -1835,7 +2115,7 @@ function readCurrentSchema(state: ParserState, first: Token): void {
     case "USE": {
       if (isRecoveryStatementStart(state)) return;
       if (/^(?:DATABASE|SCHEMA)$/i.test(peek(state)?.value ?? "") && state.tokens[state.pos + 1]?.type === "IDENTIFIER") advance(state);
-      const database = readTableName(state);
+      const database = readQualifiedName(state);
       if (database) state.current = { names: [normName(database.name)], isDatabase: true };
       return;
     }
@@ -1889,12 +2169,43 @@ function skipPsqlCommand(state: ParserState, first: Token): boolean {
   return true;
 }
 
+/** White space and SQL comments. The limits keep the time linear in the length of the text. */
+const SQL_COMMENT = String.raw`(?:--[^\n]{0,200}\n|/\*(?:[^*]|\*(?!/)){0,200}\*/)`;
+const GAP = String.raw`\s*(?:${SQL_COMMENT}\s*){0,5}`;
+/** What stands between the parts that a string is put together from: quotes, `||`, `+`, a comma, a written line break. */
+const JOINT = String.raw`(?:['"+|,\s]|\\[nrt]|\b[NE](?=')|${SQL_COMMENT}){0,200}`;
+
+/**
+ * The start of a foreign key, with up to four words for its name, and then its columns and REFERENCES. The text can also
+ * end after the columns, or at the bracket before them.
+ */
+const FOREIGN_KEY_IN_CODE = new RegExp(
+  String.raw`\bFOREIGN${GAP}KEY(?:(?=\s|--|/\*)${GAP}[\w$"${"`"}[\].%]+){0,4}${GAP}\(` +
+  String.raw`(?:[^()]{1,500}\)${JOINT}(?:REFERENCES\b|(?<end>$))|["${"`"}[]?(?:'?$|'\s*(?:\|\||[+,])))`,
+  "i",
+);
+
+/**
+ * Whether the token is a string that adds a foreign key: `DO $$ … $$`, `EXEC('…')`, `SET @sql = '…'`. Tools write that
+ * around a key that may exist already. Text that only looks a key up or drops it does not count. The name of the table
+ * is not looked up.
+ */
+function isForeignKeyInCode(tokens: Token[], index: number): boolean {
+  const { type, value } = tokens[index];
+  // MySQL also has strings in double quotes.
+  const match = type === "LITERAL" || type === "IDENTIFIER" ? FOREIGN_KEY_IN_CODE.exec(value) : null;
+  if (match?.groups?.end === undefined) return match !== null;
+  const next = tokens.slice(index + 1, index + 5).find((token) => token.type === type);
+  return /^'?\s*REFERENCES\b/i.test(next?.value ?? "");
+}
+
 export function parse(tokens: Token[], input: string): {
   entities: Entity[];
   relations: Relation[];
   alters: AlterDirective[];
   foreignKeys: ParsedForeignKey[];
   unreadKeys: UnreadKey[];
+  namedTables: Set<string>;
   errors: ParseError[];
   warnings: ParseWarning[];
 } {
@@ -1912,16 +2223,24 @@ export function parse(tokens: Token[], input: string): {
     duplicateColumnsByNormName: new Map(),
     removedColumns: new Set(),
     entitiesWithRemovedColumns: new Set(),
+    foreignKeysByName: new Map(),
+    droppedForeignKeys: new Set(),
+    sourceColumns: new Map(),
+    keySteps: [],
+    separateParts: findSeparateParts(input),
+    copiedColumnCount: 0,
     pendingForeignKeys: [],
     alters: [],
     foreignKeys: [],
     unreadKeys: [],
+    namedTables: new Set(),
+    hasForeignKeyInCode: false,
     errors: [],
     warnings: [],
     newlineOffsets: computeNewlineOffsets(input),
   };
 
-  for (const token of state.tokens) {
+  for (const [index, token] of state.tokens.entries()) {
     if (token.unterminated) {
       state.errors.push({
         line: getLineNumber(state.newlineOffsets, token.position),
@@ -1929,26 +2248,33 @@ export function parse(tokens: Token[], input: string): {
         snippet: token.value,
       });
     }
+    if (isForeignKeyInCode(state.tokens, index)) {
+      state.hasForeignKeyInCode = true;
+      addWarning(state, token.position, "FOREIGN KEY inside a string or a code block - skipped", "FOREIGN KEY");
+    }
   }
 
   while (state.pos < state.tokens.length) {
     if (matchKeyword(state, "CREATE")) {
       advance(state);
-      if (matchKeyword(state, "TABLE")) {
-        advance(state);
-        parseCreateTable(state);
+      const tableKind = readTableKind(state);
+      if (tableKind) {
+        parseCreateTable(state, tableKind.isTemporary);
         continue;
       }
       if (matchKeyword(state, "INDEX") || matchKeyword(state, "UNIQUE")) {
         parseCreateIndex(state);
         continue;
       }
+      const start = state.pos;
       skipToNextStatement(state);
+      noteNamedTables(state, start);
       continue;
     }
 
     if (matchKeyword(state, "ALTER")) {
       advance(state);
+      while (/^(?:ONLINE|IGNORE|FOREIGN)$/i.test(peek(state)?.value ?? "")) advance(state); // older MySQL, and PostgreSQL
       if (matchKeyword(state, "TABLE")) {
         advance(state);
         parseAlterTable(state);
@@ -1986,6 +2312,7 @@ export function parse(tokens: Token[], input: string): {
             parts.push(part);
           }
           const table = parts.length >= 2 ? toTableName(parts.slice(0, -1)) : null;
+          if (table) state.namedTables.add(table.name);
           const colName = parts.length >= 1 ? parts[parts.length - 1] : null;
           if (colName && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
@@ -2013,8 +2340,13 @@ export function parse(tokens: Token[], input: string): {
       });
     }
     if (t.type !== "SYMBOL" || t.value !== ";") {
+      const start = state.pos;
       skipToNextStatement(state);
+      noteNamedTables(state, start - 1);
     }
+  }
+  if (state.hasForeignKeyInCode) {
+    for (const { name } of state.entities) state.unreadKeys.push({ tableName: name, key: "foreign" });
   }
 
   for (const entity of state.entitiesWithRemovedColumns) {
@@ -2025,8 +2357,9 @@ export function parse(tokens: Token[], input: string): {
     entities: state.entities,
     relations: resolveRelations(state),
     alters: state.alters,
-    foreignKeys: state.foreignKeys,
+    foreignKeys: state.foreignKeys.filter((foreignKey) => !state.droppedForeignKeys.has(foreignKey)),
     unreadKeys: state.unreadKeys,
+    namedTables: state.namedTables,
     errors: state.errors,
     warnings: state.warnings,
   };

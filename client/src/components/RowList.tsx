@@ -9,6 +9,8 @@ interface RowListProps<T> {
   items: readonly T[];
   /** Height of a row with a single line of text, in px. */
   rowHeight: number;
+  /** Width of what stands beside the name, in px. */
+  asideWidth?: number;
   /** The name in the row. It stands in for the row until that is drawn. */
   text: (item: T) => string;
   children: (item: T) => ReactNode;
@@ -16,7 +18,7 @@ interface RowListProps<T> {
 
 /**
  * The rows of a list inside a dialog. A long list is cut into groups, and a
- * group is a single piece of text until it comes near the visible part. The
+ * group is only the names of its rows until it comes near the visible part. The
  * browser's search and screen readers find that text too. A group that was drawn
  * stays, because its rows can have the focus or be open.
  *
@@ -25,9 +27,9 @@ interface RowListProps<T> {
  *
  * The text has to be about as high as the rows. Otherwise a name that the search
  * found moves out of view when its group is drawn. So a list belongs here only if
- * the name alone, in the monospace font, decides how high a row is.
+ * the name, in the monospace font, decides how high a row is.
  */
-export function RowList<T>({ items, rowHeight, text, children }: RowListProps<T>) {
+export function RowList<T>({ items, rowHeight, asideWidth, text, children }: RowListProps<T>) {
   const [drawn, setDrawn] = useState<ReadonlySet<number>>(new Set());
   const draw = useCallback((...groups: number[]) => {
     setDrawn((prev) => (groups.every((group) => prev.has(group)) ? prev : new Set([...prev, ...groups])));
@@ -42,6 +44,7 @@ export function RowList<T>({ items, rowHeight, text, children }: RowListProps<T>
       key={group}
       items={items}
       rowHeight={rowHeight}
+      asideWidth={asideWidth}
       text={text}
       group={group}
       isLast={group === last}
@@ -63,6 +66,7 @@ interface RowGroupProps<T> extends RowListProps<T> {
 const RowGroup = memo(function RowGroup<T>({
   items,
   rowHeight,
+  asideWidth = 0,
   text,
   children,
   group,
@@ -91,9 +95,10 @@ const RowGroup = memo(function RowGroup<T>({
       </div>
     );
   }
+  const sizes = { "--row-height": `${rowHeight}px`, "--row-aside": `${asideWidth}px` } as CSSProperties;
   return (
-    <div ref={textRef} className="row-group-text" style={{ "--row-height": `${rowHeight}px` } as CSSProperties}>
-      {rows.map(text).join("\n\n")}
+    <div ref={textRef} className="row-group-text" style={sizes}>
+      {rows.map((row, index) => <div key={index}>{text(row)}</div>)}
     </div>
   );
 }) as <T>(props: RowGroupProps<T>) => ReactNode;
