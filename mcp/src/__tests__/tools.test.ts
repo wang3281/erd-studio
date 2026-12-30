@@ -149,6 +149,197 @@ describe("tools", () => {
     assert.equal(await join("message", "tag"), `${sql}\n\nThis uses relations that the app suggested and nobody confirmed, so check the conditions.`);
   });
 
+  it("show other ways to join tables that are as short", async () => {
+    await ai.call("create_project", {
+      name: "library",
+      sql: `
+        CREATE TABLE members (id BIGINT PRIMARY KEY);
+        CREATE TABLE books (id BIGINT PRIMARY KEY);
+        CREATE TABLE loans (member_id BIGINT REFERENCES members(id), book_id BIGINT REFERENCES books(id));
+        CREATE TABLE reservations (member_id BIGINT REFERENCES members(id), book_id BIGINT REFERENCES books(id));
+      `,
+    });
+    const join = (from: string, to: string) => ai.call("find_join_path", { project: "library", from, to });
+    assert.equal(await join("loans", "reservations"), [
+      "FROM loans\nJOIN members ON loans.member_id = members.id\nJOIN reservations ON reservations.member_id = members.id",
+      "Other ways are as short. Each way relates the rows through other tables, so choose the one that is meant:",
+      "FROM loans\nJOIN books ON loans.book_id = books.id\nJOIN reservations ON reservations.book_id = books.id",
+    ].join("\n\n"));
+    assert.equal(await join("loans", "members"), "FROM loans\nJOIN members ON loans.member_id = members.id");
+
+    const addParents = (names: string[]) => ai.call("edit_schema", {
+      project: "library",
+      operations: names.flatMap((name) => [
+        { op: "add_table", table: name, columns: [{ name: "id", type: "bigint", primary_key: true }] },
+        ...["loans", "reservations"].flatMap((table) => [
+          { op: "add_column", table, column: `${name}_id`, type: "bigint" },
+          { op: "add_relation", table, column: `${name}_id`, to_table: name },
+        ]),
+      ]),
+    });
+    await addParents(["branch", "region", "staff"]);
+    const all = await join("loans", "reservations");
+    assert.equal(all.match(/^FROM /gm)?.length, 5);
+    assert.match(all, /Other ways are as short\./);
+    await addParents(["shelf"]);
+    const some = await join("loans", "reservations");
+    assert.equal(some.match(/^FROM /gm)?.length, 5);
+    assert.match(some, /There are more than 4 other ways that are as short\. These are some of them\./);
+  });
+
+  async function createTiedPaths(project: string, parents: string[], manyToMany: string[]) {
+    const references = parents.map((name) => `${name}_id BIGINT REFERENCES ${name}(id)`).join(", ");
+    await ai.call("create_project", {
+      name: project,
+      sql: `
+        ${parents.map((name) => `CREATE TABLE ${name} (id BIGINT PRIMARY KEY);`).join("\n")}
+        CREATE TABLE posts (id BIGINT PRIMARY KEY, ${references});
+        CREATE TABLE notes (${references});
+      `,
+    });
+    await person.updateProject(project, (schema) => {
+      const posts = schema.entities.find((table) => table.name === "posts")!;
+      const targets = new Set(schema.entities.filter((table) => manyToMany.includes(table.name)).map((table) => table.id));
+      return {
+        ...schema,
+        relations: schema.relations.map((relation) => relation.sourceEntityId === posts.id && targets.has(relation.targetEntityId)
+          ? { ...relation, cardinality: "N:M" } : relation),
+      };
+    });
+  }
+
+  it("rank a seventh complete path ahead of six missing join tables", async () => {
+    const project = "late_fk";
+    const missing = ["a", "b", "c", "d", "e", "f"];
+    await createTiedPaths(project, [...missing, "authors"], missing);
+    const paths = await ai.call("find_join_path", { project, from: "posts", to: "notes" });
+    assert.equal(paths.split("\n\n")[0], "FROM posts\nJOIN authors ON posts.authors_id = authors.id\nJOIN notes ON notes.authors_id = authors.id");
+    assert.match(paths, /There are more than 4 other ways that use as few relations\./);
+    assert.equal(paths.match(/no condition: N:M/g)?.length, 4);
+  });
+
+  it("count a hidden longer SQL path when comparing lengths", async () => {
+    const project = "hidden_join";
+    await createTiedPaths(project, ["a", "b", "c", "d", "e", "tags"], ["tags"]);
+    await ai.call("import_sql", { project, sql: "CREATE TABLE post_tags (post_id BIGINT REFERENCES posts(id), tag_id BIGINT REFERENCES tags(id));" });
+    const paths = await ai.call("find_join_path", { project, from: "posts", to: "notes" });
+    assert.equal(paths.match(/^FROM posts$/gm)?.length, 5);
+    for (const name of ["a", "b", "c", "d", "e"]) assert.ok(paths.includes(`JOIN ${name} ON `));
+    assert.doesNotMatch(paths, /JOIN post_tags|are as short/);
+    assert.match(paths, /There are more than 4 other ways that use as few relations\./);
+  });
+
+  it("count three unique SQL paths after expanding six N:M routes", async () => {
+    const project = "six_shortcuts";
+    const pairs = [1, 2, 3];
+    await ai.call("create_project", {
+      name: project,
+      sql: `
+        CREATE TABLE a (id BIGINT PRIMARY KEY);
+        CREATE TABLE d (id BIGINT PRIMARY KEY);
+        ${pairs.map((i) => `
+          CREATE TABLE x${i} (id BIGINT PRIMARY KEY, a_id BIGINT REFERENCES a(id), y_id BIGINT REFERENCES y${i}(id), d_id BIGINT REFERENCES d(id));
+          CREATE TABLE y${i} (id BIGINT PRIMARY KEY, a_id BIGINT REFERENCES a(id), x_id BIGINT REFERENCES x${i}(id), d_id BIGINT REFERENCES d(id));
+        `).join("\n")}
+      `,
+    });
+    await person.updateProject(project, (schema) => {
+      const name = (id: string) => schema.entities.find((table) => table.id === id)!.name;
+      return {
+        ...schema,
+        relations: schema.relations.map((relation) => /^(y\da|x\dd)$/.test(name(relation.sourceEntityId) + name(relation.targetEntityId))
+          ? { ...relation, cardinality: "N:M" } : relation),
+      };
+    });
+    const paths = await ai.call("find_join_path", { project, from: "a", to: "d" });
+    assert.equal(paths.match(/^FROM a$/gm)?.length, 3);
+    for (const i of pairs) assert.match(paths, new RegExp(`JOIN x${i} ON .*\nJOIN y${i} ON .*\nJOIN d ON `));
+    assert.doesNotMatch(paths, /There are more than 4 other ways/);
+    assert.match(paths, /Other ways are as short\./);
+  });
+
+  it("put complete, shorter SQL first and flag only the path using a suggested join table", async () => {
+    const project = "tied_joins";
+    await ai.call("create_project", {
+      name: project,
+      sql: `
+        CREATE TABLE tags (id BIGINT PRIMARY KEY);
+        CREATE TABLE authors (id BIGINT PRIMARY KEY);
+        CREATE TABLE posts (id BIGINT PRIMARY KEY, tag_id BIGINT REFERENCES tags(id), author_id BIGINT REFERENCES authors(id));
+        CREATE TABLE notes (tag_id BIGINT REFERENCES tags(id), author_id BIGINT REFERENCES authors(id));
+      `,
+    });
+    await person.updateProject(project, (schema) => ({
+      ...schema,
+      relations: schema.relations.map((relation, index) => index === 0 ? { ...relation, cardinality: "N:M" } : relation),
+    }));
+    const paths = () => ai.call("find_join_path", { project, from: "posts", to: "notes" });
+    const regular = "FROM posts\nJOIN authors ON posts.author_id = authors.id\nJOIN notes ON notes.author_id = authors.id";
+    const heading = "Other ways use as few relations. Each way relates the rows through other tables, so choose the one that is meant:";
+    const missing = await paths();
+    assert.ok(missing.startsWith([regular, heading, "FROM posts\nJOIN tags -- no condition"].join("\n\n")));
+
+    await ai.call("import_sql", { project, sql: "CREATE TABLE post_tags (post_id BIGINT REFERENCES posts(id), tag_id BIGINT REFERENCES tags(id));" });
+    const expanded = "FROM posts\nJOIN post_tags ON post_tags.post_id = posts.id\nJOIN tags ON post_tags.tag_id = tags.id\nJOIN notes ON notes.tag_id = tags.id";
+    const expected = [regular, heading, expanded].join("\n\n");
+    assert.equal(await paths(), expected);
+    await person.updateProject(project, (schema) => {
+      const joinTable = schema.entities.find((table) => table.name === "post_tags")!;
+      return {
+        ...schema,
+        relations: schema.relations.map((relation) => relation.sourceEntityId === joinTable.id ? { ...relation, source: "inferred" } : relation),
+      };
+    });
+    assert.equal(await paths(), `${expected}\n-- Uses suggested relations that nobody confirmed; check the conditions.`);
+  });
+
+  it("notice quoted names even when only an alternative on the second path needs quotes", async () => {
+    const project = "quoted_joins";
+    await ai.call("create_project", {
+      name: project,
+      sql: `
+        CREATE TABLE teams (id BIGINT PRIMARY KEY);
+        CREATE TABLE clubs (id BIGINT PRIMARY KEY);
+        CREATE TABLE players (team_id BIGINT REFERENCES teams(id), club_id BIGINT REFERENCES clubs(id), "other club" BIGINT REFERENCES clubs(id));
+        CREATE TABLE coaches (team_id BIGINT REFERENCES teams(id), club_id BIGINT REFERENCES clubs(id));
+      `,
+    });
+    const paths = await ai.call("find_join_path", { project, from: "players", to: "coaches" });
+    assert.deepEqual(paths.split("\n\n"), [
+      "FROM players\nJOIN teams ON players.team_id = teams.id\nJOIN coaches ON coaches.team_id = teams.id",
+      "Other ways are as short. Each way relates the rows through other tables, so choose the one that is meant:",
+      "FROM players\nJOIN clubs ON players.club_id = clubs.id\nJOIN coaches ON coaches.club_id = clubs.id",
+      "Some names are in quotes for PostgreSQL. MySQL needs backticks instead.",
+      'Some of these tables are connected in more than one way. Choose the one that is meant:\n- players."other club" = clubs.id instead of players.club_id = clubs.id',
+    ]);
+  });
+
+  it("show one SQL path when two N:M routes expand to the same tables", async () => {
+    const project = "duplicate_joins";
+    await ai.call("create_project", {
+      name: project,
+      sql: `
+        CREATE TABLE a (id BIGINT PRIMARY KEY);
+        CREATE TABLE d (id BIGINT PRIMARY KEY);
+        CREATE TABLE x (id BIGINT PRIMARY KEY, a_id BIGINT REFERENCES a(id), y_id BIGINT REFERENCES y(id), d_id BIGINT REFERENCES d(id));
+        CREATE TABLE y (id BIGINT PRIMARY KEY, a_id BIGINT REFERENCES a(id), x_id BIGINT REFERENCES x(id), d_id BIGINT REFERENCES d(id));
+      `,
+    });
+    // The shortcuts a-y and x-d both expand into a-x-y-d.
+    await person.updateProject(project, (schema) => {
+      const name = (id: string) => schema.entities.find((table) => table.id === id)!.name;
+      return {
+        ...schema,
+        relations: schema.relations.map((relation) => ["ya", "xd"].includes(name(relation.sourceEntityId) + name(relation.targetEntityId))
+          ? { ...relation, cardinality: "N:M" } : relation),
+      };
+    });
+    const paths = await ai.call("find_join_path", { project, from: "a", to: "d" });
+    assert.equal(paths.match(/^FROM /gm)?.length, 1);
+    assert.match(paths, /^FROM a\nJOIN x ON .*\nJOIN y ON .*\nJOIN d ON /);
+    assert.doesNotMatch(paths, /Other ways/);
+  });
+
   it("save all operations of an edit or none", async () => {
     await ai.call("create_project", { name: "edit", sql: SQL });
     const added = { op: "add_table", table: "coupons", columns: [{ name: "id", type: "bigint", primary_key: true }, { name: "kind", type: "text", default: "fixed" }] };

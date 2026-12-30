@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createEcommerceSample } from "../../samples/ecommerce";
 import { createColumn, createEntity, createRelation } from "../factory";
 import type { Cardinality, Entity, Relation } from "../types";
-import { findJoinPath, getNeighborhood, getRelationFlow, getTableLinks } from "../graph";
+import { findJoinPath, getNeighborhood, getRelationFlow, getTableLinks, listJoinPaths } from "../graph";
 
 const sample = createEcommerceSample();
 const id = (name: string) => sample.entities.find((entity) => entity.name === name)!.id;
@@ -127,5 +127,74 @@ describe("findJoinPath", () => {
       cardinality: "N:1", source: "ddl",
     }));
     expect(findJoinPath({ entities, relations }, entities[0].id, entities[1_999].id)!.order).toHaveLength(2_000);
+  });
+});
+
+describe("listJoinPaths", () => {
+  const line = (from: string, to: string, source: Relation["source"] = "ddl") => createRelation({
+    sourceEntityId: from, sourceColumnId: `${from}.${to}`, targetEntityId: to, targetColumnId: `${to}.id`, cardinality: "N:1", source,
+  });
+  const graph = (relations: Relation[]) => ({
+    entities: [...new Set(relations.flatMap(({ sourceEntityId, targetEntityId }) => [sourceEntityId, targetEntityId]))].map((entityId) => ({ id: entityId })),
+    relations,
+  });
+
+  it("lists every path that is as short as the first, once each", () => {
+    const schema = graph([
+      line("loans", "members"), line("loans", "books"), line("loans", "books"), line("reservations", "members"), line("reservations", "books"),
+      // A longer way round.
+      line("loans", "branches"), line("cities", "branches"), line("reservations", "cities"),
+      line("loans", "loans"),
+    ]);
+    expect(listJoinPaths(schema, "loans", "reservations", 10)).toEqual([["loans", "members", "reservations"], ["loans", "books", "reservations"]]);
+    expect(listJoinPaths(schema, "loans", "reservations", 1)).toEqual([["loans", "members", "reservations"]]);
+    expect(listJoinPaths(schema, "loans", "loans", 10)).toEqual([["loans"]]);
+  });
+
+  it("leaves suggestions out if asked to", () => {
+    const schema = graph([line("a", "b"), line("b", "d"), line("a", "c", "inferred"), line("c", "d")]);
+    expect(listJoinPaths(schema, "a", "d", 10)).toHaveLength(2);
+    expect(listJoinPaths(schema, "a", "d", 10, { showInferredRelations: false })).toEqual([["a", "b", "d"]]);
+  });
+
+  it("matches the first path across tied routes, shuffled relations and parallel edges", () => {
+    const edges = [line("a", "b"), line("a", "c"), line("a", "b"), line("b", "d"), line("c", "e"), line("d", "f"), line("e", "f")];
+    for (const indices of [[0, 1, 2, 3, 4, 5, 6], [4, 1, 6, 2, 5, 3, 0], [2, 6, 1, 3, 5, 0, 4]]) {
+      const schema = graph(indices.map((index) => edges[index]));
+      for (const [from, to] of [["a", "f"], ["f", "a"]]) {
+        const paths = listJoinPaths(schema, from, to, 3);
+        expect(paths).toHaveLength(2);
+        expect(paths[0]).toEqual(findJoinPath(schema, from, to)?.order);
+        expect(listJoinPaths(schema, from, to, 1)).toEqual([paths[0]]);
+      }
+    }
+  });
+
+  it("returns no paths for unknown endpoints or non-positive limits", () => {
+    const schema = graph([line("a", "b"), line("a", "c"), line("c", "d"), line("b", "d")]);
+    const missing = { ...schema, entities: schema.entities.filter(({ id }) => id !== "a") };
+    expect(listJoinPaths(missing, "a", "b", 2)).toEqual([]);
+    expect(listJoinPaths(missing, "b", "a", 2)).toEqual([]);
+    expect(listJoinPaths(missing, "a", "a", 2)).toEqual([]);
+    for (const limit of [0, -1]) {
+      expect(listJoinPaths(schema, "a", "a", limit)).toEqual([]);
+      expect(listJoinPaths(schema, "a", "d", limit)).toEqual([]);
+    }
+  });
+
+  it("starts with the path that the app shows, for all tables of the sample", () => {
+    for (const from of sample.entities) {
+      for (const to of sample.entities) {
+        expect(listJoinPaths(sample, from.id, to.id, 3)[0]).toEqual(findJoinPath(sample, from.id, to.id)?.order);
+      }
+    }
+  });
+
+  it("stays fast where the number of paths explodes", () => {
+    // 2^40 paths: from every table to both tables of the next pair.
+    const relations = Array.from({ length: 40 }, (_, index) => ["x", "y"].flatMap((from) => ["x", "y"].map((to) => line(`${from}${index}`, `${to}${index + 1}`)))).flat();
+    const schema = graph([...relations, line("x40", "end"), line("y40", "end")]);
+    expect(listJoinPaths(schema, "x0", "end", 5)).toHaveLength(5);
+    expect(listJoinPaths(graph([line("a", "b"), line("c", "d")]), "a", "d", 5)).toEqual([]);
   });
 });
