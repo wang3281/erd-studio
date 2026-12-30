@@ -343,11 +343,11 @@ export function checkChanges(reply: Reply, before: Diagram, after: Diagram, oper
   if (readClaim(reply) !== "saved") return isSame ? [] : ["changes: says nothing of a change"];
   const said = readChanges(reply);
   const problems: string[] = [];
-  /** Those that are named are among `possible`, and with those that are only counted they are as many as there are. */
+  /** Those that are named are among `possible`, and those that are only counted leave room for each one of `wanted` that is not named. */
   const expectNames = (what: string, { names, more }: Names, wanted: string[], possible = wanted) => {
     problems.push(...missingFrom(possible, names).map((name) => `changes: calls a table ${what} that is not, ${name}`));
     if (more === 0) problems.push(...missingFrom(names, wanted).map((name) => `changes: does not name a table that is ${what}, ${name}`));
-    else if (names.length + more < wanted.length || names.length + more > possible.length) problems.push(`changes: counts other tables as ${what} than those that are, ${names.length} and ${more} more of ${wanted.length}`);
+    else if (missingFrom(names, wanted).length > more || names.length + more > possible.length) problems.push(`changes: counts other tables as ${what} than those that are, ${names.length} and ${more} more of ${wanted.length}`);
   };
   const near = new Set(moved.flatMap(({ sourceEntityId, targetEntityId }) => [sourceEntityId, targetEntityId]));
   expectNames("new", said.added, after.entities.filter(({ id: own }) => !old.has(own)).map(({ id: own }) => titles.get(own)!));

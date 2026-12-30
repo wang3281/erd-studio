@@ -75,6 +75,9 @@ it("finds a list that is cut and has no room for all relations that are other on
   expect(check(apart, "ea", "e, and 2 more")).toBe("");
   expect(check(apart, "ea", "e, and 1 more")).toMatch(/names neither table of a relation|has no room/);
   expect(check(apart, "e", "e, a, and 1 more")).toBe("");
+  // Two that have changed themselves need two places, also if a third name makes the count right.
+  expect(check(apart.slice(0, 1), "ef", "a, and 1 more")).toMatch(/counts other tables as changed/);
+  expect(check(apart.slice(0, 1), "ef", "a, and 2 more")).toBe("");
   // One table can stand for all relations that it is an end of, but not for three that go round.
   expect(check(["ab", "ac", "da"], "e", "e, and 1 more")).toBe("");
   expect(check(["aa"], "e", "e, and 1 more")).toBe("");
@@ -200,6 +203,9 @@ it("finds a column of others that an undo has moved", () => {
   for (const [result, isFine] of [["axbc", true], ["abxc", false], ["xabc", false]] as const) expect(judge("abc", "ab", "axb", result) === "", result).toBe(isFine);
   // My change has turned c and d. That says nothing about what is between a and b.
   for (const [result, isFine] of [["axbcd", true], ["abxcd", false], ["xabcd", false]] as const) expect(judge("abcd", "abdc", "axbdc", result) === "", result).toBe(isFine);
+  // It has turned b and c, and not a, which x is behind or before.
+  for (const [result, isFine] of [["abxc", true], ["abcx", true], ["axbc", true], ["xabc", false]] as const) expect(judge("abc", "acb", "acbx", result) === "", result).toBe(isFine);
+  for (const [result, isFine] of [["xabc", true], ["axbc", false], ["abcx", false]] as const) expect(judge("abc", "acb", "xacb", result) === "", result).toBe(isFine);
   // It has turned those around x, so x can follow the one or come before the other.
   for (const result of ["axb", "abx", "xab"]) expect(judge("ab", "ba", "bxa", result), result).toBe("");
   // Others have put a key column of my change first. It can go or stay there.
@@ -281,6 +287,22 @@ it("keeps an example for each kind of change that breaks a law", async () => {
   expect(await collect(["add_table"], [[add, color, remove]])).toEqual([["add_table"]]);
   // Two pairs in one call.
   expect(await collect([["add_table", "add_column"], ["update_table", "delete_table"]], [[add, color, op("add_column"), remove]])).toEqual([["add_table+add_column"], ["update_table+delete_table"]]);
+});
+
+it("keeps an example that breaks a law in one project after it has looked for it in another one", async () => {
+  const kinds = ["delete_table", "update_table", "add_column"] as const;
+  const [remove, ...others] = kinds.map((op): Operation => ({ op, table: "users" }));
+  const run = async (start: StartName, steps: Step[]) => {
+    const changes = steps.flatMap((step) => ("change" in step ? [step.change as Operation[]] : []));
+    const undone = changes.findLast((change) => change.includes(remove) || (start !== "an empty project" && others.every((other) => change.some(({ op }) => op === other.op))));
+    return { problems: undone ? ["undo: loses a table, users"] : [], undone, texts: changes.map((change) => change.map(({ op }) => op).join("+")) };
+  };
+  const examples = new Examples(run);
+  for (const [start, change] of [["an empty project", [remove, ...others]], ["two tables with one name", others]] as const) {
+    const { problems, undone } = await run(start, [{ change: [...change] }]);
+    await examples.add(start, [{ change: [...change] }], problems, undone);
+  }
+  expect(examples.list().map((text) => text.split("\n    ").at(-1))).toEqual(["delete_table", "update_table+add_column"]);
 });
 
 it("finds a claim about a save that is not so", () => {

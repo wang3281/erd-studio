@@ -194,8 +194,9 @@ function judgeTurned(orders: Orders, isReturning: boolean): OrderFault | undefin
 
 /**
  * Law: also what is not in all four stays where others have put it. If my change has turned nothing, that is so for
- * everything that is there. Else it is so for two that others have turned, and for what they have added between two that
- * have the same order as before my change.
+ * everything that is there. Else it is so for two that others have turned, for what they have added between two that
+ * have the same order as before my change, and for what they have added on one side of a column that my change has
+ * turned with no other.
  */
 function judgePlaces([before, after, current, result]: Orders): OrderFault | undefined {
   const left = current.filter((id) => result.includes(id));
@@ -204,8 +205,11 @@ function judgePlaces([before, after, current, result]: Orders): OrderFault | und
   if (wrong.some(isTheirs)) return "theirs";
   if (hasSameOrder(before, after)) return wrong.length === 0 ? undefined : wrong.some((pair) => pair.some((id) => !after.includes(id))) ? "theirs" : "nobody's";
   const isAround = (id: string) => before.includes(id) && after.includes(id);
+  const around = left.filter(isAround);
+  const still = around.filter((a) => around.every((b) => a === b || isBefore(before, a, b) === isBefore(after, a, b)));
   for (const [index, id] of left.entries()) {
     if (after.includes(id) || before.includes(id)) continue;
+    if (still.some((other) => isBefore(current, id, other) !== isBefore(result, id, other))) return "theirs";
     const [one, other] = [left.slice(0, index).findLast(isAround), left.slice(index + 1).find(isAround)];
     if (one && other && isBefore(before, one, other) && !(isBefore(result, one, id) && isBefore(result, id, other))) return "theirs";
   }
@@ -218,7 +222,7 @@ function judgeKey(keys: ReturnType<typeof orderOfKey>[], isLikeColumns: boolean)
   const orders = keys.map(({ ids }) => ids) as Orders;
   const [before, , current, result] = orders;
   if (old.isOwn && !mine.isOwn && !theirs.isOwn) {
-    // My change has taken the order of the key away. If others have moved the columns since, the undo can bring it back or leave the key to the columns.
+    // My change has taken the order of the key away. If others have moved the columns since, the undo can bring it back or leave the key to the columns, for each two of them.
     if (!hasTurned(orders)) return judgeKept(orders);
     const common = listCommon(orders);
     return common.some((a) => common.some((b) => isBefore(before, a, b) && isBefore(current, a, b) && isBefore(result, b, a))) ? "mine" : undefined;
@@ -362,6 +366,7 @@ type Run = (start: StartName, steps: Step[]) => Promise<{ problems: string[]; un
 export class Examples {
   private readonly found = new Map<string, string>();
   private readonly seen = new Set<string>();
+  private readonly tried = new Set<string>();
   /** The kinds of the examples that take several, by law. */
   private readonly together = new Map<string, string[][]>();
   /** `run` tells a story, up to the undo that breaks a law. */
@@ -372,14 +377,17 @@ export class Examples {
   private kindsOf = (change: Change = []): string[] => (typeof change === "string" ? ["SQL"] : [...new Set(change.map(({ op }) => op))].sort());
 
   async add(start: StartName, steps: Step[], problems: string[], undone: Change = []): Promise<void> {
-    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(law, undone)) await this.explain(start, steps, law, undone);
+    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(this.seen, law, undone, start)) await this.explain(start, steps, law, undone);
   }
 
-  /** The same law and change once more would give the same example. */
-  private isNew(law: string, change: Change): boolean {
-    const label = `${law} ${show(change)}`;
-    if (this.seen.has(label) || this.found.has(`${law} ${this.kindsOf(change).join("+")}`)) return false;
-    this.seen.add(label);
+  /**
+   * Whether there is no example yet of this law and these kinds, and `place` has not given one before with this change.
+   * What only might break the law is `tried` in its story, and says nothing about another one that has broken it.
+   */
+  private isNew(before: Set<string>, law: string, change: Change, place: string): boolean {
+    const label = `${law} ${show(change)} ${place}`;
+    if (before.has(label) || this.found.has(`${law} ${this.kindsOf(change).join("+")}`)) return false;
+    before.add(label);
     return true;
   }
 
@@ -388,6 +396,7 @@ export class Examples {
     const kinds = this.kindsOf(undone);
     if (typeof undone === "string" || kinds.length < 2) return this.keep(start, steps, law, (other) => other.join() === kinds.join());
     const at = this.findCall(steps, undone);
+    const place = JSON.stringify([start, steps.toSpliced(at, 1)]);
     let explained = await this.splitUp(start, steps, law, undone);
     if (explained.size === 0) {
       // Only several operations in one call break it. Fewer kinds of them are an example too, if those of no other example are among them.
@@ -396,7 +405,7 @@ export class Examples {
       let from = isWanted(kinds) ? steps : undefined;
       for (let index = 0; !from && index < undone.length; index++) {
         const fewer = undone.toSpliced(index, 1);
-        if (isWanted(this.kindsOf(fewer)) && this.isNew(law, fewer)) from = await this.pickBroken(start, steps.with(at, { change: fewer }), law, isWanted, 10);
+        if (isWanted(this.kindsOf(fewer)) && this.isNew(this.tried, law, fewer, place)) from = await this.pickBroken(start, steps.with(at, { change: fewer }), law, isWanted, 10);
       }
       if (from) await this.keep(start, from, law, isWanted);
       const known = listKnown(kinds).flat();
@@ -404,7 +413,7 @@ export class Examples {
     }
     // The others can break it too, together and without those.
     const rest = undone.filter((operation) => !explained.has(operation));
-    if (rest.length < 2 || !this.isNew(law, rest)) return;
+    if (rest.length < 2 || !this.isNew(this.tried, law, rest, place)) return;
     for (const first of [undone.filter((operation) => explained.has(operation)), []]) {
       const calls = [first, rest].filter((call) => call.length > 0);
       const other = await this.pickBroken(start, steps.toSpliced(at, 1, ...calls.map((change): Step => ({ change }))), law, (own) => own.join() === this.kindsOf(rest).join(), 10);
