@@ -12,6 +12,7 @@ The tests in `client/` and `server/` say what the app does with one input. A gua
 | `merge/` | After Smart Merge the diagram is what the SQL says, everything else stays, and the preview says exactly what changes | PostgreSQL, MySQL, Chromium |
 | `state/` | Undo, drafts, saving and merging lose no work and say nothing untrue, with a network that fails and several tabs | An account that the guard keeps on its own |
 | `server/` | Every route and every setting does what HTTP and the documents say, and no secret gets out | HTTP, a second process on the same database, the real Codex |
+| `mcp/` | An AI app gets true answers, its changes do exactly what the tools say, undo and work at the same time lose nothing of others, and no secret gets out | PostgreSQL, MySQL, an account that the guard keeps on its own |
 | `canvas/` | Tables, lines and texts can be read and hit at every zoom, on every screen | Geometry |
 
 Types and lint rules are the simplest guards. They are in `client/eslint-rules.js`, `server/eslint-rules.js` and the ESLint configurations beside them, and run with `cd client && npm run lint` and `cd server && npm run lint`.
@@ -19,7 +20,7 @@ Types and lint rules are the simplest guards. They are in `client/eslint-rules.j
 ## Run
 
 ```bash
-npm ci --prefix client && npm ci --prefix server && npm ci --prefix guards
+npm ci --prefix client && npm ci --prefix server && npm ci --prefix mcp && npm ci --prefix guards
 cd client && npx playwright install --only-shell chromium && cd ..
 docker run --rm -d -p 3306:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.4
 
@@ -52,5 +53,5 @@ Accepting a new line is right only if the new behavior is intended. Say why in t
 ## What they do not see
 
 - What only happens inside the components of the page, apart from the import dialog. The browser tests in `client/e2e` look at some of it.
-- The MCP server in `mcp/`.
+- How well an AI app works with the MCP server in `mcp/`. The guards only call its tools.
 - Firefox, Safari, real phones, and signing in at the real GitHub.

@@ -12,6 +12,7 @@
 | `merge/` | Smart Merge 뒤의 다이어그램은 SQL과 같고, 나머지는 그대로이며, 미리보기는 바뀌는 것만 정확히 말한다 | PostgreSQL, MySQL, Chromium |
 | `state/` | 네트워크가 끊기고 탭이 여러 개여도 실행 취소, 초안, 저장, 병합이 작업을 잃지 않고 사실과 다른 말을 하지 않는다 | 검사가 따로 적는 장부 |
 | `server/` | 모든 경로와 설정이 HTTP와 문서대로 동작하고 비밀 값이 새지 않는다 | HTTP 규격, 같은 데이터베이스를 쓰는 다른 프로세스, 실제 Codex |
+| `mcp/` | AI 앱이 받는 답은 사실이고, 변경은 도구의 설명대로만 이루어지며, 되돌리거나 동시에 작업해도 다른 사람의 작업을 잃지 않고, 비밀 값이 새지 않는다 | PostgreSQL, MySQL, 검사가 따로 적는 장부 |
 | `canvas/` | 어떤 확대 비율과 화면에서도 테이블, 선, 글자를 읽고 누를 수 있다 | 기하 계산 |
 
 가장 단순한 검사는 타입과 린트 규칙입니다. `client/eslint-rules.js`, `server/eslint-rules.js`와 그 옆의 ESLint 설정에 있고 `cd client && npm run lint`와 `cd server && npm run lint`로 실행합니다.
@@ -19,7 +20,7 @@
 ## 실행
 
 ```bash
-npm ci --prefix client && npm ci --prefix server && npm ci --prefix guards
+npm ci --prefix client && npm ci --prefix server && npm ci --prefix mcp && npm ci --prefix guards
 cd client && npx playwright install --only-shell chromium && cd ..
 docker run --rm -d -p 3306:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.4
 
@@ -52,5 +53,5 @@ GUARDS_MYSQL_URL=mysql://root@127.0.0.1:3306 npm test
 ## 보지 못하는 것
 
 - 가져오기 창을 뺀 화면 컴포넌트 안에서만 일어나는 일. 일부는 `client/e2e`의 브라우저 테스트가 봅니다.
-- `mcp/`의 MCP 서버.
+- AI 앱이 `mcp/`의 MCP 서버를 얼마나 잘 쓰는지. 검사는 도구를 부르기만 합니다.
 - Firefox, Safari, 실제 휴대폰, 실제 GitHub 로그인.
