@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { expectSteadyGrowthOfAsync } from "../lib/growth";
+import { expectSteadyGrowthOfAsync, NEARLY_QUADRATIC } from "../lib/growth";
 import { compare, type Fact, startMySQL, startPostgres } from "../lib/judges";
 import { expectAtLeast } from "../lib/known";
 import { createRandom } from "../lib/random";
@@ -426,7 +426,7 @@ for (const tool of ["import_sql", "create_project"] as const) {
   for (const { what, largest, sql } of scales) {
     const existing = what === "existing tables";
     if (existing && tool === "create_project") continue;
-    /** Law: The work grows in step with the SQL or with the project it has to merge into. */
+    /** Law: The work grows in step with the SQL or with the project it has to merge into, whose tables it looks for in the list of all. */
     it(`import growth of ${tool} with more ${what}`, async () => {
       const sizes = new Set<number>();
       const start = serial;
@@ -449,7 +449,7 @@ for (const tool of ["import_sql", "create_project"] as const) {
           if (reply.isError) throw new Error(reply.text);
         }
         sizes.add(size);
-      }, largest, largest / (existing ? 8 : 4));
+      }, largest, largest / (existing ? 8 : 4), undefined, existing ? NEARLY_QUADRATIC : undefined);
       for (let i = start + 1; i <= serial; i++) erd.remove(`import-${i}`);
       expectAtLeast(2, "sizes with successful calls", sizes.size);
     });

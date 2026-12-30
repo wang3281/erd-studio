@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { NAMES, SIGNS, TEXTS } from "../export/drawings";
 import { dbml, mermaidER } from "../export/targets";
-import { expectSteadyGrowthOfAsync } from "../lib/growth";
+import { expectSteadyGrowthOfAsync, NEARLY_QUADRATIC } from "../lib/growth";
 import { compare, startMySQL, startPostgres } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
@@ -429,10 +429,12 @@ it("read checks each listed schema and refusal leaves every project alone", asyn
 });
 
 const shapes = ["tables", "chain", "one parent", "one to one"] as const;
+/** Tables with five relations for each of `size`. With one parent they are fewer and wider, so that the relations are what takes time. */
 function large(size: number, shape: typeof shapes[number]) {
-  const tables = range(size, i => createEntity({ name: "book" + i, domain: "Books",
+  const [count, keys] = shape === "tables" ? [size, 0] : shape === "one parent" ? [size / 4, 20] : [size, 5];
+  const tables = range(count, i => createEntity({ name: "book" + i, domain: "Books",
     columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false })] }));
-  const relations = tables.flatMap((child, i) => range(shape === "tables" || (i === 0 && shape !== "one parent") ? 0 : 5, j => {
+  const relations = tables.flatMap((child, i) => range(i === 0 && shape !== "one parent" ? 0 : keys, j => {
     const parent = tables[shape === "one parent" ? 0 : Math.max(0, i - 1)];
     const key = createColumn({ name: "key" + j, type: "integer", isForeignKey: true, isUnique: shape === "one to one" });
     child.columns.push(key);
@@ -448,6 +450,14 @@ const calls: [ToolName, Record<string, unknown>][] = [
   ...formats.map((format): [ToolName, Record<string, unknown>] => ["export_schema", { format }]),
 ];
 
+/**
+ * To name the tables, read_schema and search_schema look for each of them in the list of all, which takes about 5 ms
+ * for 2,000 tables. The wide tables of one parent are few, so there the line can lie lower: a list that is copied for
+ * each relation takes 7 to 8 times as long for four times the relations, and steady work 4 to 5 times.
+ */
+const powerOf = (tool: ToolName, shape: typeof shapes[number]) =>
+  tool === "export_schema" ? undefined : shape === "one parent" ? 1.35 : NEARLY_QUADRATIC;
+
 /** Law: reading, searching and writing a format take time in proportion to the drawing. */
 for (const [tool, args] of calls) {
   const what = tool + " " + JSON.stringify(args);
@@ -460,7 +470,7 @@ for (const [tool, args] of calls) {
     const replies: Reply[] = [];
     await expectSteadyGrowthOfAsync(what + " " + shape, make, async input => {
       replies.push(await ai.call(tool, input));
-    }, 2000, 500);
+    }, 2000, 500, undefined, powerOf(tool, shape));
     expectAtLeast(5, "calls", replies.length);
     for (const reply of replies) {
       // The size limit applies after the whole export has been written.

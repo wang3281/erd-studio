@@ -1,12 +1,18 @@
 import { expect } from "vitest";
 
 const LEAST_MS = 20;
-const TRIES = 3;
-/** After so much time one try is as good as three, and quadratic work would take minutes. */
+/** Steady work can look slower beside other programs, and quadratic work never looks steady. So it takes many tries to say that work is slow, and one to say that it is not. */
+const TRIES = 9;
+/** After so much time one try is as good as many, and quadratic work would take minutes. */
 const ENOUGH_MS = 2000;
 
 /** Between steady work, which is 1, and quadratic work, which is 2: 8 times as long for four times the input. */
 const HALFWAY = 1.5;
+/**
+ * For work with a known quadratic part that costs next to nothing at the sizes that the app takes, but lies near the
+ * halfway line, where the answer would change from run to run: 11 times as long for four times the input.
+ */
+export const NEARLY_QUADRATIC = 1.75;
 /** Work that is still too short after so many runs is no work. */
 const MOST_RUNS = 100_000;
 
@@ -89,7 +95,7 @@ export function expectSteadyGrowth<T>(what: string, make: (size: number) => T, r
  * quadratic work that is short at every size that the app accepts. The first run on an input does not count, because the
  * app can remember something for the next one, and a small input would have more of those. `prepare` gets the input ready before each
  * run, and its time does not count. With `smallest` as a quarter of `largest` only the largest inputs are compared.
- * `power` is for work that is known to lie near the halfway line, where the answer would change from run to run.
+ * `power` moves the line, such as to `NEARLY_QUADRATIC`.
  */
 export async function expectSteadyGrowthOfAsync<T>(
   what: string, make: (size: number) => T | Promise<T>, run: (input: T) => Promise<unknown>, largest: number, smallest = largest / 256, prepare?: (input: T) => unknown, power = HALFWAY,

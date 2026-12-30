@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { expectSteadyGrowthOfAsync } from "../lib/growth";
+import { expectSteadyGrowthOfAsync, NEARLY_QUADRATIC } from "../lib/growth";
 import { compare, startMySQL, startPostgres, type Fact, type Judge } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createColumn, createDiagram, createEntity, createRelation, ErdServer, readChanges, readClaim, readExport, spread, type AI, type Diagram, type Reply } from "../product/mcp";
@@ -125,12 +125,10 @@ it("an answer about more than fits into it counts the rest", async () => {
 });
 
 /**
- * Each new name is compared with all others, and each new table looks for a place among them. The tool takes so few in
- * one call that this costs less than a save. It is about half of the time, so only what is clearly quadratic counts.
+ * What a call can have many of, up to what the tool and the app take. Each new name is compared with all others, and
+ * each new table looks for a place among them. The tool takes so few in one call that this costs less than a save, but
+ * it is about half of the time.
  */
-const NEARLY_QUADRATIC = 1.75;
-
-/** What a call can have many of, up to what the tool and the app take. */
 const MANY: Record<string, { largest: number; power?: number; make: (size: number) => { diagram: Diagram; operations: Operation[] } }> = {
   "tables in the project": { largest: 2_000, make: (size) => ({ diagram: makeLarge("many", size), operations: [{ op: "add_column", table: "table_0", column: "more", type: "date" }] }) },
   "relations that go with a table": { largest: 8_000, make: (size) => ({ diagram: makeLarge("many", Math.ceil(size / 5), 5), operations: [{ op: "delete_table", table: "table_0" }] }) },
