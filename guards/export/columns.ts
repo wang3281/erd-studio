@@ -38,8 +38,8 @@ export const toPlain = (type: string): string => type.replace(/'(?:[^']|'')*'|[^
 
 export function readEntries(dialect: SQLDialect): Entry[] {
   const spellings = (type: string) => [type, type.toUpperCase().replace(/ ?\( ?/g, " ( ").replace(/ ?\)/g, " )").replace(/,/g, " , ")];
-  // Whether a date can be read out of a random text is a matter of luck.
-  const isLucky = (type: string, value: string) => /uuid|rand/.test(value) && /date|time|bool|json/.test(type);
+  // Whether a date can be read out of a random text is a matter of luck, and so is whether random bytes begin like a value of a list.
+  const isLucky = (type: string, value: string) => /uuid|rand/.test(value) && (/date|time|bool|json/.test(type) || (value.includes("uuid_to_bin") && /^(enum|set)\b/.test(type)));
   return [
     ...readSection(dialect, "types").flatMap((type) => [...new Set(/['"]/.test(type) ? [type] : spellings(type))]).map((type) => ({ type })),
     ...product(readSection(dialect, "types with values"), readSection(dialect, "values")).filter(([type, value]) => !isLucky(type, value)).map(([type, value]) => ({ type, value })),
