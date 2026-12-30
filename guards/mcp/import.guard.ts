@@ -21,10 +21,7 @@ beforeAll(async () => {
   erd = await ErdServer.start();
   ai = await erd.connect();
 });
-afterAll(async () => {
-  await ai.close();
-  await erd.stop();
-});
+afterAll(() => erd.stop());
 
 const confirmed = ({ source }: Relation) => source === "ddl" || source === "manual";
 

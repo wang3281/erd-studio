@@ -11,7 +11,7 @@ import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { mergeChanges } from "../../client/src/core/merge/threeWay";
 import { resolveDomains } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation, createSchema } from "../../client/src/core/model/factory";
-import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
+import { setPrimaryKey } from "../../client/src/core/model/keys";
 import type { Cardinality, Column, Entity, ERDSchema, ReferentialAction, Relation } from "../../client/src/core/model/types";
 import { parseSharedView } from "../../client/src/core/share/viewUrl";
 import { applySharedView } from "../../client/src/diagram/sharedView";
@@ -49,14 +49,21 @@ export interface Sent {
   path: string;
   /** Whether it stores a project. */
   isSave: boolean;
+  /** Whether the password or a session is in it. */
+  isSecret: boolean;
 }
 
+type Loss = "cut off" | "cut short" | "no ETag";
 /** What happens on the way of each request of one client. "cut off" ends the connection there, and "cut short" in the middle of the answer. */
 export interface Network {
   /** Before the request arrives. If it is cut off here, the server never sees it. */
   before?: (sent: Sent) => void | "cut off" | Promise<void | "cut off">;
-  /** After the server has done its work. If it is cut off here, the answer is lost. If it is cut short, status and headers arrive, and half of the body. */
-  after?: (sent: Sent, status: number) => void | "cut off" | "cut short" | Promise<void | "cut off" | "cut short">;
+  /** The server, or a proxy before it, answers with this status and does nothing. */
+  instead?: (sent: Sent) => 413 | 500 | 503 | void;
+  /** A proxy sends the client on to this server, which works only if the client follows. */
+  redirect?: (sent: Sent) => ErdServer | void;
+  /** After the server has done its work. If it is cut off here, the answer is lost. If it is cut short, status and headers arrive, and half of the body. "no ETag" is a proxy that takes that header away. */
+  after?: (sent: Sent, status: number) => void | Loss | Promise<void | Loss>;
 }
 
 /** Somebody who sends requests, with an address of their own, because the server counts sign-ins by address. */
@@ -99,6 +106,10 @@ const cutShort = (body: Uint8Array): ReadableStream<Uint8Array> => {
     },
   });
 };
+/** The server says in JSON what is wrong, and a proxy in a page of its own. */
+const refuseWith = (status: 413 | 500 | 503) => (status === 503
+  ? new Response("<html><body><h1>503 Service Unavailable</h1></body></html>", { status, headers: { "content-type": "text/html" } })
+  : Response.json({ statusCode: status, error: status === 413 ? "Payload Too Large" : "Internal Server Error", message: "It went wrong" }, { status }));
 const pause = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 
 let callers = 0;
@@ -121,6 +132,10 @@ let servers = 0;
 export class ErdServer {
   /** Requests that wait for `mix` to let one of them through. */
   private waiting: Waiting[] | null = null;
+  /** The AIs that work with it. */
+  private readonly ais = new Set<AI>();
+  /** What happens to requests that a `redirect` has sent here. */
+  visitors: Network = {};
   private constructor(private readonly server: Server, readonly origin: string) {}
 
   /** With `hasPort`, programs in other processes can reach it. Else only `connect` and `openBrowser` can. */
@@ -139,21 +154,33 @@ export class ErdServer {
     return erd;
   }
 
+  /** Closes the AIs that have connected to it first. Whatever goes wrong, `fetch` is given back and the server stops. */
   async stop(): Promise<void> {
+    const ends = await Promise.allSettled([...this.ais].map((ai) => ai.close()));
+    this.ais.clear();
     if (hosts.delete(this.origin) && hosts.size === 0) globalThis.fetch = realFetch;
     await this.server.stop();
+    const failed = ends.find((end) => end.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
-  /** An AI app that has started an MCP server for this ERD Studio. `password: null` is one without a password. */
-  async connect({ password = PASSWORDS.editor as string | null } = {}): Promise<AI> {
+  /** From now on `stop` closes this AI too. */
+  keep(ai: AI): AI {
+    this.ais.add(ai);
+    return ai;
+  }
+
+  /** An AI app that has started an MCP server for this ERD Studio. `password: null` is one without a password. With `beside` it has the address of that other AI. */
+  async connect({ password = PASSWORDS.editor as string | null, beside }: { password?: string | null; beside?: AI } = {}): Promise<AI> {
     const appUrl = new URL(this.origin);
     const client = new Client({ name: "guard", version: "1.0.0" });
     const [near, far] = InMemoryTransport.createLinkedPair();
     await createMcpServer(new ErdApi({ appUrl, password: password ?? undefined }), appUrl).connect(far);
     await client.connect(near);
     const own = createCaller();
+    if (beside) own.address = beside.address;
     if (password !== null) own.secrets.add(password);
-    return new AI(client, own, this.server);
+    return this.keep(new AI(client, own, this.server));
   }
 
   /** A person who has unlocked the app in a browser. */
@@ -184,7 +211,8 @@ export class ErdServer {
   /**
    * Runs what several people and AIs do at the same time. Requests arrive one by one, in an order that only depends on
    * `random`: the next one is picked when each of them has sent one or is done, however long that takes. So none of
-   * them may wait for another one. Rejects like `Promise.all`, but after all have come to their end.
+   * them may wait for another one. If one of them sends several at a time, these may not wait for anything but answers of
+   * the server, or else the time that this takes would change the order. Rejects like `Promise.all`, but after all have come to their end.
    */
   async mix(random: Random, actions: (() => Promise<unknown>)[]): Promise<void> {
     const waiting: Waiting[] = this.waiting = [];
@@ -222,15 +250,25 @@ export class ErdServer {
     return delivery.run(true, async () => {
       const method = init.method ?? "GET";
       const path = url.pathname + url.search;
-      const sent: Sent = { method, path, isSave: method !== "GET" && path.startsWith("/api/projects/") };
       const headers = Object.fromEntries(new Headers(init.headers));
+      const isSecret = [...from.secrets].some((secret) => `${String(init.body ?? "")}\n${headers.cookie ?? ""}`.includes(secret));
+      const sent: Sent = { method, path, isSave: method !== "GET" && path.startsWith("/api/projects/"), isSecret };
       from.cookie = headers.cookie;
       if (await from.network.before?.(sent) === "cut off") throw cutOff();
+      const target = from.network.redirect?.(sent);
+      if (target) {
+        if (init.redirect === "error") throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+        // As in Node.js, a session stays behind, and a body goes on.
+        const { cookie: _cookie, ...others } = headers;
+        return target.deliver({ ...from, network: target.visitors }, new URL(url.pathname + url.search, target.origin), { ...init, headers: others });
+      }
+      const refusal = from.network.instead?.(sent);
+      if (refusal) return refuseWith(refusal);
       const answer = await this.server.ask({ method, url: path, from: from.address, headers: { origin: undefined, ...headers }, body: init.body ?? undefined });
       for (const cookie of answer.cookies) from.secrets.add(cookie.split(";")[0].replace(/^[^=]*=/, ""));
       const trouble = await from.network.after?.(sent, answer.status);
       if (trouble === "cut off") throw cutOff();
-      const all = Object.entries(answer.headers).flatMap(([name, value]) => (value === undefined || name === "set-cookie" ? [] : [[name, value] as [string, string]]));
+      const all = Object.entries(answer.headers).flatMap(([name, value]) => (value === undefined || name === "set-cookie" || (trouble === "no ETag" && name === "etag") ? [] : [[name, value] as [string, string]]));
       const body = new Uint8Array(answer.bytes);
       return new Response([204, 304].includes(answer.status) ? null : trouble === "cut short" ? cutShort(body) : body, {
         status: answer.status, headers: [...all, ...answer.cookies.map((cookie) => ["set-cookie", cookie] as [string, string])],
@@ -260,15 +298,16 @@ export class AI {
   set network(network: Network) { this.own.network = network; }
   /** The password, and every session that the server has given it. */
   get secrets(): string[] { return [...this.own.secrets]; }
+  get address(): string { return this.own.address; }
   /** What the server tells every AI at the start. */
   get instructions(): string { return this.client.getInstructions() ?? ""; }
 
   async listTools(): Promise<Tools> { return (await this.client.listTools()).tools; }
 
   /** Never rejects. What goes wrong is an answer too. */
-  async call(tool: ToolName, args: Record<string, unknown> = {}): Promise<Reply> {
+  async call(tool: ToolName, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<Reply> {
     try {
-      const { content, isError } = await caller.run(this.own, () => this.client.callTool({ name: tool, arguments: args }));
+      const { content, isError } = await caller.run(this.own, () => this.client.callTool({ name: tool, arguments: args }, { signal }));
       return { tool, text: content.map((part) => (part.type === "text" ? part.text : `(${part.type})`)).join("\n"), isError: isError === true };
     } catch (error) {
       return { tool, text: (error as Error).message, isError: true };
@@ -348,10 +387,14 @@ export function boxOf(table: Table): Box {
   return { left: x, top: y, right: x + width, bottom: y + height };
 }
 
-/** The columns of the primary key in the order of the key. `isOwn` says that somebody has given it an order, and it does not just follow the columns. */
-export function keyOf({ columns }: Table): { ids: string[]; isOwn: boolean } {
-  const key = getPrimaryKeyColumns(columns);
-  return { ids: key.map(({ id }) => id), isOwn: key.some(({ primaryKeyPosition }) => primaryKeyPosition !== undefined) };
+/**
+ * The columns of the primary key in the order of the key, read from what is stored and not with the app. `isOwn` says that
+ * somebody has given it an order, and it does not just follow the columns.
+ */
+export function keyOf({ columns }: Pick<Table, "columns">): { ids: string[]; isOwn: boolean } {
+  const key = columns.filter(({ isPrimaryKey }) => isPrimaryKey);
+  const placed = key.filter(({ primaryKeyPosition }) => primaryKeyPosition !== undefined).sort((a, b) => a.primaryKeyPosition! - b.primaryKeyPosition!);
+  return { ids: [...placed, ...key.filter((column) => !placed.includes(column))].map(({ id }) => id), isOwn: placed.length > 0 };
 }
 /** The table with its primary key in this order, stored as the app does it. */
 export function withKeyOrder(table: Table, ids: readonly string[]): Table {
@@ -401,9 +444,10 @@ function readNames(text: string, separator: string | RegExp = ", "): Names {
 
 /** Whether an answer says that the project was saved, or that it was not. An error that says neither is "unknown". */
 export type Claim = "saved" | "not saved" | "unknown";
+const ARGUMENT_ERROR = /^Input validation error: /;
 const CLAIMS_OF_ERRORS = [
   /^Nothing was saved\b/, /^The project is too large for the server\. Nothing was saved\.$/, /^Others keep saving ".*" at the same time, so nothing was changed\./,
-  /^A project named ".*" already exists\./, /^Input validation error: /,
+  /^A project named ".*" already exists\./, ARGUMENT_ERROR,
 ];
 
 export function readClaim(reply: Reply): Claim {
@@ -418,6 +462,9 @@ export function readClaim(reply: Reply): Claim {
     default: return refuse(`${reply.tool} as something that saves`, reply.text);
   }
 }
+
+/** Whether a tool refuses what it was given, because its schema does not allow it. */
+export const isArgumentError = ({ isError, text }: Reply): boolean => isError && ARGUMENT_ERROR.test(text);
 
 /** Whether `undo_last_change` says that this server has changed nothing that it could take back. */
 export function readsNothingToUndo(reply: Reply): boolean {
@@ -455,7 +502,11 @@ export function readChanges(reply: Reply): Changes {
   const changes: Changes = { added: NO_NAMES, changed: NO_NAMES, deleted: NO_NAMES, isOnlyPlaces: false, lostRelations: { items, more: notes.more }, withoutDefault: readOmitted(parts) };
   for (const line of parts[at].split("\n").slice(1)) {
     const [, label, list] = /^(New|Changed|Deleted) tables: (.*)$/.exec(line) ?? [];
-    if (label) changes[({ New: "added", Changed: "changed", Deleted: "deleted" } as const)[label as "New"]] = readNames(list);
+    if (label) {
+      const kind = ({ New: "added", Changed: "changed", Deleted: "deleted" } as const)[label as "New"];
+      if (changes[kind] !== NO_NAMES) refuse("a list that comes twice", reply.text);
+      changes[kind] = readNames(list);
+    }
     else if (line === "Only the places of tables changed.") changes.isOnlyPlaces = true;
     else refuse("a change", line);
   }
@@ -836,5 +887,5 @@ export async function startMcpProgram(
   }
   const own = createCaller();
   own.secrets.add(env.EDIT_PASSWORD);
-  return { ai: new AI(client, own), errors: () => errors };
+  return { ai: erd.keep(new AI(client, own)), errors: () => errors };
 }

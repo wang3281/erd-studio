@@ -1,20 +1,26 @@
 changes: says that something changed, and nothing did
     a project of other people
-    the AI: CREATE TABLE "order lines" (order_id integer NOT NULL, place integer NOT NULL, note varchar(50), PRIMARY KEY (order_id, place));
-    a person deletes order lines
+    the AI: CREATE TABLE users (id integer PRIMARY KEY); CREATE TABLE friends (a integer NOT NULL REFERENCES users (id), b integer NOT NULL REFERENCES users (id), PRIMARY KEY (b, a));
+    a person deletes friends
+    a person deletes users
+
+mark: a column holds a confirmed foreign key without a mark
+    a project of other people
+    the AI: {"op":"update_relation","table":"order lines","column":"place","to_table":"쿠폰","cardinality":"N:1"}
+    a person draws order lines.place -> users.id
 
 mark: a column holds a confirmed foreign key without a mark
     an empty project
-    the AI: {"op":"add_table","table":"audit_log","comment":"$1 {a} [b]","color":"","status":"modified","columns":[{"name":"id","type":"integer","unique":true,"comment":"100% sure\\","primary_key":true},{"name":"b`tick","type":"integer"}]}, {"op":"add_table","table":"it's","status":"modified","columns":[{"name":"id","type":"integer","comment":"","primary_key":true}]}
-    the AI: {"op":"add_relation","table":"it's","column":"id","to_table":"audit_log","to_column":"id"}
+    the AI: {"op":"add_table","table":"UserAccounts","columns":[{"name":"id","type":"integer","primary_key":true},{"name":"amount","type":"decimal(10,2)"},{"name":"order date","type":"integer","primary_key":false}]}
+    the AI: {"op":"add_relation","table":"UserAccounts","column":"amount","to_table":"UserAccounts"}
     a person gives a relation an action
 
 mark: a column holds a confirmed foreign key without a mark
     two tables with one name
-    the AI: {"op":"update_relation","table":"orders","column":"former_user_id","to_table":"users~2","on_delete":"SET NULL","on_update":"SET NULL"}
-    a person draws orders.former_user_id -> users.id
+    the AI: {"op":"add_table","table":"back`tick","columns":[{"name":"id","type":"integer","unique":false,"primary_key":true},{"name":"이름","type":"integer"},{"name":"a.b","type":"date","auto_increment":true},{"name":"order date","type":"date"}]}, {"op":"add_relation","table":"users","column":"id","to_table":"back`tick"}
+    a person colors back`tick
 
-undo: takes back what somebody has changed since, the order of the columns of Orders
-    a project of other people
-    the AI: {"op":"update_column","table":"Orders","column":"coupon","type":"integer","nullable":true,"comment":"100% sure\\","new_name":"Order","after":"state"}
-    a person puts Orders.user_id first
+undo: takes back what somebody has changed since, the order of the columns of users
+    two tables with one name
+    the AI: {"op":"update_column","table":"users","column":"name","new_name":"Order","after":"friend"}
+    a person puts users.friend first

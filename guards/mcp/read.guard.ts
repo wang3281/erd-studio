@@ -6,7 +6,7 @@ import { compare, startMySQL, startPostgres } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import {
-  createColumn, createDiagram, createEntity, createRelation, ErdServer, readClaim, readDescription, readExport,
+  createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, readDescription, readExport,
   readJoin, readLines, readLink, readSearch, selectedByLink, type AI, type Diagram, type Reply, type ToolName,
 } from "../product/mcp";
 import { TEXTS as SQL_TEXTS } from "../sql/texts";
@@ -18,7 +18,7 @@ beforeAll(async () => {
   erd = await ErdServer.start();
   ai = await erd.connect();
 });
-afterAll(async () => { await ai.close(); await erd.stop(); });
+afterAll(() => erd.stop());
 
 const range = <T>(length: number, make: (i: number) => T) => Array.from({ length }, (_, i) => make(i));
 const column = (name: string) => createColumn({ name, type: "integer" });
@@ -415,7 +415,7 @@ it("read checks each listed schema and refusal leaves every project alone", asyn
     for (const [why, args] of invalidArgs(inputSchema as Schema, example, name)) {
       const reply = await ai.call(tool, args);
       expect(reply.isError, why).toBe(true);
-      expect(readClaim(reply), why + " " + reply.text).toBe("not saved");
+      expect(isArgumentError(reply), why + " " + reply.text).toBe(true);
       lines(reply);
       expect(stored(), why).toEqual(before);
       refused++;

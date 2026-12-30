@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectSteadyGrowthOfAsync, NEARLY_QUADRATIC } from "../lib/growth";
 import { compare, startMySQL, startPostgres, type Fact, type Judge } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
-import { createColumn, createDiagram, createEntity, createRelation, ErdServer, readChanges, readClaim, readExport, spread, type AI, type Diagram, type Reply } from "../product/mcp";
+import { createColumn, createDiagram, createEntity, createRelation, ErdServer, readChanges, readClaim, readExport, spread, type AI, type Diagram, type Relation, type Reply } from "../product/mcp";
 import type { Operation } from "./ledger";
-import { checkChanges, Faults, makeStory, STARTS, tell, type StartName, type Story } from "./story";
+import { checkChanges, checkEnds, Faults, makeStory, STARTS, tell, type StartName, type Story } from "./story";
 
 let erd: ErdServer;
 let ai: AI;
@@ -12,10 +12,7 @@ beforeAll(async () => {
   erd = await ErdServer.start();
   ai = await erd.connect();
 });
-afterAll(async () => {
-  await ai.close();
-  await erd.stop();
-});
+afterAll(() => erd.stop());
 
 /**
  * Law: after `edit_schema` the project is what the operations say by the description of the tool, and nothing
@@ -89,6 +86,48 @@ function makeLarge(name: string, tables: number, keys = 1): Diagram {
   }));
   return spread(createDiagram(name, made, relations));
 }
+
+/** Law: also where an older version of the app has saved a relation twice, an operation is about the relation that it names. */
+it("a relation that is there twice is changed and deleted as one", async () => {
+  type Way = [cardinality: Relation["cardinality"], source: Relation["source"], isTurned?: boolean];
+  const pairs: Way[][] = [
+    [["N:1", "manual"], ["N:1", "manual"]], [["N:1", "inferred"], ["N:1", "manual"]], [["N:1", "ai"], ["1:N", "ddl", true]], [["N:1", "inferred"], ["N:1", "ai"]], [["1:N", "manual", true], ["N:1", "inferred"]],
+  ];
+  const ends = { table: "orders", column: "user_id", to_table: "users" };
+  const isSaid = (source: Relation["source"]) => source === "manual" || source === "ddl";
+  for (const [index, ways] of pairs.entries()) {
+    for (const operation of [{ op: "delete_relation", ...ends }, { op: "update_relation", ...ends, on_delete: "CASCADE" }, { op: "add_relation", ...ends, on_delete: "CASCADE" }] satisfies Operation[]) {
+      const isConfirmed = ways.some(([, source]) => isSaid(source));
+      const name = `twice ${index} ${operation.op}`;
+      const id = () => createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false });
+      const users = createEntity({ name: "users", columns: [id()] });
+      const orders = createEntity({ name: "orders", columns: [id(), createColumn({ name: "user_id", type: "integer", isForeignKey: isConfirmed })] });
+      const [child, parent] = [{ table: orders.id, column: orders.columns[1].id }, { table: users.id, column: users.columns[0].id }];
+      const relations = ways.map(([cardinality, source, isTurned]) => {
+        const [from, to] = isTurned ? [parent, child] : [child, parent];
+        return createRelation({ sourceEntityId: from.table, sourceColumnId: from.column, targetEntityId: to.table, targetColumnId: to.column, cardinality, source, onUpdate: isSaid(source) ? "SET NULL" : undefined });
+      });
+      erd.write(spread(createDiagram(name, [users, orders], relations)));
+      const reply = await ai.call("edit_schema", { project: name, operations: [operation] });
+      const { diagram } = erd.read(name)!;
+      const label = `${JSON.stringify(ways)} ${operation.op}: ${reply.text}`;
+      expect(checkEnds(diagram), label).toEqual([]);
+      const mark = diagram.entities[1].columns[1].isForeignKey ?? false;
+      if (operation.op === "add_relation" && isConfirmed) {
+        // It is there already. Whether it is an error to add it again is nowhere said.
+        expect(diagram.relations.length, label).toBeGreaterThan(0);
+        continue;
+      }
+      expect(readClaim(reply), label).toBe("saved");
+      if (operation.op === "delete_relation") expect([diagram.relations, mark], label).toEqual([[], false]);
+      else {
+        expect(diagram.relations.map(({ onDelete }) => onDelete), label).toEqual(["CASCADE"]);
+        // What a person has drawn or a database has said is no suggestion afterwards, and keeps what else is said of it.
+        if (isConfirmed || operation.op === "add_relation") expect([isSaid(diagram.relations[0].source), mark, diagram.relations[0].onUpdate], label).toEqual([true, true, isConfirmed ? "SET NULL" : undefined]);
+      }
+    }
+  }
+});
 
 /** Law: an answer that has no room for all names says how many more there are, and that is so too. */
 it("an answer about more than fits into it counts the rest", async () => {

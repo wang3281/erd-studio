@@ -36,7 +36,7 @@ function drawTwins(): Ledger {
   const orders = table("orders", [id(), column("user_id"), column("former_user_id")]);
   return Object.assign(new Ledger(), {
     tables: [first, orders, second],
-    relations: [relate(orders.columns[1], first.columns[0]), relate(orders.columns[2], second.columns[0], { isConfirmed: false })],
+    relations: [relate(orders.columns[1], first.columns[0]), relate(orders.columns[2], second.columns[0], { isConfirmed: false, startsAtParent: true })],
   });
 }
 
@@ -91,7 +91,7 @@ function propose(random: Random, ledger: Ledger): Operation | null {
       const type = own === "id" ? "integer" : pickType();
       const isKey = own === "id" ? some(random, 0.9) : some(random, 0.1);
       const { nullable, ...fields } = pickColumnFields(random, type);
-      return { name: own, type, ...fields, ...(isKey ? { primary_key: true } : nullable === undefined ? {} : { nullable }) };
+      return { name: own, type, ...fields, ...(isKey ? { primary_key: true } : { ...(nullable === undefined ? {} : { nullable }), ...(some(random, 0.1) ? { primary_key: false } : {}) }) };
     });
     return { op, table: random.pick(TABLE_NAMES), ...pickTableFields(random), ...(columns.length > 0 ? { columns } : {}) };
   }
@@ -132,7 +132,7 @@ function propose(random: Random, ledger: Ledger): Operation | null {
       return { ...(some(random, 0.7) ? nameEnds(child, parent) : nameEnds(parent, child)), ...extras };
     }
     const target = random.pick(ledger.tables);
-    const parent = target.key.length === 1 && some(random, 0.8) ? target.key[0] : target.columns[0];
+    const parent = target.key.length === 1 && some(random, 0.7) ? target.key[0] : target.columns.length > 0 ? random.pick(target.columns) : undefined;
     return parent ? { ...nameEnds(at, parent), ...extras } : null;
   }
   if (ledger.relations.length === 0) return null;
@@ -147,18 +147,30 @@ function proposeWrong(random: Random, ledger: Ledger): Operation {
   const at = own?.columns.length ? random.pick(own.columns) : undefined;
   const names = own && { table: ledger.nameOf(own) };
   const key = { name: "id", type: "integer", primary_key: true };
+  // Without `to_column` it is the primary key, which has to be one column.
+  const isManyOrNone = (table: OwnTable) => table.key.length !== 1;
+  const unnamed = [
+    ...(names && at ? ledger.tables.filter(isManyOrNone).map((parent): Operation => ({ op: "add_relation", ...names, column: at.name, to_table: ledger.nameOf(parent) })) : []),
+    ...ledger.relations.filter(({ parent }) => isManyOrNone(ledger.ownerOf(parent))).flatMap(({ child, parent }): Operation[] => {
+      const ends = { table: ledger.nameOf(ledger.ownerOf(child)), column: child.name, to_table: ledger.nameOf(ledger.ownerOf(parent)) };
+      return [{ op: "delete_relation", ...ends }, { op: "update_relation", ...ends, on_delete: "CASCADE" }];
+    }),
+  ];
+  if (unnamed.length > 0 && some(random, 0.3)) return random.pick(unnamed);
   return random.pick<Operation>([
-    { op: "delete_table", table: MISSING }, { op: "add_table", table: MISSING, columns: [key, key] }, { op: "add_table" }, { op: "add_relation", table: MISSING, column: "id", to_table: MISSING },
+    { op: "delete_table", table: MISSING }, { op: "auto_layout", table: MISSING }, { op: "add_table", table: MISSING, columns: [key, key] }, { op: "add_table", table: MISSING, columns: [{ ...key, nullable: true }] }, { op: "add_table" }, { op: "add_relation", table: MISSING, column: "id", to_table: MISSING },
     ...(names ? [
       { op: "add_table", table: own.name }, { op: "add_table", table: own.name, columns: [key] }, { op: "update_column", ...names, column: MISSING, comment: "x" }, { op: "delete_column", ...names, column: MISSING },
-      { op: "add_column", ...names, column: MISSING }, { op: "update_table", table: MISSING, comment: "x" }, { op: "add_column", ...names, column: "new", type: "date", after: MISSING }, { op: "add_relation", ...names, column: MISSING, to_table: names.table, to_column: MISSING },
+      { op: "add_column", ...names, column: MISSING }, { op: "delete_table", ...names, column: MISSING }, { op: "update_table", ...names, comment: "x", type: "date" }, { op: "add_column", ...names, column: MISSING, type: "date", nullable: true, primary_key: true }, { op: "update_table", table: MISSING, comment: "x" }, { op: "add_column", ...names, column: "new", type: "date", after: MISSING }, { op: "add_relation", ...names, column: MISSING, to_table: names.table, to_column: MISSING },
       ...ledger.tables.filter((other) => other.name !== own.name).map((other) => ({ op: "update_table", ...names, new_name: other.name })),
     ] : []),
     ...(names && at ? [
       { op: "add_column", ...names, column: at.name, type: "date" }, { op: "add_relation", ...names, column: at.name }, { op: "add_relation", ...names, column: at.name, to_table: MISSING },
       { op: "delete_relation", ...names, column: at.name, to_table: names.table, to_column: MISSING }, { op: "update_column", ...names, column: at.name, comment: "x", after: MISSING },
+      { op: "update_column", ...names, column: at.name, nullable: true, ...(own.key.includes(at) ? {} : { primary_key: true }) },
       ...own.columns.filter((other) => other !== at).flatMap((other) => [
         { op: "update_column", ...names, column: at.name, new_name: other.name }, { op: "update_relation", ...names, column: at.name, to_table: names.table, to_column: other.name, on_delete: "CASCADE" as const },
+        { op: "delete_relation", ...names, column: at.name, to_table: names.table, to_column: other.name },
       ]),
     ] : []),
   ]);
@@ -325,13 +337,17 @@ export function checkChanges(reply: Reply, before: Diagram, after: Diagram, oper
   expectNames("deleted", said.deleted, deleted);
   const changed = after.entities.filter(isChanged).map(({ id: own }) => titles.get(own)!);
   expectNames("changed", said.changed, changed, [...new Set([...changed, ...[...near].flatMap((own) => (old.has(own) ? titles.get(own) ?? [] : []))])]);
-  if (said.added.more + said.changed.more + said.deleted.more === 0) {
-    const all = new Set([...said.added.names, ...said.changed.names, ...said.deleted.names]);
-    // A table that is gone goes by its name before the call, or by the one that the call used.
-    const isNamed = (own: string) => all.has(titles.get(own) ?? oldTitles.get(own)!) || (!now.has(own) && named.includes(old.get(own)!.name) && all.has(old.get(own)!.name));
-    for (const { sourceEntityId, targetEntityId } of moved) {
-      if (![sourceEntityId, targetEntityId].some(isNamed)) problems.push("changes: names neither table of a relation that is another one now");
-    }
+  const all = new Set(said.changed.names);
+  /** Tables that have changed themselves and are in the part of the list that is cut off. If more are, the others can be any. */
+  const hidden = missingFrom(said.changed.names, changed);
+  const isNamed = (own: string) => {
+    // A table that is new or gone belongs into a list of its own, and that has been looked at.
+    if (!old.has(own) || !now.has(own)) return true;
+    const title = titles.get(own)!;
+    return all.has(title) || said.changed.more > hidden.length || (said.changed.more > 0 && hidden.includes(title));
+  };
+  for (const { sourceEntityId, targetEntityId } of moved) {
+    if (![sourceEntityId, targetEntityId].some(isNamed)) problems.push("changes: names neither table of a relation that is another one now");
   }
   if (said.isOnlyPlaces && isSame && after.entities.every(({ id: own, position }) => JSON.stringify(position) === JSON.stringify(old.get(own)!.position))) problems.push("changes: says that something changed, and nothing did");
   if (said.isOnlyPlaces && !isSame) problems.push("changes: says that only places changed, which is not so");

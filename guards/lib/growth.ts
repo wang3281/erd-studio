@@ -54,7 +54,7 @@ function* findGrowth<T>(largest: number, smallest: number, isAlwaysTimed = false
   for (const [small, large] of steps) {
     const limit = (large / small) ** power;
     const ratio = yield* compareTimes(yield* make<T>(small), yield* make<T>(large), limit, isAlwaysTimed);
-    if (ratio === undefined || ratio < limit) return undefined;
+    if (ratio === undefined || ratio <= limit) return undefined;
     slow.push(`${large} takes ${ratio.toFixed(1)} times as long as ${small}`);
   }
   return slow.join(", and ");

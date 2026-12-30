@@ -17,9 +17,7 @@ beforeAll(async () => {
   pg = await startPostgres();
 });
 afterAll(async () => {
-  await ai.close();
-  await erd.stop();
-  await pg.stop();
+  try { await erd.stop(); } finally { await pg.stop(); }
 });
 
 type Edge = [child: number, parent: number, source?: Relation["source"], kind?: Cardinality];

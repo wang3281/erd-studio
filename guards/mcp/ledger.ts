@@ -132,7 +132,8 @@ export class Ledger {
     if (!(operation.op in FIELDS)) throw new Wrong();
     const given = Object.keys(operation).filter((field) => field !== "op");
     if (needed.some((field) => !given.includes(field))) throw new Wrong();
-    if (given.some((field) => !needed.includes(field) && !others.includes(field))) throw new Unclear();
+    // The description names the fields of each operation. "Saved" would say that the others had done something too.
+    if (given.some((field) => !needed.includes(field) && !others.includes(field))) throw new Wrong();
     if (operation.op.startsWith("update") && !given.some((field) => others.includes(field) && field !== "to_column")) throw new Unclear();
     switch (operation.op) {
       case "add_table": return this.addTable(operation);
@@ -183,7 +184,7 @@ export class Ledger {
   }
 
   private createColumn({ name, type, nullable, primary_key, unique, auto_increment, default: value, comment }: NewColumn): OwnColumn {
-    if (nullable && primary_key) throw new Unclear();
+    if (nullable && primary_key) throw new Wrong();
     return { name, type, isRequired: nullable === false, isUnique: !!unique, isCounter: !!auto_increment, defaultValue: value || undefined, comment: comment || undefined };
   }
 
@@ -236,7 +237,8 @@ export class Ledger {
     const column = this.findColumn(table, operation.column!);
     const { new_name, type, nullable, primary_key, unique, auto_increment, default: value, comment, after } = operation;
     const isInKey = primary_key ?? table.key.includes(column);
-    if (nullable && isInKey) throw new Unclear();
+    // In every database a column of a primary key is NOT NULL.
+    if (nullable && isInKey) throw new Wrong();
     if (new_name !== undefined) {
       this.expectFree(new_name, table.columns.filter((other) => other !== column));
       column.name = new_name;
@@ -256,7 +258,8 @@ export class Ledger {
   private findEnds({ table, column, to_table, to_column }: Operation): { child: OwnColumn; parent: OwnColumn } {
     const child = this.findColumn(this.findTable(table!), column!);
     const target = this.findTable(to_table!);
-    if (to_column === undefined && target.key.length !== 1) throw new Unclear();
+    // Then "the primary key of to_table" is no column, or several, and a relation joins one.
+    if (to_column === undefined && target.key.length !== 1) throw new Wrong();
     return { child, parent: to_column === undefined ? target.key[0] : this.findColumn(target, to_column) };
   }
   private listBetween(a: OwnColumn, b: OwnColumn): OwnRelation[] {

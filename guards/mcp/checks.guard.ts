@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createRandom } from "../lib/random";
-import { ErdServer, keyOf, runMcpProgram, startMcpProgram, withKeyOrder, type AI, type Diagram, type Reply } from "../product/mcp";
+import { createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, keyOf, readChanges, readClaim, runMcpProgram, startMcpProgram, withKeyOrder, type AI, type Diagram, type Reply, type Table } from "../product/mcp";
 import type { Operation } from "./ledger";
-import { checkClaim, checkUndo } from "./others";
+import { checkClaim, checkUndo, Examples, isWithoutFirst, type Step } from "./others";
 import { checkChanges, drawPlain, makeStory, STARTS, type StartName } from "./story";
 
 /** Law: what the guards of this folder share finds a wrong answer, and leaves nothing behind. */
@@ -18,7 +18,6 @@ beforeAll(async () => {
   ai = await erd.connect();
 });
 afterAll(async () => {
-  await ai.close();
   await erd.stop();
   expect(globalThis.fetch === realFetch, "fetch is the one of Node.js again").toBe(true);
 });
@@ -40,6 +39,38 @@ it("finds a wrong name and a wrong count in an answer that is cut", async () => 
   expect(check(reply.text.replace(`${names[3]}, `, "")).join()).toMatch(/counts other tables as new/);
 });
 
+it("finds a relation that no list of an answer names, also when another list is cut", () => {
+  const draw = (names: string, onDelete?: "CASCADE"): Diagram => {
+    const tables = [...names].map((name) => ({ ...createEntity({ name, columns: [{ ...createColumn({ name: "id", type: "integer" }), id: "id" }] }), id: name }));
+    return createDiagram("relations", tables, [{ ...createRelation({ sourceEntityId: "a", sourceColumnId: "id", targetEntityId: "b", targetColumnId: "id", cardinality: "N:1", source: "manual" }), id: "relation", onDelete }]);
+  };
+  const [before, after] = [draw("abe"), draw("abecd", "CASCADE")];
+  const check = (text: string, now = after) => checkChanges({ tool: "edit_schema", isError: false, text: `Saved.\n${text}` }, before, now).join();
+  expect(check("New tables: c, d\nChanged tables: a")).toBe("");
+  expect(check("New tables: c, and 1 more\nChanged tables: a")).toBe("");
+  expect(check("New tables: c, and 1 more")).toMatch(/names neither table of a relation/);
+  expect(check("New tables: c, d\nChanged tables: e")).toMatch(/calls a table changed that is not/);
+  // The list that is cut can hold one of its tables, unless others fill it.
+  const more = { ...after, entities: after.entities.map((table) => (table.id === "e" ? { ...table, comment: "Changed" } : table)) };
+  expect(check("New tables: c, d\nChanged tables: e, and 1 more", more)).toBe("");
+  expect(check("New tables: c, d\nChanged tables: and 1 more", more)).toMatch(/names neither table of a relation/);
+});
+
+it("does not take an answer that names a list twice", () => {
+  const read = (text: string) => readChanges({ tool: "edit_schema", isError: false, text: `Saved.\n${text}` });
+  expect(read("New tables: a\nChanged tables: b").added.names).toEqual(["a"]);
+  expect(() => read("New tables: a\nNew tables: b")).toThrow(/does not understand/);
+});
+
+it("tells wrong arguments from other reasons not to save", async () => {
+  await ai.call("create_project", { name: "arguments" });
+  const wrong = await ai.call("edit_schema", { project: "arguments", operations: "none" });
+  expect([readClaim(wrong), isArgumentError(wrong)], wrong.text).toEqual(["not saved", true]);
+  const taken = await ai.call("create_project", { name: "arguments" });
+  expect([readClaim(taken), isArgumentError(taken)], taken.text).toEqual(["not saved", false]);
+  expect(isArgumentError({ ...wrong, isError: false })).toBe(false);
+});
+
 it("finds an undo that loses the order of a key", () => {
   const before = STARTS["a project of other people"]().draw("key");
   const at = before.entities.findIndex((table) => keyOf(table).ids.length > 1);
@@ -50,6 +81,86 @@ it("finds an undo that loses the order of a key", () => {
   expect(checkUndo(before, comment(before), turn(comment(before)), before).join()).toMatch(/takes back what somebody has changed since, the order of the key/);
   expect(checkUndo(before, turn(before), turn(before), before)).toEqual([]);
   expect(checkUndo(before, turn(before), turn(before), turn(before)).join()).toMatch(/does not take back what my change did, the order of the key/);
+});
+
+/** A project with one table, whose columns are `names`, and whose key has the columns of `key` in that order. */
+function drawKeys(names: string, key = "", more: Partial<Table> = {}): Diagram {
+  const columns = [...names].map((name) => ({ ...createColumn({ name, type: "integer" }), id: name }));
+  const table = { ...createEntity({ name: "keys", columns }), id: "keys", position: { x: 0, y: 0 }, ...more };
+  return createDiagram("keys", [key ? withKeyOrder(table, [...key]) : table]);
+}
+
+it("finds an undo that takes back the order that others gave to a key without one", () => {
+  const [before, after] = [drawKeys("ab", "ab"), drawKeys("ab", "ab", { comment: "Changed" })];
+  const current = drawKeys("ab", "ba", { comment: "Changed" });
+  expect(checkUndo(before, after, current, drawKeys("ab", "ba"))).toEqual([]);
+  expect(checkUndo(before, after, current, before).join()).toMatch(/takes back what somebody has changed since, the order of the key/);
+  // A key without an order of its own goes with the columns, wherever others have put them.
+  expect(checkUndo(before, after, drawKeys("ba", "ba", { comment: "Changed" }), drawKeys("ba", "ba"))).toEqual([]);
+  // Others have moved the columns and kept the order of the key.
+  const kept = drawKeys("ba", "ab", { comment: "Changed" });
+  expect(checkUndo(before, after, kept, drawKeys("ba", "ab"))).toEqual([]);
+  expect(checkUndo(before, after, kept, drawKeys("ba", "ba")).join()).toMatch(/the order of the key/);
+});
+
+it("finds a column that an undo brings back to a wrong place", () => {
+  const [before, after] = [drawKeys("abcd", "ba"), drawKeys("abd", "ba")];
+  expect(checkUndo(before, after, after, before)).toEqual([]);
+  expect(checkUndo(before, after, after, drawKeys("abdc", "ba")).join()).toMatch(/the order of the columns/);
+  expect(checkUndo(before, after, after, drawKeys("abcd", "ab")).join()).toMatch(/the order of the key/);
+  // Somebody has added a column, which says nothing about the others.
+  expect(checkUndo(before, after, drawKeys("abdx", "ba"), drawKeys("abcdx", "ba"))).toEqual([]);
+  expect(checkUndo(before, after, drawKeys("abdx", "ba"), drawKeys("abdxc", "ba")).join()).toMatch(/the order of the columns/);
+  // Somebody has put a first or last: c still belongs between b and d.
+  expect(checkUndo(before, after, drawKeys("bda", "ba"), drawKeys("bcda", "ba"))).toEqual([]);
+  expect(checkUndo(before, after, drawKeys("bda", "ba"), drawKeys("bdac", "ba")).join()).toMatch(/the order of the columns/);
+  // With d before b, c can follow the one or come before the other.
+  for (const [names, isFine] of [["adbc", true], ["acdb", true], ["adcb", false]] as const) expect(checkUndo(before, after, drawKeys("adb", "ba"), drawKeys(names, "ba")).length === 0, names).toBe(isFine);
+  // A table that comes back does so as it was.
+  const gone = createDiagram("keys");
+  expect(checkUndo(before, gone, gone, before)).toEqual([]);
+  expect(checkUndo(before, gone, gone, drawKeys("abdc", "ba")).join()).toMatch(/the order of the columns/);
+  // A key column that comes back has its place in the key again.
+  expect(checkUndo(drawKeys("abc", "bca"), drawKeys("ab", "ba"), drawKeys("ab", "ba"), drawKeys("abc", "bac")).join()).toMatch(/the order of the key/);
+});
+
+it("finds what else an undo has changed than the change before the last one", () => {
+  const draw = (first: string, last: string, more: Partial<Table> = {}): Diagram => createDiagram("lost", ["users", "orders", "keys"].map((name, index) => ({
+    ...drawKeys("ab", "ab").entities[0], id: name, name, comment: [first, last][index], position: { x: 0, y: 0 }, ...(name === "keys" ? more : {}),
+  })));
+  const states = [draw("", ""), draw("first", ""), draw("first", "last")] as const;
+  expect(isWithoutFirst(...states, draw("", "last"))).toBe(true);
+  expect(isWithoutFirst(...states, draw("first", ""))).toBe(false);
+  const { columns } = drawKeys("ab", "ab").entities[0];
+  for (const wrong of [{ comment: "Another one" }, { columns: columns.toReversed() }, { columns: drawKeys("ab", "ba").entities[0].columns }, { columns: columns.map((column) => ({ ...column, isForeignKey: true })) }]) {
+    expect(isWithoutFirst(...states, draw("", "last", wrong)), JSON.stringify(wrong)).toBe(false);
+  }
+});
+
+it("keeps an example for each kind of change that breaks a law", async () => {
+  const op = (kind: Operation["op"]): Operation => ({ op: kind, table: "users" });
+  /** An undo of a change with one of `bad` in it breaks the law, and the undo of the last change comes first. */
+  const collect = async (bad: Operation["op"][], ...stories: Operation[][][]) => {
+    const run = async (_start: StartName, steps: Step[]) => {
+      const changes = steps.flatMap((step) => ("change" in step ? [step.change as Operation[]] : []));
+      const undone = changes.findLast((change) => change.some(({ op: kind }) => bad.includes(kind)));
+      return { problems: undone ? ["undo: loses a table, users"] : [], undone, texts: changes.map((change) => change.map(({ op: kind }) => kind).join("+")) };
+    };
+    const examples = new Examples(run);
+    for (const story of stories) {
+      const steps = story.map((change): Step => ({ change }));
+      const { problems, undone } = await run("an empty project", steps);
+      await examples.add("an empty project", steps, problems, undone);
+    }
+    return examples.list().map((text) => text.split("\n    ").slice(1));
+  };
+  const [add, remove, color] = [op("add_table"), op("delete_table"), op("update_table")];
+  expect(await collect(["add_table"], [[add], [color]], [[color, add]])).toEqual([["add_table"]]);
+  // The one story could become the other one.
+  expect(await collect(["add_table", "delete_table"], [[add]], [[add], [remove]])).toEqual([["add_table"], ["delete_table"]]);
+  // Both in one call.
+  expect(await collect(["add_table", "delete_table"], [[add]], [[color, add, remove]])).toEqual([["add_table"], ["delete_table"]]);
+  expect(await collect(["add_table", "delete_table"], [[remove, color, add]])).toEqual([["add_table"], ["delete_table"]]);
 });
 
 it("finds a claim about a save that is not so", () => {
@@ -110,27 +221,48 @@ it("gives fetch back when the last server has stopped", async () => {
   expect((await ai.call("list_projects")).isError).toBe(false);
 });
 
+it("closes its AIs, gives fetch back and stops, also when one of them does not close", async () => {
+  const other = await ErdServer.start();
+  const closed: string[] = [];
+  const [first, second] = [await other.connect(), await other.connect()];
+  first.close = async () => { closed.push("first"); throw new Error("It does not close"); };
+  const close = second.close.bind(second);
+  second.close = async () => { await close(); closed.push("second"); };
+  await expect(other.stop()).rejects.toThrow("It does not close");
+  expect(closed.sort()).toEqual(["first", "second"]);
+  expect((await second.call("list_projects")).isError, "it is closed").toBe(true);
+  await expect(fetch(`${other.origin}/api/projects`), "nobody answers there any more").rejects.toThrow();
+  // Only then is it the last server that gives fetch back.
+  expect((await ai.call("list_projects")).isError).toBe(false);
+});
+
+/** Longer than a slow computer needs to start a program. */
+const PATIENCE = 6_000;
+
 it("ends a program that does not answer or does not end", async () => {
   const folder = mkdtempSync(join(tmpdir(), "guards-mcp-"));
-  const outside = await ErdServer.start({ hasPort: true });
+  let outside: ErdServer | undefined;
   try {
-    const file = join(folder, "pid");
+    const erdOutside = outside = await ErdServer.start({ hasPort: true });
     const program = join(folder, "silent.mjs");
     writeFileSync(program, 'import { writeFileSync } from "node:fs"; writeFileSync(process.env.PID_FILE, String(process.pid)); console.error(process.env.EDIT_PASSWORD); setInterval(() => {}, 1000);');
-    const settings = { PID_FILE: file, EDIT_PASSWORD: "ZqSilentQz" };
     const isRunning = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
-    for (const start of [() => startMcpProgram(outside, settings, { program, patience: 1_500 }), () => runMcpProgram(settings, { program, patience: 1_500 })]) {
-      rmSync(file, { force: true });
-      const error = await start().then(() => null, (reason: Error) => reason);
-      expect(error?.message).toMatch(/does not answer|did not end/);
+    const starts: Record<string, (settings: Record<string, string>) => Promise<unknown>> = {
+      "does not answer": (settings) => startMcpProgram(erdOutside, settings, { program, patience: PATIENCE }), "did not end": (settings) => runMcpProgram(settings, { program, patience: PATIENCE }),
+    };
+    // Both have to come to their end before the folder goes.
+    const ends = await Promise.allSettled(Object.entries(starts).map(async ([what, start], index) => {
+      const file = join(folder, `pid ${index}`);
+      const error = await start({ PID_FILE: file, EDIT_PASSWORD: "ZqSilentQz" }).then(() => null, (reason: Error) => reason);
+      expect(error?.message).toContain(what);
       expect(error?.message).not.toContain("ZqSilentQz");
       expect(existsSync(file), "the program has started").toBe(true);
       const pid = Number(readFileSync(file, "utf8"));
       for (let wait = 0; isRunning(pid) && wait < 50; wait++) await new Promise((resolve) => { setTimeout(resolve, 20); });
       expect(isRunning(pid), "the program is still there").toBe(false);
-    }
+    }));
+    for (const end of ends) if (end.status === "rejected") throw end.reason;
   } finally {
-    await outside.stop();
-    rmSync(folder, { recursive: true });
+    try { await outside?.stop(); } finally { rmSync(folder, { recursive: true }); }
   }
 }, 30_000);

@@ -2,11 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import {
-  ErdServer, createColumn, createDiagram, createEntity, readClaim, readDescription, readProjects, runMcpProgram, spread, startMcpProgram, type AI, type Diagram, type Network, type Reply, type Table, type ToolName,
+  ErdServer, createColumn, createDiagram, createEntity, readClaim, readDescription, readProjects, readsNothingToUndo, runMcpProgram, spread, startMcpProgram, type AI, type Diagram, type Network, type Reply, type Table, type ToolName,
 } from "../product/mcp";
 import { checkClaim, toText } from "./others";
 import type { Operation } from "./ledger";
-import { checkEnds, checkPlaces, drawPlain } from "./story";
+import { begin, checkChanges, checkEnds, checkPlaces, drawPlain } from "./story";
 
 let erd: ErdServer;
 beforeAll(async () => { erd = await ErdServer.start(); });
@@ -113,7 +113,6 @@ async function workTogether(seed: number, rest: () => Promise<unknown> = async (
     // The tables that were there can grow, but the new ones look for a place.
     ...checkPlaces(createDiagram(name), { ...diagram, entities: diagram.entities.filter((own) => !find(start, own.name)) }, false),
   ];
-  for (const ai of ais) await ai.close();
   return { problems, saved: saved.length, undone: undone.length, order, conflicts };
 }
 
@@ -170,7 +169,7 @@ const TRIALS: Record<string, Trial> = {
  * What goes wrong at one request. `mustSave`: the call can still do its work, so it has to. `isSignedIn`: it has used
  * a session before. `isAlways`: it goes wrong at each request.
  */
-interface Trouble { isSignedIn?: boolean; mustSave?: boolean; isAlways?: boolean; before?: (project: string, ai: AI) => "cut off" | void; after?: () => "cut off" | "cut short" }
+interface Trouble { isSignedIn?: boolean; mustSave?: boolean; isAlways?: boolean; before?: (project: string, ai: AI) => "cut off" | void; after?: () => "cut off" | "cut short" | "no ETag"; instead?: Network["instead"] }
 const say = (project: string) => { const stored = erd.read(project); if (stored) erd.write(setTable("notes", { comment: "Said by somebody" })(setTable("notes", { headerColor: `#${String(++says).padStart(6, "0")}` })(stored.diagram))); };
 let says = 0;
 const TROUBLES: Record<string, Trouble> = {
@@ -178,9 +177,13 @@ const TROUBLES: Record<string, Trouble> = {
   "the request is lost": { before: () => "cut off" },
   "the answer is lost": { after: () => "cut off" },
   "the answer breaks off": { after: () => "cut short" },
+  "a proxy takes the ETag away": { after: () => "no ETag" },
   "somebody else saves": { mustSave: true, before: (project) => say(project) },
   "somebody else saves each time": { isAlways: true, before: (project) => say(project) },
   "the session ends": { isSignedIn: true, mustSave: true, before: (_project, ai) => ai.expireSession() },
+  "the save is too large": { instead: ({ isSave }) => (isSave ? 413 : undefined) },
+  "the server breaks down": { instead: () => 500 },
+  "nobody is behind the proxy": { instead: () => 503 },
   "somebody deletes the project": { before: (project) => erd.remove(project) },
 };
 
@@ -195,7 +198,7 @@ describe("what an answer claims is so, whatever happens on the way", () => {
     let hits = 0;
     /** How many requests the call sends without trouble, which comes first. */
     let sent = 1;
-    for (const [trouble, { isSignedIn, mustSave, before, after, isAlways }] of Object.entries(TROUBLES)) {
+    for (const [trouble, { isSignedIn, mustSave, before, after, instead, isAlways }] of Object.entries(TROUBLES)) {
       for (let at = 1; at <= (isAlways ? 1 : sent); at++) {
         const project = `trouble ${what} ${trouble} ${at}`;
         const report = (law: string) => problems.add(`${law}, ${tool}: ${trouble} at request ${at}`);
@@ -221,6 +224,7 @@ describe("what an answer claims is so, whatever happens on the way", () => {
             isDeletedSince = stored === null;
             return result;
           },
+          instead: (sent) => (isHere() ? instead?.(sent) : undefined),
           after: ({ isSave }, status) => {
             if (isSave && status >= 200 && status < 300) {
               saves++;
@@ -252,8 +256,17 @@ describe("what an answer claims is so, whatever happens on the way", () => {
           const next = await ask(ai, "edit_schema", { project, operations: [{ op: "add_column", table: "items", column: "next", type: "date" }] });
           const now = erd.read(project)!.diagram;
           if (readClaim(next) !== "saved" || !find(now, "items")!.columns.some(({ name }) => name === "next") || isDone(now) !== isMade) report("afterwards: the next change does not work");
+          // An undo takes that back, and one more is about the last change before it that was saved.
+          await ask(ai, "undo_last_change", { project });
+          const again = erd.read(project)!.diagram;
+          if (find(again, "items")!.columns.some(({ name }) => name === "next") || isDone(again) !== isMade) report("afterwards: an undo does not take back the next change");
+          const last = await ask(ai, "undo_last_change", { project });
+          const end = erd.read(project)!.diagram;
+          /** What is there to take back: the first change if the undo of it was not saved, or the change itself. If nobody can know, nothing is said of it. */
+          const isLeft = tool === "create_project" ? false : tool === "undo_last_change" ? (saves === 0 ? true : claim === "saved" ? false : undefined) : saves === 0 ? false : claim === "saved" ? true : undefined;
+          if (isLeft === true && (readClaim(last) !== "saved" || isDone(end) === isMade)) report("afterwards: an undo does not take back the last change that was saved");
+          if (isLeft === false && (!readsNothingToUndo(last) || toText(end) !== toText(again))) report("afterwards: an undo takes back a change that was not saved");
         }
-        await ai.close();
       }
     }
     expectAtLeast(12, "calls with trouble on the way", hits);
@@ -262,6 +275,26 @@ describe("what an answer claims is so, whatever happens on the way", () => {
     expectAtLeast(4, "answers that claim nothing", seen.unknown);
     await expectOnlyKnown(`together-${what.replaceAll(/[ _]/g, "-")}`, [...problems].sort());
   });
+});
+
+/** Law: a call that has to start again, because somebody else has saved, says once what it has done, and that is so. */
+it("an answer after a second try is about that one", async () => {
+  const ai = await erd.connect();
+  const calls: Operation[][] = [[{ op: "delete_table", table: "users" }], [{ op: "delete_column", table: "Orders", column: "id" }, { op: "add_table", table: "more" }], [{ op: "delete_relation", table: "Orders", column: "user_id", to_table: "users" }, { op: "delete_table", table: "쿠폰" }]];
+  for (const operations of calls) {
+    const { name } = await begin(erd, ai, "a project of other people");
+    let saves = 0;
+    let before = erd.read(name)!.diagram;
+    ai.network = { before: ({ isSave }) => {
+      if (!isSave || ++saves > 2) return;
+      before = setTable("order lines", { comment: `Said by somebody, ${saves}` })(before);
+      erd.write(before);
+    } };
+    const reply = await ask(ai, "edit_schema", { project: name, operations });
+    ai.network = {};
+    expect([readClaim(reply), saves], reply.text).toEqual(["saved", 3]);
+    expect(checkChanges(reply, before, erd.read(name)!.diagram, operations), reply.text).toEqual([]);
+  }
 });
 
 // ---- Secrets, and the program itself ----
@@ -280,26 +313,101 @@ it("no answer holds a password that is wrong or odd", async () => {
       expectNoSecret(`${tool} with ${JSON.stringify(password?.replaceAll(SECRET, "..."))}`, text, [SECRET]);
       if (tool !== "undo_last_change") expect(isError, `${tool} without the password`).toBe(true);
     }
-    await ai.close();
   }
   expectAtLeast(40, "answers", answers);
   expect(erd.read("secrets")!.diagram.entities).toHaveLength(4);
   expect(erd.list()).not.toContain("by a stranger");
 });
 
+/** Law: the server stops taking passwords from an address that has sent too many wrong ones. An AI with a wrong one does not bring that on the others there. */
+it("an AI with a wrong password does not lock the others at its address out", async () => {
+  const wrong = await erd.connect({ password: SECRET });
+  for (let count = 0; count < 30; count++) expect((await ask(wrong, "list_projects")).isError).toBe(true);
+  const right = await erd.connect({ beside: wrong });
+  const { isError, text } = await ask(right, "list_projects");
+  expect(isError, text).toBe(false);
+});
+
+/** Law: a secret goes to the server that the settings name, and to no other one that an answer names. */
+it("no secret follows an answer to another address", async () => {
+  const other = await ErdServer.start();
+  try {
+    const seen: string[] = [];
+    other.visitors = { before: ({ method, path, isSecret }) => { if (isSecret) seen.push(`${method} ${path}`); } };
+    let sent = 0;
+    for (const isSignedIn of [false, true]) {
+      for (const path of ["/api/auth/login", "/api/projects"]) {
+        const ai = await erd.connect();
+        if (isSignedIn) await ask(ai, "list_projects");
+        ai.network = { redirect: (request) => { if (!request.path.startsWith(path)) return undefined; if (request.isSecret) sent++; return other; } };
+        await ask(ai, "list_projects");
+        await ask(ai, "create_project", { name: `sent on ${isSignedIn} ${path.length}` });
+      }
+    }
+    expectAtLeast(3, "requests with a secret that an answer has sent on", sent);
+    expect(seen).toEqual([]);
+  } finally {
+    await other.stop();
+  }
+});
+
+/** Law: a call that is cancelled before its turn has come does nothing. */
+it("a call that was cancelled while it waited saves nothing", async () => {
+  erd.write(makeProject("cancelled"));
+  const ai = await erd.connect();
+  await ask(ai, "read_schema", { project: "cancelled" });
+  const add = (column: string, signal?: AbortSignal) => ai.call("edit_schema", { project: "cancelled", operations: [{ op: "add_column", table: "items", column, type: "date" }] }, signal);
+  const cancel = new AbortController();
+  let second: Promise<Reply> | undefined;
+  ai.network = {
+    before: async ({ isSave }) => {
+      if (!isSave || second) return;
+      second = add("second", cancel.signal);
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      cancel.abort();
+      await second;
+    },
+  };
+  expect(readClaim(await add("first"))).toBe("saved");
+  expect((await second!).isError).toBe(true);
+  expect(readClaim(await add("third"))).toBe("saved");
+  expect(find(erd.read("cancelled")!.diagram, "items")!.columns.map(({ name }) => name)).toEqual(["id", "first", "third"]);
+});
+
+/** Law: a project that the answer calls created is in the list under its name and can be read. Else it is an error, and nothing is there. */
+it("a project gets just the name that it was given, or none", async () => {
+  const ai = await erd.connect();
+  let taken = 0;
+  const names = ["a", "0", "...", ".", "..", "../projects", "a/b", "a?b", "a#b", "%2e%2e", "a%20b", "a  b", "(1) [x] _-,.", "주문", "é", 'a"b', "a\\b", "__proto__", "constructor", "x".repeat(120), "x".repeat(121)];
+  for (const name of names) {
+    for (const [tool, args] of [["create_project", {}], ["create_project", { sql: "CREATE TABLE items (id integer);" }]] as [ToolName, Record<string, unknown>][]) {
+      const before = erd.list().sort();
+      const reply = await ask(ai, tool, { name, ...args });
+      const added = erd.list().filter((own) => !before.includes(own));
+      const label = `${JSON.stringify(name)}: ${reply.text}`;
+      if (before.includes(name)) {
+        expect([readClaim(reply), added], label).toEqual(["not saved", []]);
+        continue;
+      }
+      expect([readClaim(reply) === "saved", reply.isError, added], label).toEqual(added.length > 0 ? [true, false, [name]] : [false, true, []]);
+      expect((await ask(ai, "read_schema", { project: name })).isError, label).toBe(added.length === 0);
+      taken += added.length;
+    }
+  }
+  expectAtLeast(6, "names that a project can have", taken);
+});
+
 it("the program works over its standard input and output", async () => {
   const outside = await ErdServer.start({ hasPort: true });
   outside.write(makeProject("shop"));
-  let ai: AI | undefined;
   try {
     const program = await startMcpProgram(outside);
-    ({ ai } = program);
+    const { ai } = program;
     expectNoSecret("what the program prints at the start", program.errors(), ai.secrets);
     const inside = await erd.connect();
     const names = (await ai.listTools()).map(({ name }) => name).sort();
     expect(names).toEqual((await inside.listTools()).map(({ name }) => name).sort());
     expect(names.length).toBeGreaterThan(0);
-    await inside.close();
     expect(readProjects(await ask(ai, "list_projects")).map(({ name }) => name)).toEqual(["shop"]);
     const read = await ask(ai, "read_schema", { project: "shop" });
     expect(readDescription(read).tables.map(({ name }) => name)).toEqual(["users", "orders", "items", "notes"]);
@@ -307,7 +415,6 @@ it("the program works over its standard input and output", async () => {
     expect(find(outside.read("shop")!.diagram, "users")!.columns).toHaveLength(2);
     expectNoSecret("what the program prints", program.errors(), ai.secrets);
   } finally {
-    await ai?.close();
     await outside.stop();
   }
 });
