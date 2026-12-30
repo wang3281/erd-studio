@@ -1,11 +1,20 @@
 changes: says that something changed, and nothing did
     a project of other people
-    the AI: {"op":"add_column","table":"Orders","column":"createdAt","type":"varchar(50)","nullable":true}
-    a person deletes a relation
-    the AI: ALTER TABLE users ADD COLUMN phone varchar(50); ALTER TABLE users DROP COLUMN email;
-    a person deletes users
+    the AI: CREATE TABLE "order lines" (order_id integer NOT NULL, place integer NOT NULL, note varchar(50), PRIMARY KEY (order_id, place));
+    a person deletes order lines
+
+mark: a column holds a confirmed foreign key without a mark
+    an empty project
+    the AI: {"op":"add_table","table":"audit_log","comment":"$1 {a} [b]","color":"","status":"modified","columns":[{"name":"id","type":"integer","unique":true,"comment":"100% sure\\","primary_key":true},{"name":"b`tick","type":"integer"}]}, {"op":"add_table","table":"it's","status":"modified","columns":[{"name":"id","type":"integer","comment":"","primary_key":true}]}
+    the AI: {"op":"add_relation","table":"it's","column":"id","to_table":"audit_log","to_column":"id"}
+    a person gives a relation an action
 
 mark: a column holds a confirmed foreign key without a mark
     two tables with one name
-    the AI: {"op":"add_relation","table":"users~2","column":"id","to_table":"orders","to_column":"former_user_id"}
-    a person draws users.id -> orders.id
+    the AI: {"op":"update_relation","table":"orders","column":"former_user_id","to_table":"users~2","on_delete":"SET NULL","on_update":"SET NULL"}
+    a person draws orders.former_user_id -> users.id
+
+undo: takes back what somebody has changed since, the order of the columns of Orders
+    a project of other people
+    the AI: {"op":"update_column","table":"Orders","column":"coupon","type":"integer","nullable":true,"comment":"100% sure\\","new_name":"Order","after":"state"}
+    a person puts Orders.user_id first

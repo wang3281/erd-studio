@@ -1,4 +1,4 @@
-import { createColumn, createEntity, createRelation, spread, type Column, type Diagram, type Relation, type Table } from "../product/mcp";
+import { createColumn, createEntity, createRelation, keyOf as orderOfKey, spread, withKeyOrder, type Claim, type Column, type Diagram, type Relation, type Table } from "../product/mcp";
 import type { Random } from "./story";
 
 /** What another person does in the browser, and how to tell what an undo may do to it. */
@@ -7,6 +7,8 @@ type Edit = (diagram: Diagram) => Diagram;
 const setTable = (diagram: Diagram, table: Table, more: Partial<Table>): Diagram => ({ ...diagram, entities: diagram.entities.map((other) => (other.id === table.id ? { ...other, ...more } : other)) });
 const setColumn = (diagram: Diagram, table: Table, column: Column, more: Partial<Column>): Diagram =>
   setTable(diagram, table, { columns: diagram.entities.find(({ id }) => id === table.id)!.columns.map((other) => (other.id === column.id ? { ...other, ...more } : other)) });
+
+const range = <T>(length: number, get: () => T): T[] => Array.from({ length }, get);
 
 const childOf = ({ cardinality, sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }: Relation) =>
   (cardinality === "1:N" ? { table: targetEntityId, column: targetColumnId } : { table: sourceEntityId, column: sourceColumnId });
@@ -42,6 +44,11 @@ export function pickEdit(random: Random, diagram: Diagram, near: ReadonlySet<str
         const { entities, relations } = removeRelations(now, ({ sourceEntityId, targetEntityId }) => sourceEntityId === table.id || targetEntityId === table.id);
         return { ...now, entities: entities.filter(({ id }) => id !== table.id), relations };
       }) satisfies Edit },
+      // Rare among the tables, so it comes up more often where it is possible.
+      ...(orderOfKey(table).ids.length > 1 ? range(4, () => ({ text: `turns the key of ${table.name} around`, edit: ((now) => {
+        const own = now.entities.find(({ id }) => id === table.id)!;
+        return setTable(now, table, withKeyOrder(own, orderOfKey(own).ids.toReversed()));
+      }) satisfies Edit })) : []),
     ] : []),
     ...(table && column ? [
       { text: `renames ${table.name}.${column.name}`, edit: ((now) => setColumn(now, table, column, { name: `renamed_${label}` })) satisfies Edit },
@@ -104,6 +111,16 @@ function listParts({ entities, relations }: Diagram): Map<string, Part> {
   return parts;
 }
 
+/** The tables of both versions whose key has another order, although it has the same columns. */
+export function listTurnedKeys(before: Diagram, after: Diagram): string[] {
+  const now = new Map(after.entities.map((table) => [table.id, orderOfKey(table).ids]));
+  return before.entities.filter((table) => {
+    const { ids } = orderOfKey(table);
+    const next = now.get(table.id) ?? [];
+    return next.length === ids.length && next.every((id) => ids.includes(id)) && next.join() !== ids.join();
+  }).map(({ id }) => id);
+}
+
 /** The ids of everything that is not the same in two versions of a project. */
 export function listChanged(before: Diagram, after: Diagram): Set<string> {
   const [old, now] = [before, after].map(listParts);
@@ -129,6 +146,10 @@ export function checkUndo(before: Diagram, after: Diagram, current: Diagram, res
   // Or whose columns they have put in another order.
   const orderOf = (diagram: Diagram, id: string) => diagram.entities.find((table) => table.id === id)?.columns.map((column) => column.id).join();
   for (const { id } of after.entities) if (orderOf(current, id) !== orderOf(after, id)) used.add(keyOf(id));
+  for (const id of listTurnedKeys(after, current)) {
+    used.add(keyOf(id));
+    for (const column of after.entities.find((table) => table.id === id)!.columns) if (column.isPrimaryKey) used.add(keyOf(id, column.id));
+  }
   /** Whether it is in or at something that my change had added and that others keep. That stays as a whole. */
   const isInKept = ({ needs }: Part) => needs.some((need) => !old.has(need) && mine.has(need) && is.has(need));
 
@@ -166,13 +187,29 @@ export function checkUndo(before: Diagram, after: Diagram, current: Diagram, res
       }
     }
   }
-  // The order of the columns is said by whoever has changed it last.
+  // Two columns that others have put in another order, in the table or in its key, keep that. If others have moved
+  // none, all of them go back.
   for (const { id, name, columns } of result.entities) {
-    const lists = [before, after, current, result].map(({ entities }) => entities.find((table) => table.id === id)?.columns.map((column) => column.id));
-    if (!lists[0]) continue;
-    const common = columns.filter((column) => lists.every((list) => list?.includes(column.id))).map((column) => column.id);
-    const [first, second, third, last] = lists.map((list) => list?.filter((own) => common.includes(own)).join());
-    if (last !== (third === second ? first : third)) problems.push(`undo: ${third === second ? "does not take back what my change did" : "takes back what somebody has changed since"}, the order of the columns of ${name}`);
+    const tables = [before, after, current, result].map(({ entities }) => entities.find((table) => table.id === id));
+    if (!tables[0]) continue;
+    // My change had deleted it, so it comes back as it was.
+    if (!tables[1] && !tables[2]) tables[1] = tables[2] = tables[0];
+    const judge = (what: string, lists: (string[] | undefined)[], other?: string[]) => {
+      const common = lists[3]!.filter((own) => lists.every((list) => list?.includes(own)));
+      const orderIn = (list?: string[]) => list?.filter((own) => common.includes(own)) ?? [];
+      const [first, second, third, last] = lists.map(orderIn);
+      if (last.join() === orderIn(other).join()) return;
+      const isBefore = (list: string[], a: string, b: string) => list.indexOf(a) < list.indexOf(b);
+      if (third.join() === second.join()) {
+        if (last.join() !== first.join()) problems.push(`undo: does not take back what my change did, the order of ${what} of ${name}`);
+      } else if (third.some((a, index) => third.slice(index + 1).some((b) => isBefore(second, b, a) && isBefore(last, b, a)))) {
+        problems.push(`undo: takes back what somebody has changed since, the order of ${what} of ${name}`);
+      }
+    };
+    judge("the columns", tables.map((table) => table?.columns.map((column) => column.id)));
+    const keys = tables.map((table) => table && orderOfKey(table));
+    // A key without an order of its own follows the columns, which others can have moved.
+    judge("the key", keys.map((key) => key?.ids), keys[0]!.isOwn || keys[3]!.isOwn ? undefined : columns.map((column) => column.id));
   }
   return problems;
 }
@@ -182,4 +219,13 @@ export function toText({ entities, relations }: Diagram): string {
   const sorted = (value: unknown): unknown => (Array.isArray(value) ? value.map(sorted) : value && typeof value === "object"
     ? Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== false).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, item]) => [key, sorted(item)])) : value);
   return JSON.stringify([sorted(entities.map(({ width: _width, height: _height, ...table }) => table)), sorted(relations.toSorted((a, b) => (a.id < b.id ? -1 : 1)))]);
+}
+
+/**
+ * Law: "saved" means that this client has saved its change and it is there, unless somebody has deleted the project
+ * since. "Not saved" means that this client has saved nothing, not even the same project again.
+ */
+export function checkClaim(claim: Claim, { saves, isMade, isThere, isDeletedSince }: { /** How many of its own saves the server took. */ saves: number; isMade: boolean; isThere: boolean; isDeletedSince: boolean }): string[] {
+  if (claim === "saved") return saves > 0 && (isMade || (!isThere && isDeletedSince)) ? [] : ["truth: says saved, and it is not"];
+  return claim === "not saved" && (isMade || saves > 0) ? ["truth: says not saved, and it is"] : [];
 }

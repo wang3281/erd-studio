@@ -13,7 +13,10 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "paths": { "@fastify/rate-limit": ["./product/rate-limit.d.ts"] }
+    "paths": {
+      "@fastify/rate-limit": ["./product/rate-limit.d.ts"],
+      "@modelcontextprotocol/client": ["../mcp/node_modules/@modelcontextprotocol/client"]
+    }
   },
   "include": ["**/*.ts"]
 }

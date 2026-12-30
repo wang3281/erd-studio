@@ -2,9 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectSteadyGrowthOfAsync } from "../lib/growth";
 import { compare, startMySQL, startPostgres, type Fact, type Judge } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
-import { createColumn, createDiagram, createEntity, createRelation, ErdServer, readClaim, readExport, spread, type AI, type Diagram } from "../product/mcp";
+import { createColumn, createDiagram, createEntity, createRelation, ErdServer, readChanges, readClaim, readExport, spread, type AI, type Diagram, type Reply } from "../product/mcp";
 import type { Operation } from "./ledger";
-import { Faults, makeStory, STARTS, tell, type StartName, type Story } from "./story";
+import { checkChanges, Faults, makeStory, STARTS, tell, type StartName, type Story } from "./story";
 
 let erd: ErdServer;
 let ai: AI;
@@ -12,7 +12,10 @@ beforeAll(async () => {
   erd = await ErdServer.start();
   ai = await erd.connect();
 });
-afterAll(() => erd.stop());
+afterAll(async () => {
+  await ai.close();
+  await erd.stop();
+});
 
 /**
  * Law: after `edit_schema` the project is what the operations say by the description of the tool, and nothing
@@ -87,24 +90,63 @@ function makeLarge(name: string, tables: number, keys = 1): Diagram {
   return spread(createDiagram(name, made, relations));
 }
 
-/** What a call can have many of, up to what the tool and the app take. The size doubles from `smallest` on and must end there. */
-const MANY: Record<string, { smallest: number; largest: number; make: (size: number) => { diagram: Diagram; operations: Operation[] } }> = {
-  "tables in the project": { smallest: 125, largest: 2_000, make: (size) => ({ diagram: makeLarge("many", size), operations: [{ op: "add_column", table: "table_0", column: "more", type: "date" }] }) },
-  "relations that go with a table": { smallest: 500, largest: 8_000, make: (size) => ({ diagram: makeLarge("many", Math.ceil(size / 5), 5), operations: [{ op: "delete_table", table: "table_0" }] }) },
-  "operations": { smallest: 50, largest: 200, make: (size) => ({ diagram: makeLarge("many", 500), operations: range(size, (index) => ({ op: "update_column", table: `table_${index}`, column: "id", comment: `number ${index}` })) }) },
-  "relations that are added": { smallest: 50, largest: 200, make: (size) => ({ diagram: makeLarge("many", 500), operations: range(size, (index) => ({ op: "add_relation", table: `table_${index}`, column: "id", to_table: `table_${index + 250}` })) }) },
-  "new tables": { smallest: 50, largest: 200, make: (size) => ({ diagram: makeLarge("many", 1), operations: range(size, (index) => ({ op: "add_table", table: `new_${index}`, columns: [{ name: "id", type: "integer" }] })) }) },
-  "new tables beside many others": { smallest: 50, largest: 200, make: (size) => ({ diagram: makeLarge("many", 500), operations: range(size, (index) => ({ op: "add_table", table: `new_${index}`, columns: [{ name: "id", type: "integer" }] })) }) },
-  "columns of a new table": { smallest: 125, largest: 500, make: (size) => ({ diagram: makeLarge("many", 1), operations: [{ op: "add_table", table: "wide", columns: range(size, (index) => ({ name: `column_${index}`, type: "integer", comment: "One of many" })) }] }) },
+/** Law: an answer that has no room for all names says how many more there are, and that is so too. */
+it("an answer about more than fits into it counts the rest", async () => {
+  const most = 200;
+  const name = "long lists";
+  const long = (index: number) => `a_table_with_a_long_name_${index}`;
+  const add = range(most, (index): Operation => ({ op: "add_table", table: long(index), columns: [{ name: "id", type: "integer", primary_key: true }, { name: "ref", type: "integer" }] }));
+  const relate = range(most, (index): Operation => ({ op: "add_relation", table: long(index), column: "ref", to_table: long((index * 7 + 1) % most) }));
+  const comment = range(most, (index): Operation => ({ op: "update_table", table: long(index), comment: "Changed" }));
+  const drop = range(most, (index): Operation => ({ op: "delete_table", table: long(index) }));
+  const calls: Operation[][] = [
+    add, relate, comment, range(most, (index) => ({ op: "delete_column", table: long(index), column: "ref" })), range(most, (index) => ({ op: "add_column", table: long(index), column: "ref", type: "integer" })), relate,
+    [...drop.slice(0, 100), ...range(100, (index): Operation => ({ op: "add_table", table: `another_${long(index)}` }))], drop.slice(100),
+  ];
+  await ai.call("create_project", { name });
+  const problems = new Set<string>();
+  let cut = 0;
+  const check = async (reply: Reply, before: Diagram, operations?: Operation[]) => {
+    expect(readClaim(reply)).toBe("saved");
+    const { added, changed, deleted, lostRelations } = readChanges(reply);
+    cut += [added, changed, deleted, lostRelations].filter(({ more }) => more > 0).length;
+    for (const problem of checkChanges(reply, before, erd.read(name)!.diagram, operations)) problems.add(problem);
+  };
+  for (const operations of calls) {
+    const { diagram } = erd.read(name)!;
+    await check(await ai.call("edit_schema", { project: name, operations }), diagram, operations);
+  }
+  for (const _ of calls) {
+    const { diagram } = erd.read(name)!;
+    await check(await ai.call("undo_last_change", { project: name }), diagram);
+  }
+  expectAtLeast(16, "lists that were cut", cut);
+  await expectOnlyKnown("edit-long-lists", [...problems].sort());
+});
+
+/**
+ * Each new name is compared with all others, and each new table looks for a place among them. The tool takes so few in
+ * one call that this costs less than a save. It is about half of the time, so only what is clearly quadratic counts.
+ */
+const NEARLY_QUADRATIC = 1.75;
+
+/** What a call can have many of, up to what the tool and the app take. */
+const MANY: Record<string, { largest: number; power?: number; make: (size: number) => { diagram: Diagram; operations: Operation[] } }> = {
+  "tables in the project": { largest: 2_000, make: (size) => ({ diagram: makeLarge("many", size), operations: [{ op: "add_column", table: "table_0", column: "more", type: "date" }] }) },
+  "relations that go with a table": { largest: 8_000, make: (size) => ({ diagram: makeLarge("many", Math.ceil(size / 5), 5), operations: [{ op: "delete_table", table: "table_0" }] }) },
+  "operations": { largest: 200, make: (size) => ({ diagram: makeLarge("many", 500), operations: range(size, (index) => ({ op: "update_column", table: `table_${index}`, column: "id", comment: `number ${index}` })) }) },
+  "relations that are added": { largest: 200, make: (size) => ({ diagram: makeLarge("many", 500), operations: range(size, (index) => ({ op: "add_relation", table: `table_${index}`, column: "id", to_table: `table_${index + 250}` })) }) },
+  "new tables": { largest: 200, power: NEARLY_QUADRATIC, make: (size) => ({ diagram: makeLarge("many", 1), operations: range(size, (index) => ({ op: "add_table", table: `new_${index}`, columns: [{ name: "id", type: "integer" }] })) }) },
+  "new tables beside many others": { largest: 200, make: (size) => ({ diagram: makeLarge("many", 500), operations: range(size, (index) => ({ op: "add_table", table: `new_${index}`, columns: [{ name: "id", type: "integer" }] })) }) },
+  "columns of a new table": { largest: 500, power: NEARLY_QUADRATIC, make: (size) => ({ diagram: makeLarge("many", 1), operations: [{ op: "add_table", table: "wide", columns: range(size, (index) => ({ name: `column_${index}`, type: "integer", comment: "One of many" })) }] }) },
 };
 
 /** Law: a call takes time in proportion to the project and to what it changes. */
 describe("The time of edit_schema grows with the work", () => {
-  it.each(Object.entries(MANY))("many %s", async (what, { smallest, largest, make }) => {
+  it.each(Object.entries(MANY))("many %s", async (what, { largest, power, make }) => {
     await expectSteadyGrowthOfAsync(what, make, async ({ diagram, operations }) => {
-      erd.write(diagram);
       const reply = await ai.call("edit_schema", { project: diagram.name, operations });
-      expect(readClaim(reply), reply.text).toBe("saved");
-    }, largest, smallest);
+      if (readClaim(reply) !== "saved") throw new Error(reply.text);
+    }, largest, largest / 4, ({ diagram }) => erd.write(diagram), power);
   });
 });

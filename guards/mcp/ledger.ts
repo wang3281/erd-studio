@@ -454,7 +454,8 @@ export const DEFAULTS: Record<string, string[]> = {
 
 const sortByName = <T extends { name: string }>(items: T[]): T[] => items.toSorted((a, b) => (a.name < b.name ? -1 : 1));
 
-function missingFrom(list: string[], wanted: string[]): string[] {
+/** What of `wanted` is not in `list`, where each item counts once. */
+export function missingFrom(list: readonly string[], wanted: readonly string[]): string[] {
   const rest = [...list];
   return wanted.filter((line) => {
     const at = rest.indexOf(line);

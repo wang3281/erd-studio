@@ -1,6 +1,6 @@
 import { createRandom } from "../lib/random";
-import { boxOf, readChanges, readClaim, readDescription, type AI, type Diagram, type ErdServer, type Reply, type Table } from "../product/mcp";
-import { DEFAULTS, Ledger, type NewColumn, type Operation, type OwnColumn, type OwnRelation, type OwnTable } from "./ledger";
+import { boxOf, readChanges, readClaim, readDescription, type AI, type Diagram, type ErdServer, type Names, type Reply, type Table } from "../product/mcp";
+import { DEFAULTS, Ledger, missingFrom, type NewColumn, type Operation, type OwnColumn, type OwnRelation, type OwnTable } from "./ledger";
 
 export type Random = ReturnType<typeof createRandom>;
 
@@ -40,6 +40,9 @@ function drawTwins(): Ledger {
   });
 }
 
+/** Tables with nothing but a key. */
+export const drawPlain = (names: string[]): Ledger => Object.assign(new Ledger(), { tables: names.map((name) => table(name, [id()])) });
+
 export const STARTS = { "an empty project": () => new Ledger(), "a project of other people": drawShop, "two tables with one name": drawTwins };
 export type StartName = keyof typeof STARTS;
 
@@ -54,6 +57,8 @@ const ACTIONS = ["CASCADE", "RESTRICT", "NO ACTION", "SET NULL", "SET DEFAULT", 
 const KINDS = ["add_table", "add_table", "add_table", "update_table", "delete_table", "add_column", "add_column", "add_column", "update_column", "update_column", "update_column", "delete_column",
   "add_relation", "add_relation", "add_relation", "update_relation", "update_relation", "delete_relation", "auto_layout"];
 const MISSING = "nowhere";
+/** In one call. */
+const MOST_OPERATIONS = 12;
 
 const some = (random: Random, chance = 0.4) => random.next() < chance;
 
@@ -177,7 +182,7 @@ export function makeStory(seed: number, start: StartName, isForDatabases: boolea
   for (let count = 3 + random.below(6); count > 0; count--) {
     const operations: Operation[] = [];
     const now = ledger.copy();
-    for (let length = some(random, 0.2) ? 1 : 1 + random.below(12); length > 0; length--) {
+    for (let length = some(random, 0.2) ? 1 : 1 + random.below(MOST_OPERATIONS - 1); length > 0; length--) {
       const operation = find(now, "right", () => propose(random, now));
       if (!operation) continue;
       now.applyAll([operation]);
@@ -227,10 +232,11 @@ export async function tell(erd: ErdServer, ai: AI, { start, calls }: Story): Pro
     const before = erd.read(name)!;
     const reply = await ai.call("edit_schema", { project: name, operations });
     const after = erd.read(name)!;
-    heard[reply.isError ? "refused" : "saved"]++;
     if (reply.isError && verdict === "right") heard.problems.push(`allowed: refuses what the description allows, ${reply.text}`);
     if (!reply.isError && verdict === "wrong") heard.problems.push("wrong: takes an operation that cannot be right");
     const isStored = before.version !== after.version;
+    if (reply.isError) heard.refused++;
+    else if (isStored) heard.saved++;
     if (reply.isError && (isStored || JSON.stringify(before.diagram) !== JSON.stringify(after.diagram))) heard.problems.push("all or nothing: a call that fails changes the project");
     const claim = readClaim(reply);
     if (claim !== "unknown" && isStored !== (claim === "saved")) heard.problems.push(`truth: says ${claim}, which is not so`);
@@ -305,40 +311,38 @@ export function checkChanges(reply: Reply, before: Diagram, after: Diagram, oper
   if (readClaim(reply) !== "saved") return isSame ? [] : ["changes: says nothing of a change"];
   const said = readChanges(reply);
   const problems: string[] = [];
-  const expectNames = (what: string, names: string[], wanted: string[], possible = wanted) => {
-    problems.push(...missing(names, wanted).map((name) => `changes: does not name a table that is ${what}, ${name}`), ...missing(possible, names).map((name) => `changes: calls a table ${what} that is not, ${name}`));
+  /** Those that are named are among `possible`, and with those that are only counted they are as many as there are. */
+  const expectNames = (what: string, { names, more }: Names, wanted: string[], possible = wanted) => {
+    problems.push(...missingFrom(possible, names).map((name) => `changes: calls a table ${what} that is not, ${name}`));
+    if (more === 0) problems.push(...missingFrom(names, wanted).map((name) => `changes: does not name a table that is ${what}, ${name}`));
+    else if (names.length + more < wanted.length || names.length + more > possible.length) problems.push(`changes: counts other tables as ${what} than those that are, ${names.length} and ${more} more of ${wanted.length}`);
   };
   const near = new Set(moved.flatMap(({ sourceEntityId, targetEntityId }) => [sourceEntityId, targetEntityId]));
+  expectNames("new", said.added, after.entities.filter(({ id: own }) => !old.has(own)).map(({ id: own }) => titles.get(own)!));
+  // The names count from the first table of a name, so they can change within a call.
+  const named = operations.flatMap(({ op, table: own }) => (op === "delete_table" ? own! : []));
+  const deleted = before.entities.filter(({ id: own }) => !now.has(own)).map(({ id: own, name }) => (named.includes(oldTitles.get(own)!) || !named.includes(name) ? oldTitles.get(own)! : name));
+  expectNames("deleted", said.deleted, deleted);
+  const changed = after.entities.filter(isChanged).map(({ id: own }) => titles.get(own)!);
+  expectNames("changed", said.changed, changed, [...new Set([...changed, ...[...near].flatMap((own) => (old.has(own) ? titles.get(own) ?? [] : []))])]);
   if (said.added.more + said.changed.more + said.deleted.more === 0) {
-    expectNames("new", said.added.names, after.entities.filter(({ id: own }) => !old.has(own)).map(({ id: own }) => titles.get(own)!));
-    // The names count from the first table of a name, so they can change within a call.
-    const named = operations.flatMap(({ op, table: own }) => (op === "delete_table" ? own! : []));
-    const deleted = before.entities.filter(({ id: own }) => !now.has(own)).map(({ id: own, name }) => (named.includes(oldTitles.get(own)!) || !named.includes(name) ? oldTitles.get(own)! : name));
-    expectNames("deleted", said.deleted.names, deleted);
-    const changed = after.entities.filter(isChanged).map(({ id: own }) => titles.get(own)!);
-    expectNames("changed", said.changed.names, changed, [...new Set([...changed, ...[...near].flatMap((own) => (old.has(own) ? titles.get(own) ?? [] : []))])]);
+    const all = new Set([...said.added.names, ...said.changed.names, ...said.deleted.names]);
+    // A table that is gone goes by its name before the call, or by the one that the call used.
+    const isNamed = (own: string) => all.has(titles.get(own) ?? oldTitles.get(own)!) || (!now.has(own) && named.includes(old.get(own)!.name) && all.has(old.get(own)!.name));
     for (const { sourceEntityId, targetEntityId } of moved) {
-      if (![sourceEntityId, targetEntityId].some((own) => [...said.added.names, ...said.changed.names, ...said.deleted.names].includes(titles.get(own) ?? oldTitles.get(own)!))) problems.push("changes: names neither table of a relation that is another one now");
+      if (![sourceEntityId, targetEntityId].some(isNamed)) problems.push("changes: names neither table of a relation that is another one now");
     }
   }
   if (said.isOnlyPlaces && isSame && after.entities.every(({ id: own, position }) => JSON.stringify(position) === JSON.stringify(old.get(own)!.position))) problems.push("changes: says that something changed, and nothing did");
   if (said.isOnlyPlaces && !isSame) problems.push("changes: says that only places changed, which is not so");
-  if (operations.length === 1 && /^delete_(?:table|column)$/.test(operations[0].op)) {
+  // Within a longer call the names can change, unless each table has one of its own.
+  if (operations.length > 0 && operations.every(({ op }) => /^delete_(?:table|column)$/.test(op)) && (operations.length === 1 || new Set(before.entities.map(({ name }) => name)).size === before.entities.length)) {
     const nameEnd = (tableId: string, columnId: string) => `${oldTitles.get(tableId)}.${old.get(tableId)!.columns.find(({ id: own }) => own === columnId)!.name}`;
     const gone = [...oldLines.values()].filter(({ id: own }) => !newLines.has(own)).map((relation) => [nameEnd(relation.sourceEntityId, relation.sourceColumnId), nameEnd(relation.targetEntityId, relation.targetColumnId)].sort().join(" -> "));
-    const named = said.lostRelations.map(({ child, parent }) => [child, parent].sort().join(" -> "));
-    if (gone.sort().join("\n") !== named.sort().join("\n")) problems.push("changes: names other relations as lost than those that are");
+    const shown = said.lostRelations.items.map(({ child, parent }) => [child, parent].sort().join(" -> "));
+    if (shown.length + said.lostRelations.more !== gone.length || missingFrom(gone, shown).length > 0) problems.push("changes: names other relations as lost than those that are");
   }
   return problems;
-}
-
-function missing(list: readonly string[], wanted: readonly string[]): string[] {
-  const rest = [...list];
-  return wanted.filter((name) => {
-    const at = rest.indexOf(name);
-    if (at >= 0) rest.splice(at, 1);
-    return at < 0;
-  });
 }
 
 /** Law: `read_schema` shows a relation behind the column that refers to the other one, as the instructions say. */

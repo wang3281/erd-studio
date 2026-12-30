@@ -6,11 +6,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { mergeChanges } from "../../client/src/core/merge/threeWay";
 import { resolveDomains } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation, createSchema } from "../../client/src/core/model/factory";
+import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
 import type { Cardinality, Column, Entity, ERDSchema, ReferentialAction, Relation } from "../../client/src/core/model/types";
 import { parseSharedView } from "../../client/src/core/share/viewUrl";
 import { applySharedView } from "../../client/src/diagram/sharedView";
@@ -32,8 +33,10 @@ type Random = ReturnType<typeof createRandom>;
 
 // The guards have no MCP client of their own. This one is what the tests of the MCP server use.
 const fromMcp = createRequire(new URL("../../mcp/package.json", import.meta.url));
-type Sdk = typeof import("../../mcp/node_modules/@modelcontextprotocol/client/dist/index.d.mts");
-type Stdio = typeof import("../../mcp/node_modules/@modelcontextprotocol/client/dist/stdio.d.mts");
+type Sdk = typeof import("@modelcontextprotocol/client");
+type Transport = Parameters<InstanceType<Sdk["Client"]>["connect"]>[0];
+/** The part of `@modelcontextprotocol/client/stdio` that is used here. TypeScript cannot follow a path into another folder's package. */
+interface Stdio { StdioClientTransport: new (server: { command: string; args: string[]; env: Record<string, string>; stderr: "pipe" }) => Transport & { stderr: NodeJS.ReadableStream | null; pid: number | null } }
 const { Client, InMemoryTransport } = fromMcp("@modelcontextprotocol/client") as Sdk;
 const { StdioClientTransport } = fromMcp("@modelcontextprotocol/client/stdio") as Stdio;
 type SdkClient = InstanceType<typeof Client>;
@@ -48,12 +51,12 @@ export interface Sent {
   isSave: boolean;
 }
 
-/** What happens on the way of each request of one client. "cut off" ends the connection there. */
+/** What happens on the way of each request of one client. "cut off" ends the connection there, and "cut short" in the middle of the answer. */
 export interface Network {
   /** Before the request arrives. If it is cut off here, the server never sees it. */
   before?: (sent: Sent) => void | "cut off" | Promise<void | "cut off">;
-  /** After the server has done its work. If it is cut off here, the answer is lost. */
-  after?: (sent: Sent, status: number) => void | "cut off" | Promise<void | "cut off">;
+  /** After the server has done its work. If it is cut off here, the answer is lost. If it is cut short, status and headers arrive, and half of the body. */
+  after?: (sent: Sent, status: number) => void | "cut off" | "cut short" | Promise<void | "cut off" | "cut short">;
 }
 
 /** Somebody who sends requests, with an address of their own, because the server counts sign-ins by address. */
@@ -69,9 +72,13 @@ interface Caller {
 const caller = new AsyncLocalStorage<Caller>();
 /** Set while a request is on its way, so that what a `Network` does meanwhile does not wait for its own turn. */
 const delivery = new AsyncLocalStorage<true>();
+/** Which of those that `mix` runs sends a request. */
+const participant = new AsyncLocalStorage<number>();
+interface Waiting { by: number; deliver: () => Promise<void> }
 const hosts = new Map<string, ErdServer>();
-const { fetch: realFetch } = globalThis;
-globalThis.fetch = async (input, init = {}) => {
+/** What `fetch` is while no server of this process has a network. */
+let realFetch = globalThis.fetch;
+const ownFetch: typeof fetch = async (input, init = {}) => {
   const url = new URL(input instanceof Request ? input.url : input);
   const host = hosts.get(url.origin);
   if (!host) return realFetch(input, init);
@@ -81,6 +88,17 @@ globalThis.fetch = async (input, init = {}) => {
 };
 
 const cutOff = () => new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+/** Half of a body, and then the end of the connection. */
+const cutShort = (body: Uint8Array): ReadableStream<Uint8Array> => {
+  let isSent = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (isSent) controller.error(cutOff());
+      else controller.enqueue(body.slice(0, body.length >> 1));
+      isSent = true;
+    },
+  });
+};
 const pause = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 
 let callers = 0;
@@ -102,7 +120,7 @@ let servers = 0;
 /** The ERD Studio server with a database in memory. Start one for each guard file, and give each story a project of its own. */
 export class ErdServer {
   /** Requests that wait for `mix` to let one of them through. */
-  private waiting: (() => Promise<void>)[] | null = null;
+  private waiting: Waiting[] | null = null;
   private constructor(private readonly server: Server, readonly origin: string) {}
 
   /** With `hasPort`, programs in other processes can reach it. Else only `connect` and `openBrowser` can. */
@@ -113,12 +131,16 @@ export class ErdServer {
     }
     const origin = `http://erd-${++servers}.example`;
     const erd = new ErdServer(await startServer({ appBaseUrl: origin }), origin);
+    if (hosts.size === 0) {
+      realFetch = globalThis.fetch;
+      globalThis.fetch = ownFetch;
+    }
     hosts.set(origin, erd);
     return erd;
   }
 
   async stop(): Promise<void> {
-    hosts.delete(this.origin);
+    if (hosts.delete(this.origin) && hosts.size === 0) globalThis.fetch = realFetch;
     await this.server.stop();
   }
 
@@ -159,26 +181,40 @@ export class ErdServer {
     return this.server.db!.listProjects().map(({ name }) => name);
   }
 
-  /** Runs what several clients do at the same time. The requests arrive one by one, in an order that only depends on `random`. */
-  async mix<T>(random: Random, action: () => Promise<T>): Promise<T> {
-    this.waiting = [];
-    let isOver = false;
-    const result = action().finally(() => { isOver = true; });
-    result.catch(() => {});
-    while (!isOver) {
+  /**
+   * Runs what several people and AIs do at the same time. Requests arrive one by one, in an order that only depends on
+   * `random`: the next one is picked when each of them has sent one or is done, however long that takes. So none of
+   * them may wait for another one. Rejects like `Promise.all`, but after all have come to their end.
+   */
+  async mix(random: Random, actions: (() => Promise<unknown>)[]): Promise<void> {
+    const waiting: Waiting[] = this.waiting = [];
+    const busy = new Set(actions.keys());
+    const ends = actions.map((action, index) => participant.run(index, async () => {
+      try { await action(); } finally { busy.delete(index); }
+    }));
+    const all = Promise.allSettled(ends);
+    while (busy.size > 0) {
+      if ([...busy].some((index) => !waiting.some(({ by }) => by === index))) {
+        await new Promise(setImmediate);
+        continue;
+      }
+      // One of them can send several at a time.
       await pause();
-      const [next] = this.waiting.splice(random.below(this.waiting.length), 1);
-      await next?.();
+      waiting.sort((a, b) => a.by - b.by);
+      const [next] = waiting.splice(random.below(waiting.length), 1);
+      await next.deliver();
     }
     this.waiting = null;
-    return result;
+    await all;
+    await Promise.all(ends);
   }
 
   /** For the network of this file only. */
   async receive(from: Caller, url: URL, init: RequestInit): Promise<Response> {
-    if (!this.waiting || delivery.getStore()) return this.deliver(from, url, init);
+    const by = participant.getStore();
+    if (!this.waiting || by === undefined || delivery.getStore()) return this.deliver(from, url, init);
     return new Promise((resolve, reject) => {
-      this.waiting!.push(() => this.deliver(from, url, init).then(resolve, reject));
+      this.waiting!.push({ by, deliver: () => this.deliver(from, url, init).then(resolve, reject) });
     });
   }
 
@@ -192,9 +228,11 @@ export class ErdServer {
       if (await from.network.before?.(sent) === "cut off") throw cutOff();
       const answer = await this.server.ask({ method, url: path, from: from.address, headers: { origin: undefined, ...headers }, body: init.body ?? undefined });
       for (const cookie of answer.cookies) from.secrets.add(cookie.split(";")[0].replace(/^[^=]*=/, ""));
-      if (await from.network.after?.(sent, answer.status) === "cut off") throw cutOff();
+      const trouble = await from.network.after?.(sent, answer.status);
+      if (trouble === "cut off") throw cutOff();
       const all = Object.entries(answer.headers).flatMap(([name, value]) => (value === undefined || name === "set-cookie" ? [] : [[name, value] as [string, string]]));
-      return new Response([204, 304].includes(answer.status) ? null : new Uint8Array(answer.bytes), {
+      const body = new Uint8Array(answer.bytes);
+      return new Response([204, 304].includes(answer.status) ? null : trouble === "cut short" ? cutShort(body) : body, {
         status: answer.status, headers: [...all, ...answer.cookies.map((cookie) => ["set-cookie", cookie] as [string, string])],
       });
     });
@@ -310,6 +348,18 @@ export function boxOf(table: Table): Box {
   return { left: x, top: y, right: x + width, bottom: y + height };
 }
 
+/** The columns of the primary key in the order of the key. `isOwn` says that somebody has given it an order, and it does not just follow the columns. */
+export function keyOf({ columns }: Table): { ids: string[]; isOwn: boolean } {
+  const key = getPrimaryKeyColumns(columns);
+  return { ids: key.map(({ id }) => id), isOwn: key.some(({ primaryKeyPosition }) => primaryKeyPosition !== undefined) };
+}
+/** The table with its primary key in this order, stored as the app does it. */
+export function withKeyOrder(table: Table, ids: readonly string[]): Table {
+  const columns = table.columns.map((column) => ({ ...column }));
+  setPrimaryKey(columns, ids.map((id) => columns.find((column) => column.id === id)!));
+  return { ...table, columns };
+}
+
 /** Puts tables that were made by hand beside each other, far enough apart to grow, with the size that they need. */
 export function spread(diagram: Diagram): Diagram {
   const entities = diagram.entities.map((table, index) => recalcEntityDimensions({ ...table, position: { x: (index % 40) * 1_500, y: Math.floor(index / 40) * 3_000 } }));
@@ -389,7 +439,7 @@ export interface Changes {
   /** It says that nothing but places changed. */
   isOnlyPlaces: boolean;
   /** Relations that went with a deleted table or column, with ends such as `orders.user_id`. */
-  lostRelations: Ends[];
+  lostRelations: EndsList;
   /** Columns whose default no SQL export will have, such as `orders.status (active)`. */
   withoutDefault: Names;
 }
@@ -399,9 +449,10 @@ export function readChanges(reply: Reply): Changes {
   if (readClaim(reply) !== "saved") refuse("changes that were not saved", reply.text);
   const parts = partsOf(reply.text);
   const at = parts.findIndex((part) => /^(?:Saved\.|Taken back\. .*)(?:\n|$)/.test(part));
-  const lostRelations = parts.slice(0, at).flatMap((part) => readNames(part, "\n").names)
-    .map((line) => readEnds(/^The relation (.*) went with the (?:table|column) ".*"\.$/.exec(line)?.[1] ?? refuse("a note", line)));
-  const changes: Changes = { added: NO_NAMES, changed: NO_NAMES, deleted: NO_NAMES, isOnlyPlaces: false, lostRelations, withoutDefault: readOmitted(parts) };
+  // A note is one line, and the list of them is one part.
+  const notes = at > 0 ? readNames(parts.slice(0, at).join("\n"), "\n") : NO_NAMES;
+  const items = notes.names.map((line) => readEnds(/^The relation (.*) went with the (?:table|column) ".*"\.$/.exec(line)?.[1] ?? refuse("a note", line)));
+  const changes: Changes = { added: NO_NAMES, changed: NO_NAMES, deleted: NO_NAMES, isOnlyPlaces: false, lostRelations: { items, more: notes.more }, withoutDefault: readOmitted(parts) };
   for (const line of parts[at].split("\n").slice(1)) {
     const [, label, list] = /^(New|Changed|Deleted) tables: (.*)$/.exec(line) ?? [];
     if (label) changes[({ New: "added", Changed: "changed", Deleted: "deleted" } as const)[label as "New"]] = readNames(list);
@@ -741,29 +792,48 @@ export function readJoin(reply: Reply): JoinAnswer {
 // ---- The program that people register in their AI app ----
 
 const PROGRAM = fileURLToPath(new URL("../../mcp/src/index.ts", import.meta.url));
-const ARGUMENTS = ["--import", fromMcp.resolve("tsx"), PROGRAM];
+const ARGUMENTS = ["--import", pathToFileURL(fromMcp.resolve("tsx")).href];
 const environment = (settings: Record<string, string>): Record<string, string> => ({ PATH: process.env.PATH!, ...settings });
 
+/** Long enough for a slow computer. A program that takes longer is ended, so that none stays behind. */
+const PROGRAM_MS = 30_000;
+
 /** Runs the MCP server with these settings and without an AI app. It ends when it reads the end of its input. */
-export async function runMcpProgram(settings: Record<string, string>): Promise<{ output: string; errors: string; exitCode: number | null }> {
-  const child = spawn(process.execPath, ARGUMENTS, { env: environment(settings), stdio: ["pipe", "pipe", "pipe"] });
+export async function runMcpProgram(settings: Record<string, string>, { program = PROGRAM, patience = PROGRAM_MS } = {}): Promise<{ output: string; errors: string; exitCode: number | null }> {
+  const child = spawn(process.execPath, [...ARGUMENTS, program], { env: environment(settings), stdio: ["pipe", "pipe", "pipe"], timeout: patience, killSignal: "SIGKILL" });
   const texts = { output: "", errors: "" };
   child.stdout.on("data", (data: Buffer) => { texts.output += String(data); });
   child.stderr.on("data", (data: Buffer) => { texts.errors += String(data); });
   child.stdin.on("error", () => {});
   child.stdin.end();
-  const exitCode = await new Promise<number | null>((resolve) => { child.on("close", resolve); });
+  const exitCode = await new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  if (exitCode === null) throw new Error(`The MCP server did not end within ${patience} ms after the end of its input`);
   return { ...texts, exitCode };
 }
 
 /** Starts the MCP server in a process of its own, as an AI app does. The ERD Studio server needs a port. */
-export async function startMcpProgram(erd: ErdServer, settings: Record<string, string> = {}): Promise<{ ai: AI; /** All that it has printed for people so far. */ errors(): string }> {
+export async function startMcpProgram(
+  erd: ErdServer, settings: Record<string, string> = {}, { program = PROGRAM, patience = PROGRAM_MS } = {},
+): Promise<{ ai: AI; /** All that it has printed for people so far. */ errors(): string }> {
   const env = environment({ APP_BASE_URL: erd.origin, EDIT_PASSWORD: PASSWORDS.editor, ...settings });
-  const transport = new StdioClientTransport({ command: process.execPath, args: ARGUMENTS, stderr: "pipe", env });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [...ARGUMENTS, program], stderr: "pipe", env });
   let errors = "";
   transport.stderr!.on("data", (data: Buffer) => { errors += String(data); });
   const client = new Client({ name: "guard", version: "1.0.0" });
-  await client.connect(transport);
+  const connected = client.connect(transport, { timeout: patience });
+  const { pid } = transport;
+  try {
+    await connected;
+  } catch (error) {
+    await transport.close();
+    // The client gives a program some seconds to end by itself. This one had its time.
+    try { if (pid) process.kill(pid, "SIGKILL"); } catch { /* It has ended. */ }
+    // What the program has printed can hold a secret, so it is not in here.
+    throw new Error(`The MCP server does not answer over its standard output: ${(error as Error).name}`);
+  }
   const own = createCaller();
   own.secrets.add(env.EDIT_PASSWORD);
   return { ai: new AI(client, own), errors: () => errors };

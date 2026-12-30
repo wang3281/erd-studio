@@ -4,7 +4,7 @@ import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import { ErdServer, createColumn, createDiagram, createEntity, createRelation, readClaim, readsNothingToUndo, spread, type AI, type Diagram, type Person, type Reply } from "../product/mcp";
 import { STARTS as STARTS_BY_NAME, begin, checkChanges, checkEnds, makeStory, type StartName } from "./story";
-import { checkUndo, listChanged, pickEdit, toText } from "./others";
+import { checkUndo, listChanged, listTurnedKeys, pickEdit, toText } from "./others";
 import type { Operation } from "./ledger";
 
 let erd: ErdServer;
@@ -15,7 +15,10 @@ beforeAll(async () => {
   ai = await erd.connect();
   person = erd.openBrowser();
 });
-afterAll(() => erd.stop());
+afterAll(async () => {
+  await ai.close();
+  await erd.stop();
+});
 
 const STARTS = Object.keys(STARTS_BY_NAME) as StartName[];
 /** So many changes at least can be taken back, as mcp/README.md says. */
@@ -29,19 +32,56 @@ const SCRIPTS = [
   'CREATE TABLE "Orders" (id integer PRIMARY KEY, user_id integer, total integer REFERENCES imported (id) ON DELETE CASCADE);\nCREATE TABLE imported (id integer PRIMARY KEY);',
   "ALTER TABLE users ADD COLUMN phone varchar(50); ALTER TABLE users DROP COLUMN email;",
   "CREATE TABLE users (id integer PRIMARY KEY); CREATE TABLE friends (a integer NOT NULL REFERENCES users (id), b integer NOT NULL REFERENCES users (id), PRIMARY KEY (b, a));",
+  'CREATE TABLE "order lines" (order_id integer NOT NULL, place integer NOT NULL, note varchar(50), PRIMARY KEY (order_id, place));',
 ];
 const send = (project: string, change: Change): Promise<Reply> =>
   (typeof change === "string" ? ai.call("import_sql", { project, sql: change }) : ai.call("edit_schema", { project, operations: change }));
 const undo = (project: string): Promise<Reply> => ai.call("undo_last_change", { project });
 const show = (change: Change) => (typeof change === "string" ? change : change.map((operation) => JSON.stringify(operation)).join(", "));
 
-/** The first example of each problem, as short as the numbers give it. */
+/** What a story of an undo consists of. A person picks what fits to what is there, so a shorter story is a story too. */
+type Step = { change: Change } | { seed: number };
+
+/** The shortest example of each law that is broken, for each kind of thing and each kind of change that breaks it. */
 class Examples {
   private readonly found = new Map<string, string>();
-  add(problem: string, steps: string[]): void {
-    const law = problem.replace(/, .*/s, "");
-    const text = [problem, ...steps.map((step) => `    ${step}`)].join("\n");
-    if ((this.found.get(law)?.length ?? Infinity) > text.length) this.found.set(law, text);
+  private readonly seen = new Set<string>();
+  /** `run` tells a story, up to the undo that breaks a law. */
+  constructor(private readonly run: (start: StartName, steps: Step[]) => Promise<{ problems: string[]; undone?: Change; texts: string[] }>) {}
+
+  /** The law, and the property or the kind of table that it is about, without names. */
+  private lawOf = (problem: string): string => problem.replace(/, (?:(.*) of )?.*/s, (_all, property?: string) => (property ? `, ${property}` : ""));
+  private kindOf = (change?: Change): string => (typeof change === "string" ? "SQL" : [...new Set(change?.map(({ op }) => op))].sort().join("+"));
+
+  async add(start: StartName, steps: Step[], problems: string[], undone?: Change): Promise<void> {
+    for (const law of new Set(problems.map(this.lawOf))) {
+      // The same law and change once more would give the same example.
+      const isNew = !this.seen.has(`${law} ${show(undone ?? [])}`) && !this.found.has(`${law} ${this.kindOf(undone)}`);
+      if (!isNew) continue;
+      this.seen.add(`${law} ${show(undone ?? [])}`);
+      let best = steps;
+      const isBroken = async (shorter: Step[]) => (await this.run(start, shorter)).problems.some((problem) => this.lawOf(problem) === law);
+      // In a shorter story a person picks something else, so other picks get a try too.
+      const attempt = async (shorter: Step[]) => {
+        for (let tries = 0; tries < 25; tries++) {
+          const other = shorter.map((step) => ("seed" in step ? { seed: step.seed + tries } : step));
+          if (await isBroken(other)) { best = other; return; }
+          if (!shorter.some((step) => "seed" in step)) return;
+        }
+      };
+      for (let index = best.length - 1; index >= 0; index--) await attempt(best.toSpliced(index, 1));
+      for (let index = best.length - 1; index >= 0; index--) {
+        const own = best[index];
+        if (!("change" in own) || typeof own.change === "string") continue;
+        for (let at = own.change.length - 1; at >= 0; at--) {
+          const { change } = best[index] as { change: Operation[] };
+          if (change.length > 1) await attempt(best.with(index, { change: change.toSpliced(at, 1) }));
+        }
+      }
+      const shortest = await this.run(start, best);
+      const key = `${law} ${this.kindOf(shortest.undone)}`;
+      if (!this.found.has(key)) this.found.set(key, [shortest.problems.find((problem) => this.lawOf(problem) === law), ...shortest.texts.map((text) => `    ${text}`)].join("\n"));
+    }
   }
   list = (): string[] => [...this.found.values()].sort();
 }
@@ -51,47 +91,80 @@ class Examples {
  * every place. One more changes nothing.
  */
 it("an undo of each change leads back to the start", async () => {
-  const examples = new Examples();
-  const seen = { changes: 0, more: 0, full: 0 };
+  const seen = { restored: 0, more: 0, full: 0 };
+  const run = async (start: StartName, steps: Step[]) => {
+    const { name } = await begin(erd, ai, start);
+    const done: { before: Diagram; change: Change }[] = [];
+    for (const step of steps) {
+      if (!("change" in step) || done.length === STEPS) continue;
+      const before = erd.read(name)!;
+      const reply = await send(name, step.change);
+      const isStored = erd.read(name)!.version !== before.version;
+      if (isStored) done.push({ before: before.diagram, change: step.change });
+      if (isStored !== (readClaim(reply) === "saved")) return { problems: ["back: does not say truly whether it has saved"], undone: step.change, texts: [start, show(step.change)] };
+    }
+    const texts = [start, ...done.map(({ change }) => show(change))];
+    let restored = 0;
+    for (const { before, change } of done.toReversed()) {
+      const last = erd.read(name)!.diagram;
+      const reply = await undo(name);
+      const now = erd.read(name)!.diagram;
+      const problems = [
+        ...toText(now) === toText(before) ? [] : ["back: the project is not as it was before the change"],
+        ...readClaim(reply) === "saved" ? checkChanges(reply, last, now) : ["back: does not say that it took the change back"],
+      ];
+      if (problems.length > 0) return { problems, undone: change, texts };
+      restored++;
+    }
+    const { version } = erd.read(name)!;
+    const isAtEnd = readsNothingToUndo(await undo(name));
+    const problems = [...isAtEnd ? [] : ["back: does not say that there is nothing more"], ...erd.read(name)!.version === version ? [] : ["back: goes on after the first change"]];
+    return { problems, texts, restored, isAtEnd };
+  };
+  const examples = new Examples(run);
   for (const start of STARTS) {
     for (let seed = 1; seed <= 25; seed++) {
       const random = createRandom(seed);
       // Every fifth one is long enough to need all steps.
       const parts = Array.from({ length: seed % 5 === 0 ? 12 : 2 }, (_, part) => makeStory(2_000 + seed * 50 + part, start, false).calls);
-      const changes = parts.flat().flatMap((operations): Change[] => (random.below(4) === 0 ? [operations, random.pick(SCRIPTS)] : [operations]));
-      const { name } = await begin(erd, ai, start);
-      const done: { before: Diagram; change: Change }[] = [];
-      for (const change of changes) {
-        const before = erd.read(name)!;
-        const reply = await send(name, change);
-        if (erd.read(name)!.version !== before.version) done.push({ before: before.diagram, change });
-        else if (readClaim(reply) === "saved") throw new Error(`It saved nothing: ${reply.text}`);
-        if (done.length === STEPS) break;
-      }
-      seen.changes += done.length;
-      if (done.length === STEPS) seen.full++;
-      const steps = done.map(({ change }) => show(change));
-      for (const { before, change } of done.toReversed()) {
-        const last = erd.read(name)!.diagram;
-        const reply = await undo(name);
-        const now = erd.read(name)!.diagram;
-        const problems = [
-          ...toText(now) === toText(before) ? [] : ["back: the project is not as it was before the change"],
-          ...readClaim(reply) === "saved" ? checkChanges(reply, last, now) : ["back: does not say that it took the change back"],
-        ];
-        for (const problem of problems) examples.add(problem, [start, show(change)]);
-        if (problems.length > 0) break;
-      }
-      const { version } = erd.read(name)!;
-      const reply = await undo(name);
-      if (readsNothingToUndo(reply)) seen.more++;
-      if (erd.read(name)!.version !== version) examples.add("back: goes on after the first change", [start, ...steps]);
+      const steps = parts.flat().flatMap((operations): Change[] => (random.below(4) === 0 ? [operations, random.pick(SCRIPTS)] : [operations])).map((change): Step => ({ change }));
+      const { problems, undone, restored = 0, isAtEnd } = await run(start, steps) as Awaited<ReturnType<typeof run>> & { undone?: Change; restored?: number; isAtEnd?: boolean };
+      seen.restored += restored;
+      if (restored === STEPS) seen.full++;
+      if (isAtEnd) seen.more++;
+      await examples.add(start, steps, problems, undone);
     }
   }
-  expectAtLeast(400, "changes that were taken back", seen.changes);
+  expectAtLeast(400, "changes that were taken back", seen.restored);
   expectAtLeast(10, "stories with as many changes as can be taken back", seen.full);
-  expectAtLeast(20, "undos too many", seen.more);
+  expectAtLeast(60, "undos after the first change, which had nothing to do", seen.more);
   await expectOnlyKnown("undo-back", examples.list());
+});
+
+/** Law: with more changes than it can take back, it takes back the last ones, says when it is at its end, and stops there. */
+it("an undo of more changes than it remembers says where it ends", async () => {
+  for (const extra of [1, 5]) {
+    const { name } = await begin(erd, ai, "a project of other people");
+    const versions = [toText(erd.read(name)!.diagram)];
+    for (let count = 1; count <= STEPS + extra; count++) {
+      expect(readClaim(await send(name, [{ op: "update_table", table: "users", comment: `Change ${count}` }]))).toBe("saved");
+      versions.push(toText(erd.read(name)!.diagram));
+    }
+    let undone = 0;
+    for (; undone <= STEPS + extra; undone++) {
+      const { version } = erd.read(name)!;
+      const reply = await undo(name);
+      if (readsNothingToUndo(reply)) {
+        expect(erd.read(name)!.version, "it has nothing to undo").toBe(version);
+        break;
+      }
+      expect(readClaim(reply), `undo ${undone + 1}`).toBe("saved");
+      expect(toText(erd.read(name)!.diagram), `after undo ${undone + 1}`).toBe(versions.at(-2 - undone));
+    }
+    expectAtLeast(STEPS, "changes that were taken back", undone);
+    expect(toText(erd.read(name)!.diagram), "where it ends").toBe(versions.at(-1 - undone));
+    expect(readsNothingToUndo(await undo(name)), "and it stays there").toBe(true);
+  }
 });
 
 /**
@@ -99,46 +172,61 @@ it("an undo of each change leads back to the start", async () => {
  * column or relation that was added or deleted, and nothing that a new relation joins.
  */
 it("an undo leaves alone what others have changed since", async () => {
-  const examples = new Examples();
-  const seen = { undos: 0, apart: 0, together: 0 };
+  const seen = { restored: 0, apart: 0, together: 0, myKeys: 0, theirKeys: 0 };
+  const run = async (start: StartName, steps: Step[], count = { ...seen }) => {
+    const { name } = await begin(erd, ai, start);
+    const texts: string[] = [start];
+    const done: { before: Diagram; after: Diagram; change: Change }[] = [];
+    let near: ReadonlySet<string> = new Set();
+    for (const step of steps) {
+      const before = erd.read(name)!;
+      if ("change" in step) {
+        await send(name, step.change);
+        const after = erd.read(name)!;
+        if (after.version === before.version) continue;
+        done.push({ before: before.diagram, after: after.diagram, change: step.change });
+        near = listChanged(before.diagram, after.diagram);
+        texts.push(`the AI: ${show(step.change)}`);
+      } else {
+        const edit = pickEdit(createRandom(step.seed), before.diagram, near, String(texts.length));
+        if (!edit) continue;
+        await person.edit(name, edit.edit);
+        // What a person draws is right, so what is wrong after an undo comes from the undo.
+        const wrong = checkEnds(erd.read(name)!.diagram);
+        if (wrong.length > 0) throw new Error(`The guard itself makes a wrong project: ${wrong.join()}`);
+        texts.push(`a person ${edit.text}`);
+      }
+    }
+    for (const { before, after, change } of done.toReversed()) {
+      const current = erd.read(name)!.diagram;
+      const reply = await undo(name);
+      const result = erd.read(name)!.diagram;
+      const [mine, theirs] = [listChanged(before, after), listChanged(after, current)];
+      if (theirs.size > 0) count[[...theirs].some((id) => mine.has(id)) ? "together" : "apart"]++;
+      if (listTurnedKeys(before, after).length > 0) count.myKeys++;
+      if (listTurnedKeys(after, current).length > 0) count.theirKeys++;
+      if (readClaim(reply) === "saved") count.restored++;
+      const problems = [...checkUndo(before, after, current, result), ...checkEnds(result), ...checkChanges(reply, current, result)];
+      if (problems.length > 0) return { problems, undone: change, texts };
+    }
+    return { problems: [], texts };
+  };
+  const examples = new Examples(run);
   for (const start of STARTS) {
     for (let seed = 1; seed <= 200; seed++) {
       const random = createRandom(seed);
-      const { name } = await begin(erd, ai, start);
       const calls = makeStory(4_000 + seed, start, false).calls.slice(0, 1 + random.below(3)).map((operations) => (random.below(2) === 0 ? operations.slice(0, 1) : operations));
-      const steps: string[] = [start];
-      const done: { before: Diagram; after: Diagram }[] = [];
-      let label = 0;
-      for (const change of calls.flatMap((operations): Change[] => (random.below(5) === 0 ? [operations, random.pick(SCRIPTS)] : [operations]))) {
-        const before = erd.read(name)!;
-        await send(name, change);
-        const after = erd.read(name)!;
-        if (after.version === before.version) continue;
-        done.push({ before: before.diagram, after: after.diagram });
-        steps.push(`the AI: ${show(change)}`);
-        for (let count = random.below(3); count > 0; count--) {
-          const edit = pickEdit(random, erd.read(name)!.diagram, listChanged(before.diagram, after.diagram), String(++label));
-          if (!edit) continue;
-          await person.edit(name, edit.edit);
-          steps.push(`a person ${edit.text}`);
-        }
-      }
-      for (const { before, after } of done.toReversed()) {
-        const current = erd.read(name)!.diagram;
-        const reply = await undo(name);
-        const result = erd.read(name)!.diagram;
-        seen.undos++;
-        const [mine, theirs] = [listChanged(before, after), listChanged(after, current)];
-        if (theirs.size > 0) seen[[...theirs].some((id) => mine.has(id)) ? "together" : "apart"]++;
-        const problems = [...checkUndo(before, after, current, result), ...checkEnds(result), ...checkChanges(reply, current, result)];
-        for (const problem of problems) examples.add(problem, steps);
-        if (problems.length > 0) break;
-      }
+      const steps = calls.flatMap((operations): Change[] => (random.below(4) === 0 ? [operations, random.pick(SCRIPTS)] : [operations]))
+        .flatMap((change): Step[] => [{ change }, ...Array.from({ length: random.below(3) }, () => ({ seed: random.below(1e9) }))]);
+      const { problems, undone } = await run(start, steps, seen);
+      await examples.add(start, steps, problems, undone);
     }
   }
-  expectAtLeast(300, "undos", seen.undos);
+  expectAtLeast(300, "changes that were taken back", seen.restored);
   expectAtLeast(50, "undos after somebody has changed something else", seen.apart);
   expectAtLeast(50, "undos after somebody has changed the same thing", seen.together);
+  expectAtLeast(5, "undos of another order of a key", seen.myKeys);
+  expectAtLeast(20, "undos after somebody has given a key another order", seen.theirKeys);
   await expectOnlyKnown("undo-others", examples.list());
 });
 
@@ -165,20 +253,51 @@ it("an undo does not touch a new project with the old name", async () => {
     }
   }
   expectAtLeast(30, "new projects", count);
-  await expectOnlyKnown("undo-new-project", found);
+  await expectOnlyKnown("undo-new-project", found.sort());
 });
 
-/** Law: what goes wrong on the way does not change what "the last change" is. */
+/** Law: what goes wrong on the way does not change what "the last change" is. An undo takes that back, or nothing. */
 it("an undo takes back the last change, also when its answer was lost", async () => {
-  const { name } = await begin(erd, ai, "a project of other people");
-  await send(name, [{ op: "update_table", table: "users", comment: "The first change" }]);
-  const { diagram } = erd.read(name)!;
-  ai.network = { after: ({ isSave }) => (isSave ? "cut off" : undefined) };
-  await send(name, [{ op: "update_table", table: "Orders", comment: "The last change" }]);
-  ai.network = {};
-  const reply = await undo(name);
-  const isBack = toText(erd.read(name)!.diagram) === toText(diagram);
-  await expectOnlyKnown("undo-lost-answer", isBack || readClaim(reply) !== "saved" ? [] : ["undo: takes back an earlier change than the last one, whose answer was lost"]);
+  const pairs: [first: Change, last: Change][] = [
+    [[{ op: "update_table", table: "users", comment: "The first change" }], [{ op: "update_table", table: "Orders", comment: "The last change" }]],
+    [[{ op: "add_column", table: "users", column: "first", type: "date" }], SCRIPTS[0]],
+    [SCRIPTS[0], [{ op: "delete_table", table: "order lines" }]],
+  ];
+  const found = new Map<string, string[]>();
+  const add = (law: string, first: Change, last: Change, trouble: string) => {
+    const key = `${law}\n    ${show(first)}\n    ${show(last)}`;
+    found.set(key, [...found.get(key) ?? [], trouble]);
+  };
+  for (const trouble of ["cut off", "cut short"] as const) {
+    for (const [first, last] of pairs) {
+      const { name } = await begin(erd, ai, "a project of other people");
+      const states = [erd.read(name)!.diagram];
+      expect(readClaim(await send(name, first))).toBe("saved");
+      states.push(erd.read(name)!.diagram);
+      ai.network = { after: ({ isSave }) => (isSave ? trouble : undefined) };
+      const lost = await send(name, last);
+      ai.network = {};
+      states.push(erd.read(name)!.diagram);
+      expect(new Set(states.map(toText)).size, "both changes are stored").toBe(3);
+      expect(readClaim(lost), lost.text).toBe("unknown");
+      const reply = await undo(name);
+      const now = erd.read(name)!.diagram;
+      const [atStart, afterFirst, afterLast] = states;
+      const isNow = (state: Diagram) => toText(state) === toText(now);
+      const isSaved = readClaim(reply) === "saved";
+      if (isNow(afterFirst) && isSaved) continue;
+      if (isNow(afterLast)) {
+        // It has done nothing, which is right if it says so.
+        if (isSaved) add("undo: says that it took something back, and did not", first, last, trouble);
+        continue;
+      }
+      // If it took the first change back, what that one changed is as at the start, and what the last one changed is still there.
+      const isLike = (state: Diagram, changed: Set<string>) => [...listChanged(state, now)].every((id) => !changed.has(id));
+      const isEarlier = isLike(atStart, listChanged(atStart, afterFirst)) && isLike(afterLast, listChanged(afterFirst, afterLast));
+      add(`undo: ${isEarlier ? "takes back an earlier change than the last one, whose answer was lost" : "changes something else than the last change did, whose answer was lost"}`, first, last, trouble);
+    }
+  }
+  await expectOnlyKnown("undo-lost-answer", [...found].map(([text, troubles]) => `${text}\n    The answer was ${troubles.join(" or ")}`).sort());
 });
 
 it("an undo that did not arrive can be sent again", async () => {
@@ -214,33 +333,28 @@ it("an undo in one project leaves the other one alone", async () => {
 });
 
 describe("The time of an undo", () => {
-  /** More changes than the comparison takes back, so that only the undo is measured. */
-  const CHANGES = STEPS;
   const KEYS = 4;
-  const makeChanged = async (name: string, size: number, isJoined: boolean) => {
-    erd.remove(name);
-    await ai.call("create_project", { name });
-    const keys = Array.from({ length: KEYS }, (_, index) => `key_${index}`);
-    const tables = Array.from({ length: size / KEYS }, (_, index) => createEntity({ name: `table_${index}`, columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false }), ...keys.map((key) => createColumn({ name: key, type: "integer", isForeignKey: isJoined }))] }));
+  const makeLarge = (name: string, size: number) => {
+    const tables = Array.from({ length: size / KEYS }, (_, index) => createEntity({
+      name: `table_${index}`, columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false }), ...Array.from({ length: KEYS }, (_key, key) => createColumn({ name: `key_${key}`, type: "integer", isForeignKey: true }))],
+    }));
     const relations = tables.flatMap((table, at) => table.columns.slice(1).map((column, index) => {
       const parent = tables[(at + index + 1) % tables.length];
       return createRelation({ sourceEntityId: table.id, sourceColumnId: column.id, targetEntityId: parent.id, targetColumnId: parent.columns[0].id, cardinality: "N:1", source: "manual" });
     }));
-    erd.write({ ...erd.read(name)!.diagram, ...spread(createDiagram(name, tables, isJoined ? relations : [])) });
-    for (let index = 0; index < CHANGES; index++) await send(name, [{ op: "update_table", table: `table_${index}`, comment: "Changed" }]);
-    return relations;
+    return spread(createDiagram(name, tables, relations));
   };
-  const undoOne = async (name: string) => expect(readClaim(await undo(name))).toBe("saved");
+  const change = (name: string) => send(name, [{ op: "update_table", table: "table_0", comment: "Changed" }]);
+  const undoOne = async ({ name }: Diagram) => { if (readClaim(await undo(name)) !== "saved") throw new Error("The undo did nothing"); };
 
-  it("grows with the project", () => expectSteadyGrowthOfAsync("relations", async (size) => {
-    await makeChanged(`undo ${size}`, size, true);
-    return `undo ${size}`;
-  }, undoOne, 8_000, 2_000));
+  it("grows with the project", () => expectSteadyGrowthOfAsync("relations", (size) => makeLarge(`undo ${size}`, size), undoOne, 8_000, 2_000, async (diagram) => {
+    erd.write(diagram);
+    await change(diagram.name);
+  }));
 
-  it("grows with what others have drawn since", () => expectSteadyGrowthOfAsync("relations", async (size) => {
-    const name = `undo beside ${size}`;
-    const relations = await makeChanged(name, size, false);
-    await person.edit(name, (now) => ({ ...now, relations }));
-    return name;
-  }, undoOne, 8_000, 2_000));
+  it("grows with what others have drawn since", () => expectSteadyGrowthOfAsync("relations", (size) => makeLarge(`undo beside ${size}`, size), undoOne, 8_000, 2_000, async (diagram) => {
+    erd.write({ ...diagram, relations: [] });
+    await change(diagram.name);
+    erd.write({ ...erd.read(diagram.name)!.diagram, relations: diagram.relations });
+  }));
 });
