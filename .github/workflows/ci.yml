@@ -168,9 +168,10 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      # The guards use the sources of both programs, and what these are built with.
+      # The guards use the sources of all programs, and what these are built with.
       - run: npm ci --prefix client
       - run: npm ci --prefix server
+      - run: npm ci --prefix mcp
       - run: npm ci --prefix guards
       - name: Install the browser
         working-directory: client
