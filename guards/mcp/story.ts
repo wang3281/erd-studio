@@ -326,7 +326,7 @@ export function checkChanges(reply: Reply, before: Diagram, after: Diagram, oper
   if (operations.length === 1 && /^delete_(?:table|column)$/.test(operations[0].op)) {
     const nameEnd = (tableId: string, columnId: string) => `${oldTitles.get(tableId)}.${old.get(tableId)!.columns.find(({ id: own }) => own === columnId)!.name}`;
     const gone = [...oldLines.values()].filter(({ id: own }) => !newLines.has(own)).map((relation) => [nameEnd(relation.sourceEntityId, relation.sourceColumnId), nameEnd(relation.targetEntityId, relation.targetColumnId)].sort().join(" -> "));
-    const named = said.lostRelations.map((text) => text.split(" -> ").sort().join(" -> "));
+    const named = said.lostRelations.map(({ child, parent }) => [child, parent].sort().join(" -> "));
     if (gone.sort().join("\n") !== named.sort().join("\n")) problems.push("changes: names other relations as lost than those that are");
   }
   return problems;

@@ -2,7 +2,7 @@
 
 **English** | [한국어](README.ko.md)
 
-The tests in `client/` and `server/` say what the app does with one input. A guard checks a law that holds for every input, such as "a real PostgreSQL creates the same tables from the export of an import". It goes through long lists and random sequences, and the judge is a program that knows nothing of ERD Studio.
+The tests in `client/`, `server/` and `mcp/` say what the app does with one input. A guard checks a law that holds for every input, such as "a real PostgreSQL creates the same tables from the export of an import". It goes through long lists and random sequences, and the judge is a program that knows nothing of ERD Studio.
 
 | Folder | What must hold | Who judges |
 |---|---|---|
@@ -38,13 +38,14 @@ GUARDS_MYSQL_URL=mysql://root@127.0.0.1:3306 npm test
 - **New:** the change brings a fault that was not there before. Repair the code.
 - **Gone:** the change repairs something. Run `npm run accept`, read the difference and commit the shorter list.
 - **A type error in `product/`:** a function has moved, or the app has a new action or field. Only the files in `product/` know how the app is built, so adapt them there. The laws stay as they are.
+- **An answer that is not understood:** the MCP server says something in other words. Only `product/mcp.ts` knows them, so change it there. A new tool also needs an example in `guards/mcp/read.guard.ts`.
 - **A lint error:** the message says what to write instead. `eslint-suppressions.json` lists the places that were there before the rule. It should only get shorter.
 
 Accepting a new line is right only if the new behavior is intended. Say why in the pull request. A fault that somebody could use for an attack does not belong in these lists. Report it as [SECURITY.md](../SECURITY.md) says.
 
 ## Write one
 
-- Write a law that somebody who knows only the purpose of the app could have written before the bug was known. A test for one bug belongs in `client/` or `server/`.
+- Write a law that somebody who knows only the purpose of the app could have written before the bug was known. A test for one bug belongs in `client/`, `server/` or `mcp/`.
 - Take the inputs from a manual, a grammar, a list that the database itself gives, or a random sequence with a fixed seed.
 - Let something outside of our code judge.
 - State how much the guard saw with `expectAtLeast`. A guard that looks at nothing passes for ever.

@@ -114,7 +114,7 @@ const factOf = ({ fact, detail }: Fact) => fact.startsWith("column ") ? fact + "
 const url = process.env.GUARDS_MYSQL_URL;
 for (const dialect of ["postgresql", "mysql"] as const) {
   it.skipIf(dialect === "mysql" && !url && !process.env.CI)(`import into a new project agrees with ${dialect} and reports omitted rules`, async () => {
-    const judge = await (dialect === "mysql" ? startMySQL(url!) : startPostgres());
+    const judge = await (dialect === "mysql" ? startMySQL(url) : startPostgres());
     try {
       const random = createRandom(92);
       let seen = 0, omitted = 0;

@@ -41,7 +41,7 @@ describe("edit_schema does what its description says", () => {
 describe.each(["postgresql", "mysql"] as const)("%s creates what the operations say", (dialect) => {
   describe.skipIf(dialect === "mysql" && !process.env.GUARDS_MYSQL_URL && !process.env.CI)("from the export", () => {
     let judge: Judge;
-    beforeAll(async () => { judge = dialect === "mysql" ? await startMySQL(process.env.GUARDS_MYSQL_URL!) : await startPostgres(); });
+    beforeAll(async () => { judge = dialect === "mysql" ? await startMySQL(process.env.GUARDS_MYSQL_URL) : await startPostgres(); });
     afterAll(() => judge?.stop());
 
     it("stories", async () => {

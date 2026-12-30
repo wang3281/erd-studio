@@ -85,7 +85,7 @@ it("read shows the columns and both ends of every relation in the chosen tables"
       expect(table.columns.map(c => [c.name, c.type, c.keyPlace])).toEqual(source.columns.map(c => [c.name, c.type, c.isPrimaryKey ? 1 : undefined]));
       const outgoing = table.columns.flatMap(c => c.references.map(r => [c.name, r.to, r.cardinality, r.isSuggestion]));
       expect(outgoing).toEqual(pairs.flatMap(([a, b], j) => a === i ? [[`ref_${j}`, names[b] + ".id", "N:1", false]] : []));
-      expect(sorted(table.referrers.names)).toEqual(sorted(pairs.flatMap(([a, b], j) => b === i ? [`${names[a]}.ref_${j} -> id`] : [])));
+      expect(table.referrers.items.toSorted((x, y) => x.child < y.child ? -1 : 1)).toEqual(sorted(pairs.flatMap(([a, b], j) => b === i ? [`${names[a]}.ref_${j}`] : [])).map(child => ({ child, parent: "id", isSuggestion: false })));
       seen++;
     }
   }
@@ -186,8 +186,8 @@ it("read accounts for everything even when only part fits", async () => {
     targetEntityId: parent.id, targetColumnId: parent.columns[0].id, cardinality: "N:1" }));
   erd.write(createDiagram(project, [parent, ...children], relations));
   const { referrers } = readDescription(await ai.call("read_schema", { project, tables: ["parent"] })).tables[0];
-  expect(referrers.names.length + referrers.more).toBe(children.length);
-  expect(referrers.names).toEqual(children.slice(0, referrers.names.length).map(t => t.name + ".ref -> id"));
+  expect(referrers.items.length + referrers.more).toBe(children.length);
+  expect(referrers.items.map(r => r.child)).toEqual(children.slice(0, referrers.items.length).map(t => t.name + ".ref"));
   expectAtLeast(1000, "columns read", seen);
 });
 
@@ -236,7 +236,7 @@ for (const format of ["postgresql", "mysql"] as const) {
     const project = "export_" + format;
     const { diagram, names, pairs } = drawing(project);
     erd.write(diagram);
-    const db = format === "mysql" ? await startMySQL(process.env.GUARDS_MYSQL_URL!) : await startPostgres();
+    const db = format === "mysql" ? await startMySQL(process.env.GUARDS_MYSQL_URL) : await startPostgres();
     try {
       const full = readExport(await ai.call("export_schema", { project, format }));
       const facts = await db.describe(full.text);
@@ -250,12 +250,12 @@ for (const format of ["postgresql", "mysql"] as const) {
         const expected = facts.filter(({ fact }) => {
           const [, table, col, parent, key] = /^(?:table|column|primary key|unique|foreign key) (\w+)(?: \((\w+)\) to (\w+) \((\w+)\))?/.exec(fact)!;
           const inside = tables.includes(table);
-          if (parent && inside !== tables.includes(parent)) cut.push(`${table}.${col} -> ${parent}.${key}`);
+          if (parent && inside !== tables.includes(parent)) cut.push(`${table}.${col} to ${parent}.${key}`);
           return inside && (!parent || tables.includes(parent));
         });
         expect(compare(expected, await db.describe(part.text)), tables.join(",")).toEqual([]);
         expect(part.cutRelations.more).toBe(0);
-        expect(sorted(part.cutRelations.names), tables.join(",")).toEqual(sorted(cut));
+        expect(sorted(part.cutRelations.items.map(r => r.child + " to " + r.parent)), tables.join(",")).toEqual(sorted(cut));
         seen++;
       }
       expectAtLeast(15, "subsets", seen);

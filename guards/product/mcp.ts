@@ -335,7 +335,15 @@ export interface Names {
   more: number;
 }
 const NO_NAMES: Names = { names: [], more: 0 };
-function readNames(text: string, separator = ", "): Names {
+/** The two ends of a relation as an answer names them, the one that refers first. */
+export interface Ends { child: string; parent: string }
+/** Relations in one line, which can end before all are named. */
+export interface EndsList<T extends Ends = Ends> { items: T[]; more: number }
+const readEnds = (text: string): Ends => {
+  const [child, parent, ...rest] = text.split(" -> ");
+  return parent !== undefined && rest.length === 0 ? { child, parent } : refuse("the ends of a relation", text);
+};
+function readNames(text: string, separator: string | RegExp = ", "): Names {
   const names = text.split(separator);
   const more = /^(?:- )?and (\d+) more$/.exec(names.at(-1)!)?.[1];
   return more ? { names: names.slice(0, -1), more: Number(more) } : { names, more: 0 };
@@ -380,8 +388,8 @@ export interface Changes {
   deleted: Names;
   /** It says that nothing but places changed. */
   isOnlyPlaces: boolean;
-  /** Relations that went with a deleted table or column, such as `orders.user_id -> users.id`. */
-  lostRelations: string[];
+  /** Relations that went with a deleted table or column, with ends such as `orders.user_id`. */
+  lostRelations: Ends[];
   /** Columns whose default no SQL export will have, such as `orders.status (active)`. */
   withoutDefault: Names;
 }
@@ -392,7 +400,7 @@ export function readChanges(reply: Reply): Changes {
   const parts = partsOf(reply.text);
   const at = parts.findIndex((part) => /^(?:Saved\.|Taken back\. .*)(?:\n|$)/.test(part));
   const lostRelations = parts.slice(0, at).flatMap((part) => readNames(part, "\n").names)
-    .map((line) => /^The relation (.*) went with the (?:table|column) ".*"\.$/.exec(line)?.[1] ?? refuse("a note", line));
+    .map((line) => readEnds(/^The relation (.*) went with the (?:table|column) ".*"\.$/.exec(line)?.[1] ?? refuse("a note", line)));
   const changes: Changes = { added: NO_NAMES, changed: NO_NAMES, deleted: NO_NAMES, isOnlyPlaces: false, lostRelations, withoutDefault: readOmitted(parts) };
   for (const line of parts[at].split("\n").slice(1)) {
     const [, label, list] = /^(New|Changed|Deleted) tables: (.*)$/.exec(line) ?? [];
@@ -529,8 +537,8 @@ export interface ShownTable {
   domain: string;
   status?: string;
   columns: ShownColumn[];
-  /** Such as `orders.user_id -> id`, with ` (suggestion, not confirmed)` behind it if it is one. */
-  referrers: Names;
+  /** What refers to it: `child` names table and column, and `parent` the column of this table. */
+  referrers: EndsList<Ends & { isSuggestion: boolean }>;
 }
 /** What `read_schema`, and `edit_schema` and `undo_last_change` after a change, show of the tables. */
 export interface Description {
@@ -582,9 +590,13 @@ export function readDescription(reply: Reply, names: readonly string[] = []): De
       const known = startOf(text.slice(3), names) ?? "";
       const [, rest, comment, domain, status] = /^(.*?)(?: "(.*)")? \[(.*?)(?:, (new|existing|modified|deprecated))?\]$/s.exec(text.slice(3 + known.length)) ?? refuse("the head of a table", text);
       const name = known + rest;
-      description.tables.push(table = { name, comment, domain, status, columns: [], referrers: NO_NAMES });
+      description.tables.push(table = { name, comment, domain, status, columns: [], referrers: { items: [], more: 0 } });
     } else if (kind === "item" && table) table.columns.push(readColumn(text.slice(2), names));
-    else if (kind === "referrers" && table) table.referrers = readNames(text.slice("Referenced by ".length));
+    else if (kind === "referrers" && table) {
+      const { names: items, more } = readNames(text.slice("Referenced by ".length), /, (?!not confirmed\))/);
+      const suggestion = " (suggestion, not confirmed)";
+      table.referrers = { items: items.map((item) => ({ ...readEnds(item.replace(suggestion, "")), isSuggestion: item.endsWith(suggestion) })), more };
+    }
     else if (kind === "not shown") description.notShown = readNames(text.slice(text.indexOf(": ") + 2));
     else if (kind === "blank") table = undefined;
     else if (text.startsWith("The project is too large to show at once.")) description.overview = [];
@@ -646,17 +658,18 @@ export function readSearch(reply: Reply): SearchResult {
 /** What `export_schema` wrote, without what the answer says about it. */
 export interface ExportResult {
   text: string;
-  /** Relations that it says it left out, because only one of their tables was chosen, such as `orders.user_id -> users.id`. */
-  cutRelations: Names;
+  /** Relations that it says it left out, because only one of their tables was chosen, with ends such as `orders.user_id`. */
+  cutRelations: EndsList;
   /** Columns whose default it says it left out, such as `orders.status (active)`. */
   withoutDefault: Names;
 }
 export function readExport(reply: Reply): ExportResult {
   expectSuccess(reply, "export_schema");
   const [all, cut, omitted] = new RegExp(`(?:\\n\\nLeft out, because only one of their two tables was chosen: (.*))?(?:\\n\\n${OMITTED})?$`).exec(reply.text)!;
+  const { names, more } = cut ? readNames(cut) : NO_NAMES;
   return {
     text: reply.text.slice(0, reply.text.length - all.length),
-    cutRelations: cut ? readNames(cut) : NO_NAMES, withoutDefault: omitted ? readNames(omitted) : NO_NAMES,
+    cutRelations: { items: names.map(readEnds), more }, withoutDefault: omitted ? readNames(omitted) : NO_NAMES,
   };
 }
 

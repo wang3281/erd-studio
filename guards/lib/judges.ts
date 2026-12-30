@@ -259,7 +259,8 @@ const MYSQL_RULES = `
 const DATABASE = "guards_database";
 
 /** Uses the MySQL server that `GUARDS_MYSQL_URL` names, in a database of its own that it deletes at the end. */
-export async function startMySQL(url: string): Promise<Judge> {
+export async function startMySQL(url: string | undefined): Promise<Judge> {
+  if (!url) throw new Error("GUARDS_MYSQL_URL does not name a MySQL server.");
   const own = `guards_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   const database = await mysql.createConnection({ uri: url, multipleStatements: true, charset: "utf8mb4" });
   // What it refuses depends on these: the length of a file name, and the length of CURRENT_USER.
