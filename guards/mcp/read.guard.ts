@@ -397,6 +397,22 @@ for (const format of formats) {
   });
 }
 
+/** Law: also a relation that is the only one between the chosen tables and the others is reported, whichever of its ends was chosen. */
+it("read exports report a single crossing", async () => {
+  const make = (name: string) => createEntity({ name, columns: ["id", "ref"].map(column => createColumn({ name: column, type: "integer", isPrimaryKey: column === "id", nullable: column !== "id" })) });
+  for (const cardinality of ["N:1", "1:1", "N:M"] as const) {
+    const [child, parent, other] = ["child", "parent", "other"].map(make);
+    const project = "single " + cardinality.replace(":", " to ");
+    erd.write(createDiagram(project, [child, parent, other], [createRelation({ sourceEntityId: child.id, sourceColumnId: child.columns[1].id, targetEntityId: parent.id, targetColumnId: parent.columns[0].id, cardinality })]));
+    for (const format of formats) {
+      for (const [tables, count] of [[["child"], 1], [["parent"], 1], [["parent", "other"], 1], [["child", "parent"], 0], [["other"], 0]] as const) {
+        const { cutRelations } = readExport(await ai.call("export_schema", { project, format, tables: [...tables] }));
+        expect(cutRelations, `${cardinality} in ${format}: ${tables.join()}`).toEqual({ items: Array(count).fill({ child: "child.ref", parent: "parent.id" }), more: 0 });
+      }
+    }
+  }
+});
+
 /** Law: only selected columns whose defaults are absent in SQL are reported as omitted. */
 it("read reports omitted defaults for just the chosen tables", async () => {
   const project = "defaults";
