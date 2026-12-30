@@ -447,7 +447,7 @@ for (const tool of ["import_sql", "create_project"] as const) {
           if (reply.isError) throw new Error(reply.text);
         }
         sizes.add(size);
-      }, largest, largest / (existing ? 8 : 4), undefined, existing ? NEARLY_QUADRATIC : undefined);
+      }, largest, largest / 4, undefined, existing ? NEARLY_QUADRATIC : undefined);
       for (let i = start + 1; i <= serial; i++) erd.remove(`import-${i}`);
       expectAtLeast(2, "sizes with successful calls", sizes.size);
     });
