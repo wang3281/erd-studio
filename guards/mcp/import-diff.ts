@@ -61,3 +61,33 @@ export function checkReport(before: Diagram, after: Diagram, report: ImportRepor
     truncated: 0, saved: added.length + deleted.length + changed.length + foreign.length + lost.length > 0,
   });
 }
+
+/** The database cases use lower-case names, integer columns and single-column foreign keys. */
+export function storedFacts({ entities, relations }: Diagram) {
+  const facts: { fact: string; detail: string }[] = [];
+  const add = (fact: string, detail = "") => facts.push({ fact, detail });
+  const ends = new Map<string, string>();
+  for (const { name, columns } of entities) {
+    add(`table ${name}`);
+    columns.forEach((column, i) => {
+      ends.set(column.id, `${name} (${column.name})`);
+      const value = column.defaultValue === undefined ? "" : " default " + column.defaultValue;
+      add(`column ${name}.${column.name} #${i + 1}${column.nullable ? "" : " not null"}${column.isAutoIncrement ? " counts up" : ""}`, column.type + value);
+      if (column.isUnique) add(`unique ${name} (${column.name})`);
+    });
+    const primary = columns.filter((column) => column.isPrimaryKey);
+    if (primary.some((column) => column.primaryKeyPosition !== undefined)) {
+      expect(primary.map((column) => column.primaryKeyPosition!).sort((a, b) => a - b)).toEqual(primary.map((_, i) => i + 1));
+      primary.sort((a, b) => a.primaryKeyPosition! - b.primaryKeyPosition!);
+    }
+    if (primary.length) add(`primary key ${name} (${primary.map((column) => column.name).join(", ")})`);
+  }
+  for (const key of relations) {
+    if (key.source === "inferred" || key.source === "ai") continue;
+    const pair = [ends.get(key.sourceColumnId), ends.get(key.targetColumnId)];
+    if (key.cardinality === "1:N") pair.reverse();
+    const action = (event: string, value?: string) => value ? ` on ${event} ${value.toLowerCase()}` : "";
+    add("foreign key " + pair.join(" to ") + action("delete", key.onDelete) + action("update", key.onUpdate));
+  }
+  return facts;
+}

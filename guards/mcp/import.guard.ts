@@ -2,15 +2,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { expectSteadyGrowthOfAsync } from "../lib/growth";
 import { compare, type Fact, startMySQL, startPostgres } from "../lib/judges";
 import { expectAtLeast } from "../lib/known";
 import { createRandom } from "../lib/random";
 import { createColumn, createTable, listChanges, writeCreate, type Database } from "../merge/database";
 import { createDiagram, ErdServer, readCreation, readImport, type AI, type Diagram, type Relation } from "../product/mcp";
 import { mergeSQL, replaceWith, type SQLDialect } from "../product/merge";
-import { describeSchema, readSQL } from "../product/sql";
+import { readSQL } from "../product/sql";
 import { readCatalogue } from "../sql/catalogue";
-import { checkReport } from "./import-diff";
+import { checkReport, storedFacts } from "./import-diff";
 
 let erd: ErdServer;
 let ai: AI;
@@ -81,6 +82,7 @@ async function refuse(source: Record<string, unknown>) {
 }
 
 for (const dialect of ["postgresql", "mysql"] as const) {
+  /** Law: Both tools agree with the corresponding app import on readable input. */
   it(`import of the ${dialect} manual agrees with Replace and Smart Merge, or saves nothing on errors`, async () => {
     let accepted = 0;
     for (const { sql } of readCatalogue(dialect)) {
@@ -113,6 +115,7 @@ const factOf = ({ fact, detail }: Fact) => fact.startsWith("column ") ? fact + "
 
 const url = process.env.GUARDS_MYSQL_URL;
 for (const dialect of ["postgresql", "mysql"] as const) {
+  /** Law: Both tools preserve what the database creates and account for each omitted rule. */
   it.skipIf(dialect === "mysql" && !url && !process.env.CI)(`import into a new project agrees with ${dialect} and reports omitted rules`, async () => {
     const judge = await (dialect === "mysql" ? startMySQL(url) : startPostgres());
     try {
@@ -120,43 +123,42 @@ for (const dialect of ["postgresql", "mysql"] as const) {
       let seen = 0, omitted = 0;
       for (const action of ["", "ON DELETE SET NULL", "ON UPDATE CASCADE", "ON DELETE CASCADE ON UPDATE CASCADE"]) {
         for (const target of [0, 1, null]) {
-          for (const rule of ["", "CHECK (b > 0)", "UNIQUE (b, user_id)"]) {
-            const db = base();
-            const [users, orders] = db.tables;
-            if (target === null) {
-              users.columns[0].name = "user_id";
-              db.keys = [];
-            } else Object.assign(db.keys[0], { parent: users.columns[target], actions: action });
-            orders.primaryKey = random.pick([[orders.columns[0]], [orders.columns[2], orders.columns[0]]]);
-            orders.columns.push(createColumn("cost", random.pick(["INT", "BIGINT"]), { defaultValue: "2", isRequired: random.pick([true, false]) }));
-            const sql = script(db, dialect).replace(/\);$/, rule ? `, ${rule});` : ");");
+          const db = base();
+          const [users, orders] = db.tables;
+          if (target === null) {
+            users.columns[0].name = "user_id";
+            db.keys = [];
+          } else Object.assign(db.keys[0], { parent: users.columns[target], actions: action });
+          orders.primaryKey = random.pick([[orders.columns[0]], [orders.columns[2], orders.columns[0]]]);
+          orders.columns.push(createColumn("cost", random.pick(["INT", "BIGINT"]), { defaultValue: "2", isRequired: random.pick([true, false]) }));
+          let baseline = 0;
+          for (const rules of [[], ["CHECK (b > 0)"], ["UNIQUE (b, user_id)"], ["CHECK (b > 0)", "UNIQUE (b, user_id)"]]) {
+            const sql = script(db, dialect).replace(/\);$/, rules.length ? `, ${rules.join(", ")});` : ");");
             const facts = await judge.describe(sql);
-            const rules = await judge.rules();
+            const count = (await judge.rules()).length;
+            if (!rules.length) baseline = count;
+            expect(count - baseline, sql).toBe(rules.length);
             const created = await create({ sql });
             const imported = await empty({ sql });
-            expect(contents(created.diagram, true), sql).toEqual(contents(imported.diagram, true));
             for (const { diagram, report } of [created, imported]) {
-              const actual = describeSchema({ ...diagram, relations: diagram.relations.filter(confirmed) });
-              expect(compare(facts, actual, factOf), sql).toEqual([]);
-              if (rule) {
-                expect(rules.length, sql).toBeGreaterThan(0);
-                expect(report.skipped + report.warnings.names.length, sql).toBeGreaterThan(0);
-              }
+              expect(compare(facts, storedFacts(diagram), factOf), sql).toEqual([]);
+              expect(report.skipped + report.warnings.names.length + report.warnings.more, sql).toBe(count - baseline);
             }
+            expect(contents(created.diagram, true), sql).toEqual(contents(imported.diagram, true));
             seen++;
-            if (rule) omitted++;
+            omitted += count - baseline;
           }
         }
       }
-      expectAtLeast(36, "schemas", seen);
-      expectAtLeast(24, "omitted rules", omitted);
+      expectAtLeast(48, "schemas", seen);
+      expectAtLeast(48, "omitted rules", omitted);
     } finally {
       await judge.stop();
     }
   });
 }
 
-async function merge(before: Diagram, sql: string, remove?: string[]) {
+async function merge(before: Diagram, sql: string, mentioned: string[], remove?: string[]) {
   const project = before.name;
   const story = JSON.stringify({ sql, remove });
   erd.write(before);
@@ -170,7 +172,6 @@ async function merge(before: Diagram, sql: string, remove?: string[]) {
   expect(readImport(preview), story).toEqual({ ...report, isPreview: true });
   const deleteLeftOut = remove?.map((name) => before.entities.findIndex((table) => table.name === name));
   expect(contents(diagram), story).toEqual(contents(mergeSQL(before, sql, { deleteLeftOut }).after));
-  const mentioned = readSQL(sql).schema.entities.map(({ name }) => name);
   checkReport(saved.diagram, diagram, report, mentioned, story);
   const first = erd.read(project)!;
   const again = await apply(project, { sql });
@@ -179,31 +180,33 @@ async function merge(before: Diagram, sql: string, remove?: string[]) {
   return report;
 }
 
+/** Law: Preview and save tell the same story as the stored copies, and repeating the SQL changes nothing. */
 it("import previews and reports the changes it saves, then changes nothing", async () => {
   const before = replaceWith(script(base())).diagram;
   Object.assign(before.entities[0], { domain: "sales", headerColor: "#123456", comment: "staff", status: "existing" });
   let seen = 0;
   for (const dialect of ["mysql", "postgresql"] as const) {
-    const inputs = new Set<string>();
+    const inputs = new Map<string, string[]>();
     for (const change of listChanges(base())) {
       const db = base();
       if (!change.run(db, dialect)) continue;
       if (db.keys.some((key, i) => db.keys.some((other, j) => i < j && key.child === other.child && key.parent === other.parent))) continue;
-      inputs.add(script(db, dialect));
+      inputs.set(script(db, dialect), db.tables.map(({ name }) => name));
     }
     for (const actions of ["", "ON UPDATE CASCADE", "ON DELETE SET NULL"]) {
       const db = base();
       db.keys[0].actions = actions;
-      inputs.add(script(db, dialect));
+      inputs.set(script(db, dialect), db.tables.map(({ name }) => name));
     }
-    for (const sql of inputs) {
-      await merge({ ...before, name: fresh() }, sql);
+    for (const [sql, mentioned] of inputs) {
+      await merge({ ...before, name: fresh() }, sql, mentioned);
       seen++;
     }
   }
-  expectAtLeast(330, "changes", seen);
+  expectAtLeast(330, "SQL and dialect pairs", seen);
 });
 
+/** Law: Deletion is independent of other changes and requires every selected table to be absent from the SQL. */
 it("import deletes just the selected absent tables, or refuses the whole request", async () => {
   const db = base();
   db.tables.push(createTable("items", []), createTable("logs", []));
@@ -227,17 +230,30 @@ it("import deletes just the selected absent tables, or refuses the whole request
           refused++;
         }
       }
-      const report = await merge(start, sql, remove);
+      const report = await merge(start, sql, [table.name], remove);
       expect(report.deleted.names.toSorted()).toEqual(remove.toSorted());
       const kept = db.tables.map(({ name }) => name).filter((name) => !remove.includes(name));
       expect(erd.read(project)!.diagram.entities.map(({ name }) => name).sort()).toEqual(kept.sort());
       accepted++;
     }
   }
-  expectAtLeast(28, "deletions", accepted);
+  expectAtLeast(28, "valid deletion lists", accepted);
+  let unchanged = 0;
+  for (const table of db.tables.filter(({ name }) => name !== "orders")) {
+    for (const other of db.tables.filter((item) => item !== table)) {
+      const name = fresh();
+      const report = await merge({ ...before, name }, writeCreate(db, table, "mysql"), [table.name], [other.name]);
+      expect(report.deleted.names).toEqual([other.name]);
+      expect(report.changed).toEqual([]);
+      expect(erd.read(name)!.diagram.entities.map((item) => item.name).sort()).toEqual(db.tables.filter((item) => item !== other).map((item) => item.name).sort());
+      unchanged++;
+    }
+  }
+  expectAtLeast(9, "deletions with unchanged definitions", unchanged);
   expectAtLeast(112, "invalid lists", refused);
 });
 
+/** Law: Empty or broken SQL leaves even the project version alone. */
 it("import rejects unreadable or empty SQL even with readable tables beside errors", async () => {
   const valid = script(base());
   let errors = 0;
@@ -252,6 +268,7 @@ it("import rejects unreadable or empty SQL even with readable tables beside erro
   expectAtLeast(15, "parse errors", errors);
 });
 
+/** Law: An accepted file means the same as its text. Invalid file requests save nothing. */
 it("import reads an SQL file like inline text and refuses other paths", async () => {
   const dir = mkdtempSync(join(tmpdir(), "erd-import-"));
   try {
@@ -283,6 +300,7 @@ it("import reads an SQL file like inline text and refuses other paths", async ()
   }
 });
 
+/** Law: ALTER needs an existing table or a warning about its absence. */
 it("import applies ALTER to existing tables and warns about missing targets", async () => {
   const before = replaceWith(script(base())).diagram;
   let seen = 0;
@@ -303,7 +321,7 @@ it("import applies ALTER to existing tables and warns about missing targets", as
         expect(erd.read(name), sql).toEqual(first);
         const source = { sql: "CREATE TABLE other (id INT); " + sql };
         for (const result of [await create(source), await empty(source)]) {
-          expect(result.report.warnings.names.length, sql).toBeGreaterThan(0);
+          expect(result.report.warnings.names.length, sql).toBe(1);
         }
         seen++;
       }
@@ -312,6 +330,7 @@ it("import applies ALTER to existing tables and warns about missing targets", as
   expectAtLeast(18, "ALTER statements", seen);
 });
 
+/** Law: A manual key survives while its ends do. Creation cannot overwrite a project. */
 it("import keeps hand-drawn keys until an end disappears and never replaces an existing project", async () => {
   let seen = 0;
   for (const reversed of [false, true]) {
@@ -323,8 +342,9 @@ it("import keeps hand-drawn keys until an end disappears and never replaces an e
       [key.sourceColumnId, key.targetColumnId] = [key.targetColumnId, key.sourceColumnId];
       key.cardinality = "1:N";
     }
-    await merge({ ...before, name: fresh() }, "CREATE TABLE orders (id INT PRIMARY KEY);");
-    for (const sql of ["CREATE TABLE items (id INT);", "CREATE TABLE users (id INT PRIMARY KEY);"]) {
+    await merge({ ...before, name: fresh() }, "CREATE TABLE orders (id INT PRIMARY KEY);", ["orders"]);
+    for (const table of ["items", "users"]) {
+      const sql = `CREATE TABLE ${table} (id INT PRIMARY KEY);`;
       for (const remove of [undefined, ["orders"]]) {
         const name = fresh();
         erd.write({ ...before, name });
@@ -332,14 +352,15 @@ it("import keeps hand-drawn keys until an end disappears and never replaces an e
         const reply = await ai.call("create_project", { name, sql });
         expect(erd.read(name)).toEqual(saved);
         expect(reply.isError).toBe(true);
-        await merge({ ...before, name }, sql, remove);
+        await merge({ ...before, name }, sql, [table], remove);
         seen++;
       }
     }
   }
-  expectAtLeast(8, "manual keys", seen);
+  expectAtLeast(8, "merges with a manual key", seen);
 });
 
+/** Law: A missing parent leaves a warning instead of a dangling key. */
 it("import warns when a foreign key cannot be drawn", async () => {
   let seen = 0;
   for (const parent of ["users", "items", "products"]) {
@@ -347,14 +368,15 @@ it("import warns when a foreign key cannot be drawn", async () => {
       const sql = `CREATE TABLE orders (a INT, FOREIGN KEY (a) REFERENCES ${parent} (${column}));`;
       for (const { diagram, report } of [await create({ sql }), await empty({ sql })]) {
         expect(diagram.relations, sql).toEqual([]);
-        expect(report.warnings.names.length, sql).toBeGreaterThan(0);
+        expect(report.warnings.names.length, sql).toBe(1);
         seen++;
       }
     }
   }
-  expectAtLeast(12, "foreign keys without a parent", seen);
+  expectAtLeast(12, "answers for foreign keys without a parent", seen);
 });
 
+/** Law: One report accounts for all changes, including suggestions that become keys. */
 it("import reports several changes together, including confirmation of a suggestion", async () => {
   const db = base();
   const before = replaceWith(script(db)).diagram;
@@ -366,8 +388,70 @@ it("import reports several changes together, including confirmation of a suggest
     db.tables.push(createTable(name, [createColumn("a", "INT")]));
     db.tables[0].columns.push(createColumn(name, "INT"));
     db.tables[1].columns.push(createColumn(name, "BIGINT"));
-    await merge({ ...before, name: fresh() }, script(db));
+    await merge({ ...before, name: fresh() }, script(db), db.tables.map(({ name }) => name));
     seen++;
   }
   expectAtLeast(4, "combined changes", seen);
 });
+
+/** Law: Each independent omission adds a notice, including when several kinds occur together. */
+it("import distinguishes omitted constraints from missing tables", async () => {
+  const rules = ["CHECK (b > 0)", "UNIQUE (a, b)", "FOREIGN KEY (a) REFERENCES users (id)"];
+  let seen = 0;
+  for (let mask = 0; mask < 16; mask++) {
+    const selected = rules.filter((_, i) => mask & (1 << i));
+    const alter = mask & 8 ? " ALTER TABLE items ADD COLUMN price INT;" : "";
+    const sql = `CREATE TABLE orders (${["a INT", "b INT", ...selected].join(", ")});${alter}`;
+    for (const { diagram, report } of [await create({ sql }), await empty({ sql })]) {
+      expect(diagram.relations, sql).toEqual([]);
+      expect(report.skipped, sql).toBe(selected.filter((item) => item !== rules[2]).length);
+      expect(report.warnings.names.length + report.warnings.more, sql).toBe(Number(!!alter) + Number(selected.includes(rules[2])));
+      seen++;
+    }
+  }
+  expectAtLeast(32, "answers for combinations of omissions", seen);
+});
+
+const many = (n: number, make: (i: number) => string, separator = "\n") => Array.from({ length: n }, (_, i) => make(i)).join(separator);
+const tables = (n: number) => many(n, (i) => `CREATE TABLE ${i ? "AccountTransactionHistoryForBusinessUnit_" + i : "t0"} (id INT PRIMARY KEY);`);
+const scales = [
+  { what: "tables", largest: 2000, sql: tables },
+  { what: "columns per table", largest: 500, sql: (n: number) => many(8, (i) => `CREATE TABLE t${i} (${many(n, (j) => `AccountTransactionField_${j} INT`, ", ")});`) },
+  { what: "foreign keys", largest: 4000, sql: (n: number) => tables(1) + many(n / 10, (i) =>
+    `CREATE TABLE child${i} (${many(10, (j) => `c${j} INT REFERENCES t0(id)`, ", ")});`) },
+  { what: "existing tables", largest: 2000, sql: () => "CREATE TABLE t0 (id INT PRIMARY KEY, more INT);" },
+];
+
+for (const tool of ["import_sql", "create_project"] as const) {
+  for (const { what, largest, sql } of scales) {
+    const existing = what === "existing tables";
+    if (existing && tool === "create_project") continue;
+    /** Law: The work grows in step with the SQL or with the project it has to merge into. */
+    it(`import growth of ${tool} with more ${what}`, async () => {
+      const sizes = new Set<number>();
+      const start = serial;
+      const calls = what === "columns per table" ? 24 : existing ? 12 : 6;
+      const make = (size: number) => {
+        const project = fresh();
+        if (tool === "import_sql") erd.write(existing ? { ...replaceWith(tables(size)).diagram, name: project } : createDiagram(project));
+        const text = sql(size);
+        const input = existing ? erd.read(project)!.diagram : readSQL(text).schema;
+        const actual = what === "foreign keys" ? input.relations.filter(confirmed).length
+          : what === "columns per table" ? Math.min(...input.entities.map((table) => table.columns.length)) : input.entities.length;
+        expect(actual, what).toBe(size);
+        return { project, size, text, names: Array.from({ length: 1024 }, fresh) };
+      };
+      await expectSteadyGrowthOfAsync(`${tool}: ${what}`, make, async ({ project, size, text, names }) => {
+        // Batch short calls so that even the smaller input takes measurable CPU time.
+        for (let i = 0; i < calls; i++) {
+          const reply = tool === "create_project" ? await ai.call(tool, { name: names.pop(), sql: text })
+            : await ai.call(tool, { project, sql: text, preview: true });
+          if (reply.isError) throw new Error(reply.text);
+        }
+        sizes.add(size);
+      }, largest, largest / (existing ? 8 : 4));
+      for (let i = start + 1; i <= serial; i++) erd.remove(`import-${i}`);
+      expectAtLeast(2, "sizes with successful calls", sizes.size);
+    });
+  }
+}
