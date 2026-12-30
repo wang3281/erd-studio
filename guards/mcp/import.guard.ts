@@ -439,12 +439,12 @@ for (const tool of ["import_sql", "create_project"] as const) {
         const actual = what === "foreign keys" ? input.relations.filter(confirmed).length
           : what === "columns per table" ? Math.min(...input.entities.map((table) => table.columns.length)) : input.entities.length;
         expect(actual, what).toBe(size);
-        return { project, size, text, names: Array.from({ length: 1024 }, fresh) };
+        return { project, size, text };
       };
-      await expectSteadyGrowthOfAsync(`${tool}: ${what}`, make, async ({ project, size, text, names }) => {
+      await expectSteadyGrowthOfAsync(`${tool}: ${what}`, make, async ({ project, size, text }) => {
         // Batch short calls so that even the smaller input takes measurable CPU time.
         for (let i = 0; i < calls; i++) {
-          const reply = tool === "create_project" ? await ai.call(tool, { name: names.pop(), sql: text })
+          const reply = tool === "create_project" ? await ai.call(tool, { name: fresh(), sql: text })
             : await ai.call(tool, { project, sql: text, preview: true });
           if (reply.isError) throw new Error(reply.text);
         }

@@ -212,7 +212,7 @@ it("join paths tell tables with the same name apart", async () => {
     }
   }
   expectAtLeast(32, "ambiguous blocks left out of SQL execution", skipped);
-  await expectOnlyKnown("join-names", [...found.values()]);
+  await expectOnlyKnown("join-names", [...found.values()].sort());
 });
 
 it.each(["tree", "chain"])("join time grows with the diagram in a %s", async (shape) => {
