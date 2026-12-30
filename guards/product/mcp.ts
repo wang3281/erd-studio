@@ -733,3 +733,9 @@ export async function startMcpProgram(erd: ErdServer, settings: Record<string, s
   own.secrets.add(env.EDIT_PASSWORD);
   return { ai: new AI(client, own), errors: () => errors };
 }
+
+/** The two columns of a condition offered in place of another one. */
+export function readJoinCondition(text: string): NonNullable<JoinBlock["joins"][number]["condition"]> {
+  const [, a, b, c, d] = new RegExp(`^(${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})$`).exec(text) ?? refuse("a join condition", text);
+  return { left: [storedName(a), storedName(b)], right: [storedName(c), storedName(d)] };
+}
