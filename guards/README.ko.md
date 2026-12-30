@@ -28,7 +28,7 @@ npm run typecheck
 GUARDS_MYSQL_URL=mysql://root@127.0.0.1:3306 npm test
 ```
 
-`npx vitest run sql/`처럼 폴더 하나만 돌릴 수 있습니다. PostgreSQL은 의존성에 들어 있습니다. `GUARDS_MYSQL_URL`이 없으면 MySQL이 필요한 검사를 건너뜁니다. 그래서 목록은 이 값을 두고, CI와 같은 MySQL 8.4로만 갱신하세요.
+`npx vitest run sql/`처럼 폴더 하나만 돌릴 수 있습니다. PostgreSQL은 의존성에 들어 있습니다. `GUARDS_MYSQL_URL`이 없으면 MySQL이 필요한 검사를 건너뜁니다. 그래서 목록은 이 값을 두고 갱신하세요. 목록은 위 명령으로 켠 MySQL에 맞춰져 있고, 설정이 다른 서버에서는 검사가 이유를 말하고 멈춥니다.
 
 ## 검사가 실패하면
 

@@ -28,7 +28,7 @@ npm run typecheck
 GUARDS_MYSQL_URL=mysql://root@127.0.0.1:3306 npm test
 ```
 
-`npx vitest run sql/` runs one folder. PostgreSQL is part of the dependencies. Without `GUARDS_MYSQL_URL` the guards that need MySQL are skipped, so accept lists only with it, and with MySQL 8.4 like the CI.
+`npx vitest run sql/` runs one folder. PostgreSQL is part of the dependencies. Without `GUARDS_MYSQL_URL` the guards that need MySQL are skipped, so accept lists only with it. The lists hold for MySQL as the command above starts it, and the guards refuse a server with other settings.
 
 ## When a guard fails
 

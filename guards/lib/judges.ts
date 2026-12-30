@@ -262,6 +262,12 @@ const DATABASE = "guards_database";
 export async function startMySQL(url: string): Promise<Judge> {
   const own = `guards_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   const database = await mysql.createConnection({ uri: url, multipleStatements: true, charset: "utf8mb4" });
+  // What it refuses depends on these: the length of a file name, and the length of CURRENT_USER.
+  const [[server]] = await database.query<mysql.RowDataPacket[]>("select concat(regexp_substr(version(), '^[0-9]+.[0-9]+'), ', ', current_user(), ', ', @@innodb_file_per_table) as facts");
+  if (server.facts !== "8.4, root@%, 1") {
+    await database.end();
+    throw new Error(`The known lists hold for a MySQL as guards/README.md starts it: 8.4, root@%, a file for each table. This one is ${server.facts}`);
+  }
   const run = async (script: string) => {
     await database.query(`unlock tables; rollback; set session sql_mode = default; set foreign_key_checks = 1; set names utf8mb4;
       drop database if exists ${own}; create database ${own}; use ${own}`);

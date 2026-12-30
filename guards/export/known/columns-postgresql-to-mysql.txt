@@ -58,7 +58,3 @@ REFUSED (ER_TOO_BIG_SCALE)
 
 REFUSED (ER_TOO_BIG_DISPLAYWIDTH)
     bit(65) | bit(1000)
-
-REFUSED (ER_DATA_TOO_LONG)
-    char(10)
-    default current_user

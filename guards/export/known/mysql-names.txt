@@ -81,3 +81,6 @@
 "customer_order_line_… (65 characters)"
 "customer_order_line_… (128 characters)"
     REFUSED (ER_TOO_LONG_IDENT)
+
+"주문주문주문주문주문주문주문주문주문주문… (64 characters)"
+    REFUSED (ER_GET_ERRNO)
