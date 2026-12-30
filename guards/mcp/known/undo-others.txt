@@ -1,0 +1,11 @@
+changes: says that something changed, and nothing did
+    a project of other people
+    the AI: {"op":"add_column","table":"Orders","column":"createdAt","type":"varchar(50)","nullable":true}
+    a person deletes a relation
+    the AI: ALTER TABLE users ADD COLUMN phone varchar(50); ALTER TABLE users DROP COLUMN email;
+    a person deletes users
+
+mark: a column holds a confirmed foreign key without a mark
+    two tables with one name
+    the AI: {"op":"add_relation","table":"users~2","column":"id","to_table":"orders","to_column":"former_user_id"}
+    a person draws users.id -> orders.id
