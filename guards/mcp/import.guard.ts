@@ -410,7 +410,8 @@ it("import distinguishes omitted constraints from missing tables", async () => {
 });
 
 const many = (n: number, make: (i: number) => string, separator = "\n") => Array.from({ length: n }, (_, i) => make(i)).join(separator);
-const tables = (n: number) => many(n, (i) => `CREATE TABLE ${i ? "AccountTransactionHistoryForBusinessUnit_" + i : "t0"} (id INT PRIMARY KEY);`);
+const tables = (n: number, columns = "") => many(n, (i) => `CREATE TABLE ${i ? "AccountTransactionHistoryForBusinessUnit_" + i : "t0"} (id INT PRIMARY KEY${columns});`);
+const tenMore = many(10, (i) => `, field_${i} INT`, "");
 const scales = [
   { what: "tables", largest: 2000, sql: tables },
   { what: "columns per table", largest: 500, sql: (n: number) => many(8, (i) => `CREATE TABLE t${i} (${many(n, (j) => `AccountTransactionField_${j} INT`, ", ")});`) },
@@ -430,7 +431,7 @@ for (const tool of ["import_sql", "create_project"] as const) {
       const calls = what === "columns per table" ? 24 : existing ? 12 : 6;
       const make = (size: number) => {
         const project = fresh();
-        if (tool === "import_sql") erd.write(existing ? { ...replaceWith(tables(size)).diagram, name: project } : createDiagram(project));
+        if (tool === "import_sql") erd.write(existing ? { ...replaceWith(tables(size, tenMore)).diagram, name: project } : createDiagram(project));
         const text = sql(size);
         const input = existing ? erd.read(project)!.diagram : readSQL(text).schema;
         const actual = what === "foreign keys" ? input.relations.filter(confirmed).length

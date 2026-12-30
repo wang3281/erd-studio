@@ -552,11 +552,11 @@ it("read checks each listed schema and refusal leaves every project alone", asyn
 });
 
 const shapes = ["tables", "chain", "concentration", "one to one"] as const;
-/** Tables with five relations for each of `size`. For concentration, hold 500 tables and 10,000 relations fixed and vary only the number pointing at book0. */
+/** Tables with five relations for each of `size`, or without relations and with ten columns more. For concentration, hold 500 tables and 10,000 relations fixed and vary only the number pointing at book0. */
 function large(size: number, shape: typeof shapes[number]) {
   const [count, keys] = shape === "tables" ? [size, 0] : shape === "concentration" ? [500, 20] : [size, 5];
   const tables = range(count, i => createEntity({ name: "book" + i, domain: "Books",
-    columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false })] }));
+    columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false }), ...range(shape === "tables" ? 10 : 0, j => column("page" + j))] }));
   const relations = tables.flatMap((child, i) => range(i === 0 && shape !== "concentration" ? 0 : keys, j => {
     const parent = tables[shape === "concentration" && i * keys + j < size ? 0 : i - 1];
     const key = createColumn({ name: "key" + j, type: "integer", isForeignKey: true, isUnique: shape === "one to one" });
@@ -573,7 +573,10 @@ const calls: [ToolName, Record<string, unknown>][] = [
   ...formats.map((format): [ToolName, Record<string, unknown>] => ["export_schema", { format }]),
 ];
 
-/** At fixed size, four times as many references to one table should take less than twice as long. */
+/**
+ * At fixed size, four times as many references to one table should take less than twice as long. Otherwise read_schema
+ * and search_schema look for each table in the list of all to name it, which takes about 5 ms for 2,000 tables.
+ */
 const powerOf = (tool: ToolName, shape: typeof shapes[number]) =>
   shape === "concentration" ? 0.5 : tool === "export_schema" ? undefined : NEARLY_QUADRATIC;
 
