@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -114,10 +117,44 @@ test("T1-F01-07: the caches of client typecheck and lint follow contents and ins
   const { typecheck, build, lint } = readJson(pkgPath).scripts;
   // tsc -b trusts file times and does not look at packages, so with a cache it misses errors.
   assert.doesNotMatch(`${typecheck} && ${build}`, /\btsc\s+(?:-b|--build)\b/);
-  assert.match(lint, /--cache-strategy content --cache-location node_modules\//);
-  const { default: config } = await import(pathToFileURL(join(CLIENT_DIR, "eslint.config.js")).href);
-  assert.ok(config.some(({ settings }) => settings?.installedPackages), "ESLint must drop its cache after an update");
-  // The lint cache looks at one file at a time, so it would hide errors of rules that use the types of other files.
-  const parserOptions = config.map(({ languageOptions }) => languageOptions?.parserOptions);
-  assert.ok(!parserOptions.some((o) => o?.projectService || o?.project), "Type-aware ESLint rules need lint without a cache");
+  assert.match(lint, /^eslint \. .*--cache-strategy content --cache-location node_modules\//);
+
+  // A small client with the real config and the real packages, so that the test may change its files.
+  const copy = mkdtempSync(join(tmpdir(), "erd-lint-cache-"));
+  try {
+    for (const name of readdirSync(CLIENT_DIR)) {
+      if (/^(package\.json|eslint\.config\.js|eslint-rules\.js|tsconfig.*\.json|(vite|playwright)\.config\.ts)$/.test(name)) copyFileSync(join(CLIENT_DIR, name), join(copy, name));
+    }
+    for (const folder of ["node_modules", "e2e", "src/core/parts"]) mkdirSync(join(copy, folder), { recursive: true });
+    for (const name of readdirSync(join(CLIENT_DIR, "node_modules"))) {
+      if (!name.startsWith(".")) symlinkSync(join(CLIENT_DIR, "node_modules", name), join(copy, "node_modules", name));
+    }
+    const installed = join(copy, "node_modules/.package-lock.json");
+    copyFileSync(join(CLIENT_DIR, "node_modules/.package-lock.json"), installed);
+    copyFileSync(join(CLIENT_DIR, "src/env.d.ts"), join(copy, "src/env.d.ts"));
+    writeFileSync(join(copy, "src/core/use.ts"), 'import { work } from "./between";\n\nwork();\n');
+    writeFileSync(join(copy, "src/core/between.ts"), 'export * from "./parts";\n');
+    const source = join(copy, "src/core/parts/index.ts");
+    const runLint = () => spawnSync(process.execPath, [join(CLIENT_DIR, "node_modules/eslint/bin/eslint.js"), ...lint.split(/\s+/).slice(1)], { cwd: copy, encoding: "utf8" });
+
+    writeFileSync(source, "export const work = (): void => {};\n");
+    const before = runLint();
+    assert.equal(before.status, 0, before.stdout + before.stderr);
+    assert.ok(existsSync(join(copy, "node_modules/.cache/eslint")), "The first run must leave a cache for the second one");
+
+    // The lint cache looks at one file at a time. Rules that use types depend on the files behind it too.
+    writeFileSync(source, "export const work = async (): Promise<void> => {};\n");
+    const after = runLint();
+    assert.equal(after.status, 1, `use.ts did not change, but what it imports did\n${after.stdout}${after.stderr}`);
+    assert.match(after.stdout, /use\.ts[\s\S]*no-floating-promises/);
+
+    const configUrl = pathToFileURL(join(copy, "eslint.config.js")).href;
+    const settingsForAllFiles = async (run) => JSON.stringify((await import(`${configUrl}?${run}`)).default
+      .filter(({ files, settings }) => settings && files?.includes("**/*.{ts,tsx}")).map(({ settings }) => settings));
+    const old = await settingsForAllFiles("before");
+    writeFileSync(installed, `${readFileSync(installed, "utf8")}\n`);
+    assert.notEqual(await settingsForAllFiles("after"), old, "ESLint must drop its cache after an update");
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
 });
