@@ -132,8 +132,8 @@ export class Ledger {
     if (!(operation.op in FIELDS)) throw new Wrong();
     const given = Object.keys(operation).filter((field) => field !== "op");
     if (needed.some((field) => !given.includes(field))) throw new Wrong();
-    // The description names the fields of each operation. "Saved" would say that the others had done something too.
-    if (given.some((field) => !needed.includes(field) && !others.includes(field))) throw new Wrong();
+    // The description names the fields of each operation, and not what becomes of others.
+    if (given.some((field) => !needed.includes(field) && !others.includes(field))) throw new Unclear();
     if (operation.op.startsWith("update") && !given.some((field) => others.includes(field) && field !== "to_column")) throw new Unclear();
     switch (operation.op) {
       case "add_table": return this.addTable(operation);
@@ -184,7 +184,8 @@ export class Ledger {
   }
 
   private createColumn({ name, type, nullable, primary_key, unique, auto_increment, default: value, comment }: NewColumn): OwnColumn {
-    if (nullable && primary_key) throw new Wrong();
+    // The key column is NOT NULL in the end, see `checkKeys`. Whether the operation fails is nowhere said.
+    if (nullable && primary_key) throw new Unclear();
     return { name, type, isRequired: nullable === false, isUnique: !!unique, isCounter: !!auto_increment, defaultValue: value || undefined, comment: comment || undefined };
   }
 
@@ -237,8 +238,7 @@ export class Ledger {
     const column = this.findColumn(table, operation.column!);
     const { new_name, type, nullable, primary_key, unique, auto_increment, default: value, comment, after } = operation;
     const isInKey = primary_key ?? table.key.includes(column);
-    // In every database a column of a primary key is NOT NULL.
-    if (nullable && isInKey) throw new Wrong();
+    if (nullable && isInKey) throw new Unclear();
     if (new_name !== undefined) {
       this.expectFree(new_name, table.columns.filter((other) => other !== column));
       column.name = new_name;

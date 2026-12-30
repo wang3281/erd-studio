@@ -2,11 +2,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { expectAtLeast } from "../lib/known";
 import { createRandom } from "../lib/random";
 import { createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, keyOf, readChanges, readClaim, runMcpProgram, startMcpProgram, withKeyOrder, type AI, type Diagram, type Reply, type Table } from "../product/mcp";
 import type { Operation } from "./ledger";
 import { checkClaim, checkUndo, Examples, isWithoutFirst, type Step } from "./others";
-import { checkChanges, drawPlain, makeStory, STARTS, type StartName } from "./story";
+import { checkChanges, checkKeys, drawPlain, makeStory, STARTS, type StartName } from "./story";
 
 /** Law: what the guards of this folder share finds a wrong answer, and leaves nothing behind. */
 
@@ -54,6 +55,28 @@ it("finds a relation that no list of an answer names, also when another list is 
   const more = { ...after, entities: after.entities.map((table) => (table.id === "e" ? { ...table, comment: "Changed" } : table)) };
   expect(check("New tables: c, d\nChanged tables: e, and 1 more", more)).toBe("");
   expect(check("New tables: c, d\nChanged tables: and 1 more", more)).toMatch(/names neither table of a relation/);
+});
+
+it("finds a list that is cut and has no room for all relations that are other ones now", () => {
+  /** Tables with the names of `names`, those of `changed` with a comment, and a relation for each pair, those of `turned` with an action. */
+  const draw = (names: string, pairs: string[], changed = "", turned: string[] = []): Diagram => createDiagram("relations",
+    [...names].map((name) => ({ ...createEntity({ name, columns: [{ ...createColumn({ name: "id", type: "integer" }), id: "id" }] }), id: name, ...(changed.includes(name) ? { comment: "Changed" } : {}) })),
+    pairs.map((pair) => ({ ...createRelation({ sourceEntityId: pair[0], sourceColumnId: "id", targetEntityId: pair[1], targetColumnId: "id", cardinality: "N:1", source: "manual" }), id: pair, onUpdate: turned.includes(pair) ? "CASCADE" : undefined })));
+  const check = (pairs: string[], changed: string, text: string) => checkChanges({ tool: "edit_schema", isError: false, text: `Saved.\nChanged tables: ${text}` }, draw("abcdefg", pairs), draw("abcdefg", pairs, changed, pairs)).join();
+  const apart = ["ab", "cd"];
+  expect(check(apart, "e", "e, and 1 more")).toMatch(/has no room for the relations/);
+  expect(check(apart, "e", "e, and 2 more")).toBe("");
+  // A table that has changed itself and is not named takes a place, and its relations need no other one.
+  expect(check(apart, "ef", "e, and 2 more")).toMatch(/has no room for the relations/);
+  expect(check(apart, "ef", "e, and 3 more")).toBe("");
+  expect(check(apart, "ea", "e, and 2 more")).toBe("");
+  expect(check(apart, "ea", "e, and 1 more")).toMatch(/names neither table of a relation|has no room/);
+  expect(check(apart, "e", "e, a, and 1 more")).toBe("");
+  // One table can stand for all relations that it is an end of, but not for three that go round.
+  expect(check(["ab", "ac", "da"], "e", "e, and 1 more")).toBe("");
+  expect(check(["aa"], "e", "e, and 1 more")).toBe("");
+  expect(check(["ab", "bc", "ca"], "e", "e, and 1 more")).toMatch(/has no room for the relations/);
+  expect(check(["ab", "bc", "ca"], "e", "e, and 2 more")).toBe("");
 });
 
 it("does not take an answer that names a list twice", () => {
@@ -189,6 +212,29 @@ it("finds a relation that joins something else than it was told to", () => {
   expect(right.differ({ ...stored, relations: stored.relations.map((relation) => ({ ...relation, source: "ai" as const })) })).not.toEqual([]);
   expect(right.differ({ ...stored, relations: stored.relations.map((relation) => ({ ...relation, cardinality: "1:N" as const })) })).not.toEqual([]);
   expect(right.differ({ ...stored, relations: [] })).not.toEqual([]);
+});
+
+it("takes either answer to what the description does not say, and no key column that can be NULL", () => {
+  const ledger = drawPlain(["users", "orders"]);
+  const judged = (operation: Operation) => ledger.copy().applyAll([operation]);
+  const key = { name: "id", type: "integer", primary_key: true };
+  const odd: Operation[] = [
+    { op: "delete_table", table: "users", column: "id" }, { op: "update_table", table: "users", comment: "x", type: "date" }, { op: "auto_layout", table: "users" }, { op: "add_table", table: "more", columns: [{ ...key, nullable: true }] },
+    { op: "add_column", table: "users", column: "more", type: "date", primary_key: true, nullable: true }, { op: "update_column", table: "users", column: "id", nullable: true },
+  ];
+  for (const operation of odd) expect(judged(operation), JSON.stringify(operation)).toBe("unclear");
+  expect(judged({ op: "add_table", table: "more", columns: [key] })).toBe("right");
+  // Without a key, or with one of several columns, there is no column to refer to.
+  const copy = ledger.copy();
+  copy.applyAll([{ op: "add_column", table: "orders", column: "place", type: "integer", primary_key: true }, { op: "add_table", table: "none" }]);
+  for (const to_table of ["orders", "none"]) expect(copy.copy().applyAll([{ op: "add_relation", table: "users", column: "id", to_table }]), to_table).toBe("wrong");
+  const fine = copy.draw("keys");
+  expect(checkKeys(fine)).toEqual([]);
+  expect(checkKeys({ ...fine, entities: fine.entities.map((table) => ({ ...table, columns: table.columns.map((column) => (column.name === "place" ? { ...column, nullable: true } : column)) })) })).toEqual(["key: a column of a primary key can be NULL, orders.place"]);
+  // The stories have such operations too.
+  const calls = Array.from({ length: 150 }, (_, seed) => makeStory(seed + 1, "a project of other people", false).calls).flat(2);
+  expectAtLeast(5, "key columns that can be NULL", calls.filter((own) => own.nullable && own.primary_key || own.columns?.some((column) => column.nullable && column.primary_key)).length);
+  expectAtLeast(5, "fields that do not belong to the operation", calls.filter(({ op, table, column, type }) => (op === "delete_table" && column) || (op === "update_table" && type) || (op === "auto_layout" && table)).length);
 });
 
 it("puts at most 12 operations into a call of a story", () => {

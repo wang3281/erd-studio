@@ -4,7 +4,7 @@ import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import { ErdServer, createColumn, createDiagram, createEntity, createRelation, readClaim, readsNothingToUndo, spread, type AI, type Diagram, type Person, type Reply } from "../product/mcp";
 import { checkUndo, Examples, isWithoutFirst, listChanged, listTurnedKeys, pickEdit, show, toText, type Change, type Step } from "./others";
-import { STARTS as STARTS_BY_NAME, begin, checkChanges, checkEnds, makeStory, type StartName } from "./story";
+import { STARTS as STARTS_BY_NAME, begin, checkChanges, checkEnds, checkKeys, makeStory, type StartName } from "./story";
 
 let erd: ErdServer;
 let ai: AI;
@@ -138,7 +138,8 @@ it("an undo leaves alone what others have changed since", async () => {
         if (!edit) continue;
         await person.edit(name, edit.edit);
         // What a person draws is right, so what is wrong after an undo comes from the undo.
-        const wrong = checkEnds(erd.read(name)!.diagram);
+        const { diagram } = erd.read(name)!;
+        const wrong = [...checkEnds(diagram), ...checkKeys(diagram)];
         if (wrong.length > 0) throw new Error(`The guard itself makes a wrong project: ${wrong.join()}`);
         texts.push(`a person ${edit.text}`);
       }
@@ -151,7 +152,7 @@ it("an undo leaves alone what others have changed since", async () => {
       if (theirs.size > 0) count[[...theirs].some((id) => mine.has(id)) ? "together" : "apart"]++;
       if (listTurnedKeys(before, after).length > 0) count.myKeys++;
       if (listTurnedKeys(after, current).length > 0) count.theirKeys++;
-      const problems = [...checkUndo(before, after, current, result), ...checkEnds(result), ...checkChanges(reply, current, result)];
+      const problems = [...checkUndo(before, after, current, result), ...checkEnds(result), ...checkKeys(result), ...checkChanges(reply, current, result)];
       if (problems.length > 0) return { problems, undone: change, texts };
       if (readClaim(reply) === "saved") count.restored++;
     }

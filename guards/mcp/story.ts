@@ -141,7 +141,7 @@ function propose(random: Random, ledger: Ledger): Operation | null {
   return Object.keys(extras).length > 0 ? { ...nameEnds(child, parent), ...extras } : null;
 }
 
-/** An operation that cannot be right for this project: something that is not there, a name that is taken, or a field that is missing. */
+/** An operation that cannot be right for this project: something that is not there, a name that is taken, or a field that is missing. Some have a field too many, or a key column that can be NULL, of which the description says nothing. */
 function proposeWrong(random: Random, ledger: Ledger): Operation {
   const own = ledger.tables.length > 0 ? random.pick(ledger.tables) : undefined;
   const at = own?.columns.length ? random.pick(own.columns) : undefined;
@@ -181,13 +181,13 @@ export function makeStory(seed: number, start: StartName, isForDatabases: boolea
   const random = createRandom(seed);
   const calls: Operation[][] = [];
   const ledger = STARTS[start]();
-  /** The first operation that the ledger judges as wanted. */
-  const find = (from: Ledger, wanted: string, make: () => Operation | null): Operation | null => {
+  /** The first operation that the ledger judges as one of `wanted`. */
+  const find = (from: Ledger, wanted: readonly string[], make: () => Operation | null): Operation | null => {
     for (let tries = 0; tries < 40; tries++) {
       const operation = make();
       if (!operation) continue;
       const after = from.copy();
-      if (after.applyAll([operation]) === wanted && (!isForDatabases || after.isForDatabases())) return operation;
+      if (wanted.includes(after.applyAll([operation])) && (!isForDatabases || after.isForDatabases())) return operation;
     }
     return null;
   };
@@ -195,13 +195,13 @@ export function makeStory(seed: number, start: StartName, isForDatabases: boolea
     const operations: Operation[] = [];
     const now = ledger.copy();
     for (let length = some(random, 0.2) ? 1 : 1 + random.below(MOST_OPERATIONS - 1); length > 0; length--) {
-      const operation = find(now, "right", () => propose(random, now));
+      const operation = find(now, ["right"], () => propose(random, now));
       if (!operation) continue;
       now.applyAll([operation]);
       operations.push(operation);
     }
     // At times one step does not work, somewhere among the others.
-    const [wanted, make] = some(random, 0.15) ? ["wrong", () => proposeWrong(random, now)] as const : some(random, isForDatabases ? 0 : 0.1) ? ["unclear", () => propose(random, now)] as const : [null];
+    const [wanted, make] = some(random, 0.15) ? [["wrong", "unclear"], () => proposeWrong(random, now)] as const : some(random, isForDatabases ? 0 : 0.1) ? [["unclear"], () => propose(random, now)] as const : [null];
     const other = wanted && find(now, wanted, make);
     if (other) operations.splice(random.below(4) === 0 ? random.below(operations.length + 1) : operations.length, 0, other);
     if (operations.length === 0) continue;
@@ -257,7 +257,7 @@ export async function tell(erd: ErdServer, ai: AI, { start, calls }: Story): Pro
         ledger = next;
         heard.problems.push(...ledger.differ(after.diagram).map((line) => `account: ${line}`), ...ledger.followIds(after.diagram).map((line) => `the same one: ${line}`));
       }
-      heard.problems.push(...checkEnds(after.diagram), ...checkPlaces(before.diagram, after.diagram, operations.some(({ op }) => op === "auto_layout")), ...checkChanges(reply, before.diagram, after.diagram, operations));
+      heard.problems.push(...checkEnds(after.diagram), ...checkKeys(after.diagram), ...checkPlaces(before.diagram, after.diagram, operations.some(({ op }) => op === "auto_layout")), ...checkChanges(reply, before.diagram, after.diagram, operations));
       if (heard.problems.length === 0 && verdict === "right") heard.problems.push(...await checkShown(ai, name, ledger));
     }
     if (heard.problems.length > 0) return heard;
@@ -277,6 +277,11 @@ export function checkEnds({ entities, relations }: Diagram): string[] {
     const holders = cardinality === "1:N" ? [ends[1]] : cardinality === "N:1" ? [ends[0]] : ends;
     return holders.some((column) => column!.isForeignKey) ? [] : ["mark: a column holds a confirmed foreign key without a mark"];
   });
+}
+
+/** Law: in every database a column of a primary key is NOT NULL, whatever an operation has said of it. */
+export function checkKeys({ entities }: Diagram): string[] {
+  return entities.flatMap(({ name, columns }) => columns.filter(({ isPrimaryKey, nullable }) => isPrimaryKey && nullable !== false).map((own) => `key: a column of a primary key can be NULL, ${name}.${own.name}`));
 }
 
 const isOver = (a: Table, b: Table): boolean => {
@@ -305,6 +310,21 @@ function titlesOf({ entities }: Diagram): Map<string, string> {
     counts.set(own.name, count);
     return [own.id, count > 1 ? `${own.name}~${count}` : own.name];
   }));
+}
+
+/** Whether so many tables can hold an end of each relation. With many it can say yes where the right answer is no, because to find that out takes too long. */
+function canStandFor(relations: string[][], count: number): boolean {
+  if (relations.length === 0) return true;
+  // Relations that share no table need one each.
+  const apart = new Set<string>();
+  let least = 0;
+  for (const ends of relations) {
+    if (ends.some((end) => apart.has(end))) continue;
+    for (const end of ends) apart.add(end);
+    least++;
+  }
+  if (least > count) return false;
+  return count > 8 || relations[0].some((end) => canStandFor(relations.filter((ends) => !ends.includes(end)), count - 1));
 }
 
 /**
@@ -337,18 +357,15 @@ export function checkChanges(reply: Reply, before: Diagram, after: Diagram, oper
   expectNames("deleted", said.deleted, deleted);
   const changed = after.entities.filter(isChanged).map(({ id: own }) => titles.get(own)!);
   expectNames("changed", said.changed, changed, [...new Set([...changed, ...[...near].flatMap((own) => (old.has(own) ? titles.get(own) ?? [] : []))])]);
-  const all = new Set(said.changed.names);
-  /** Tables that have changed themselves and are in the part of the list that is cut off. If more are, the others can be any. */
+  // A list that is cut off holds the tables that have changed themselves and are not named. What room is left is for the relations.
   const hidden = missingFrom(said.changed.names, changed);
-  const isNamed = (own: string) => {
-    // A table that is new or gone belongs into a list of its own, and that has been looked at.
-    if (!old.has(own) || !now.has(own)) return true;
-    const title = titles.get(own)!;
-    return all.has(title) || said.changed.more > hidden.length || (said.changed.more > 0 && hidden.includes(title));
-  };
-  for (const { sourceEntityId, targetEntityId } of moved) {
-    if (![sourceEntityId, targetEntityId].some(isNamed)) problems.push("changes: names neither table of a relation that is another one now");
-  }
+  const all = new Set([...said.changed.names, ...said.changed.more > 0 ? hidden : []]);
+  // A table that is new or gone belongs into a list of its own, and that has been looked at.
+  const isNamed = (own: string) => !old.has(own) || !now.has(own) || all.has(titles.get(own)!);
+  const unnamed = moved.map(({ sourceEntityId, targetEntityId }) => [sourceEntityId, targetEntityId]).filter((ends) => !ends.some(isNamed));
+  const room = Math.max(0, said.changed.more - hidden.length);
+  if (unnamed.length > 0 && room === 0) problems.push("changes: names neither table of a relation that is another one now");
+  else if (!canStandFor(unnamed, room)) problems.push("changes: a list that is cut off has no room for the relations that are other ones now");
   if (said.isOnlyPlaces && isSame && after.entities.every(({ id: own, position }) => JSON.stringify(position) === JSON.stringify(old.get(own)!.position))) problems.push("changes: says that something changed, and nothing did");
   if (said.isOnlyPlaces && !isSame) problems.push("changes: says that only places changed, which is not so");
   // Within a longer call the names can change, unless each table has one of its own.
