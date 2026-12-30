@@ -5,6 +5,11 @@ const TRIES = 3;
 /** After so much time one try is as good as three, and quadratic work would take minutes. */
 const ENOUGH_MS = 2000;
 
+/** Between steady work, which is 1, and quadratic work, which is 2: 8 times as long for four times the input. */
+const HALFWAY = 1.5;
+/** Work that is still too short after so many runs is no work. */
+const MOST_RUNS = 100_000;
+
 /** What the comparison needs next: an input of a size, or the time that the work on an input takes. */
 type Step<T> = { size: number } | { input: T };
 type Steps<T, Result> = Generator<Step<T>, Result, T | number>;
@@ -19,21 +24,21 @@ function cpuTimeSince(start: NodeJS.CpuUsage): number {
 }
 
 /** The time for `large` as a multiple of the time for `small`, or nothing if both are too short to say. */
-function* compareTimes<T>(small: T, large: T, limit: number): Steps<T, number | undefined> {
+function* compareTimes<T>(small: T, large: T, limit: number, isAlwaysTimed: boolean): Steps<T, number | undefined> {
   let ratio = Infinity;
   let spent = 0;
   for (let i = 0; i < TRIES && ratio > limit && spent < ENOUGH_MS; i++) {
     const before = Math.min(yield* time(small), yield* time(small), yield* time(small));
     const after = yield* time(large);
-    if (after < LEAST_MS * 4) return undefined;
+    if (!isAlwaysTimed && after < LEAST_MS * 4) return undefined;
     ratio = Math.min(ratio, after / before);
     spent += after;
   }
   return ratio;
 }
 
-/** What is wrong with the growth, or nothing. */
-function* findGrowth<T>(largest: number, smallest: number): Steps<T, string | undefined> {
+/** What is wrong with the growth, or nothing. `isAlwaysTimed` says that also short work has a time. */
+function* findGrowth<T>(largest: number, smallest: number, isAlwaysTimed = false, power = HALFWAY): Steps<T, string | undefined> {
   let size = Math.max(1, Math.ceil(smallest));
   yield* time(yield* make<T>(size));
   while (size * 4 < largest && (yield* time(yield* make<T>(size))) < LEAST_MS) size *= 2;
@@ -41,9 +46,8 @@ function* findGrowth<T>(largest: number, smallest: number): Steps<T, string | un
   if (largest >= size * 8) steps.push([size * 4, Math.min(size * 16, Math.floor(largest))]);
   const slow: string[] = [];
   for (const [small, large] of steps) {
-    // Halfway between steady and quadratic: 8 for four times the input.
-    const limit = (large / small) ** 1.5;
-    const ratio = yield* compareTimes(yield* make<T>(small), yield* make<T>(large), limit);
+    const limit = (large / small) ** power;
+    const ratio = yield* compareTimes(yield* make<T>(small), yield* make<T>(large), limit, isAlwaysTimed);
     if (ratio === undefined || ratio < limit) return undefined;
     slow.push(`${large} takes ${ratio.toFixed(1)} times as long as ${small}`);
   }
@@ -79,18 +83,32 @@ export function expectSteadyGrowth<T>(what: string, make: (size: number) => T, r
   if (next.value) expect.fail(`${what}: ${next.value}`);
 }
 
-/** The same law for work that ends later. Nothing else may run in this process meanwhile, because its time would count too. */
-export async function expectSteadyGrowthOfAsync<T>(what: string, make: (size: number) => T | Promise<T>, run: (input: T) => Promise<unknown>, largest: number, smallest = largest / 256): Promise<void> {
-  const steps = findGrowth<T>(largest, smallest);
-  let next = steps.next();
-  while (!next.done) {
-    const step = next.value;
-    if ("size" in step) next = steps.next(await make(step.size));
-    else {
+/**
+ * The same law for work that ends later. Nothing else may run in this process meanwhile, because its time would
+ * count too. Work that is too short for the clock runs again and again, so there is always a comparison, also for
+ * quadratic work that is short at every size that the app accepts. The first run on an input does not count, because the
+ * app can remember something for the next one, and a small input would have more of those. `prepare` gets the input ready before each
+ * run, and its time does not count. With `smallest` as a quarter of `largest` only the largest inputs are compared.
+ * `power` is for work that is known to lie near the halfway line, where the answer would change from run to run.
+ */
+export async function expectSteadyGrowthOfAsync<T>(
+  what: string, make: (size: number) => T | Promise<T>, run: (input: T) => Promise<unknown>, largest: number, smallest = largest / 256, prepare?: (input: T) => unknown, power = HALFWAY,
+): Promise<void> {
+  const time = async (input: T): Promise<number> => {
+    let spent = 0;
+    await prepare?.(input);
+    await run(input);
+    for (let runs = 1; runs <= MOST_RUNS; runs++) {
+      await prepare?.(input);
       const start = process.cpuUsage();
-      await run(step.input);
-      next = steps.next(cpuTimeSince(start));
+      await run(input);
+      spent += cpuTimeSince(start);
+      if (spent >= LEAST_MS) return spent / runs;
     }
-  }
+    return expect.fail(`${what}: the time of ${MOST_RUNS} runs is too short to compare`);
+  };
+  const steps = findGrowth<T>(largest, smallest, true, power);
+  let next = steps.next();
+  while (!next.done) next = steps.next("size" in next.value ? await make(next.value.size) : await time(next.value.input));
   if (next.value) expect.fail(`${what}: ${next.value}`);
 }
