@@ -539,9 +539,11 @@ const REFERENCE = `-> (?:.+?) \\((?:N:1|1:1|N:M)(?:, ON DELETE ${ACTIONS})?(?:, 
 const COLUMN_REST = new RegExp("^(?<type>.*?)(?<key> PK(?:\\((?<place>\\d+) of \\d+\\))?)?(?<required> NOT NULL)?(?<unique> UNIQUE)?(?<counter> AUTO_INCREMENT)?(?: DEFAULT (?<value>.*?))?" +
   `(?<loose> FK)?(?<references>(?: ${REFERENCE})*)(?: "(?<comment>.*)")?$`);
 
-/** `names` are the columns that the guard knows, for names with a space in them. Else a name ends at the first space. */
+/** The longest of `names` that a line starts with. */
+const startOf = (line: string, names: readonly string[]) => names.filter((name) => line.startsWith(`${name} `)).sort((a, b) => b.length - a.length)[0] as string | undefined;
+
 function readColumn(line: string, names: readonly string[]): ShownColumn {
-  const name = names.filter((candidate) => line.startsWith(`${candidate} `)).sort((a, b) => b.length - a.length)[0] ?? line.split(" ")[0];
+  const name = startOf(line, names) ?? line.split(" ")[0];
   const found = COLUMN_REST.exec(line.slice(name.length + 1))?.groups ?? refuse("a column", line);
   const references = [...found.references.matchAll(new RegExp(REFERENCE, "g"))].map(([text]) => {
     const [, to, details] = /^-> (.*) \((.*?)\)$/.exec(text)!;
@@ -554,7 +556,11 @@ function readColumn(line: string, names: readonly string[]): ShownColumn {
   };
 }
 
-export function readDescription(reply: Reply, columnNames: readonly string[] = []): Description {
+/**
+ * `names` are the tables and columns that the guard knows, for names with a space or a quote in them, which do not show
+ * where they end. The name of another column ends at its first space, and that of another table where a comment can start.
+ */
+export function readDescription(reply: Reply, names: readonly string[] = []): Description {
   expectSuccess(reply, "read_schema", "edit_schema", "undo_last_change", "create_project");
   const description: Description = { tables: [], notShown: NO_NAMES };
   const isRead = reply.tool === "read_schema";
@@ -564,9 +570,11 @@ export function readDescription(reply: Reply, columnNames: readonly string[] = [
       const [, tables, relations] = /": (\d+) tables?, (\d+) relations?$/.exec(text)!;
       description.counts = { tables: Number(tables), relations: Number(relations) };
     } else if (kind === "table") {
-      const [, name, comment, domain, status] = /^## (.*?)(?: "(.*)")? \[(.*?)(?:, (new|existing|modified|deprecated))?\]$/.exec(text) ?? refuse("the head of a table", text);
+      const known = startOf(text.slice(3), names) ?? "";
+      const [, rest, comment, domain, status] = /^(.*?)(?: "(.*)")? \[(.*?)(?:, (new|existing|modified|deprecated))?\]$/s.exec(text.slice(3 + known.length)) ?? refuse("the head of a table", text);
+      const name = known + rest;
       description.tables.push(table = { name, comment, domain, status, columns: [], referrers: NO_NAMES });
-    } else if (kind === "item" && table) table.columns.push(readColumn(text.slice(2), columnNames));
+    } else if (kind === "item" && table) table.columns.push(readColumn(text.slice(2), names));
     else if (kind === "referrers" && table) table.referrers = readNames(text.slice("Referenced by ".length));
     else if (kind === "not shown") description.notShown = readNames(text.slice(text.indexOf(": ") + 2));
     else if (kind === "blank") table = undefined;
