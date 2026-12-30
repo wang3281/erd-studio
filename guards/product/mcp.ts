@@ -462,6 +462,12 @@ const readKey = (line: string) => {
   return { child, parent, text: line };
 };
 
+/** The ends in an import report are in drawing order, also for a hand-drawn 1:N. */
+export function readImportCardinality({ text }: ImportReport["lostRelations"][number]): Cardinality {
+  const match = /  (1:N|N:1|1:1|N:M)(?: |$)/.exec(text);
+  return match ? match[1] as Cardinality : refuse("the cardinality of an import", text);
+}
+
 export function readImport(reply: Reply): ImportReport {
   expectSuccess(reply, "import_sql");
   const claim = readClaim(reply);
