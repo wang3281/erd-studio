@@ -3,7 +3,7 @@
  * user does it: by the roles and names of buttons and fields. If the dialog
  * changes, change it here.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Browser, Page } from "../../client/node_modules/@playwright/test";
 
@@ -47,7 +47,14 @@ export interface PageUser {
 const { chromium } = fromClient("@playwright/test") as { chromium: { executablePath(): string; launch(options: { executablePath?: string }): Promise<Browser> } };
 /** `CHROME_PATH` names another browser than the one that the client's tests install. */
 const executablePath = process.env.CHROME_PATH || undefined;
-export const hasBrowser = existsSync(executablePath ?? chromium.executablePath());
+/**
+ * False where nobody has installed a browser. Where one has to be there, starting the page says what is wrong with it.
+ * It is started to know, because Playwright names the path of the whole browser even if only its headless shell is installed.
+ */
+export const hasBrowser = Boolean(process.env.CI || executablePath) || await chromium.launch({ executablePath }).then(async (browser) => {
+  await browser.close();
+  return true;
+}, () => false);
 
 export async function startPage(): Promise<PageUser> {
   const { createServer } = await import(fromClient.resolve("vite")) as { createServer(options: object): Promise<DevServer> };

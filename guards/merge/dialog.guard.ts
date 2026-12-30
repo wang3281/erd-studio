@@ -25,7 +25,7 @@ const describeRelations = (diagram: Diagram): string[] => {
 };
 
 // Without a browser it is skipped, but not where all guards have to run.
-describe.skipIf(!hasBrowser && !process.env.CI)("the import dialog", () => {
+describe.skipIf(!hasBrowser)("the import dialog", () => {
   let page: PageUser;
   beforeAll(async () => {
     page = await startPage();
