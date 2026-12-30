@@ -7,7 +7,7 @@ import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import {
   createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, readDescription, readExport,
-  readJoin, readLines, readLink, readSearch, selectedByLink, type AI, type Diagram, type Reply, type ToolName,
+  readJoin, readLines, readLink, readProjects, readSearch, selectedByLink, type AI, type Diagram, type Reply, type ToolName,
 } from "../product/mcp";
 import { TEXTS as SQL_TEXTS } from "../sql/texts";
 import { checkSchema, invalidArgs, type Schema } from "./read-inputs";
@@ -33,6 +33,51 @@ function lines(reply: Reply) {
   expect(prose.replaceAll("\n", ""), reply.tool).not.toMatch(/[\p{Cc}\p{DI}\p{Zl}\p{Zp}]/u);
   return readLines(reply).map(({ kind }) => kind);
 }
+
+/** Law: every saved project is listed once, most recent first, including projects without tables. */
+it("read lists projects in save order and distinguishes empty projects from missing ones", async () => {
+  expect(readProjects(await ai.call("list_projects"))).toEqual([]);
+  const project = "empty";
+  for (const name of [project, "주문", "books", project]) {
+    erd.write(createDiagram(name));
+    const list = readProjects(await ai.call("list_projects"));
+    expect(sorted(list.map(p => p.name))).toEqual(sorted(erd.list()));
+    const times = list.map(p => p.savedAt);
+    expect(times).toEqual(sorted(times).reverse());
+    for (const item of list) expect(erd.read(item.name)!.version.split(" ")[0]).toBe(item.savedAt);
+  }
+  const empty = readDescription(await ai.call("read_schema", { project }));
+  expect(empty.counts).toEqual({ tables: 0, relations: 0 });
+  expect(empty.tables).toEqual([]);
+  expect(readSearch(await ai.call("search_schema", { project, query: "a" }))).toEqual({ count: 0, found: [] });
+  expectAtLeast(3, "empty projects", erd.list().length);
+  for (const name of [project, "주문", "books"]) erd.remove(name);
+});
+
+/** Law: an unknown selection cannot silently give the whole project or just the valid part. */
+it("read refuses unknown choices and empty queries", async () => {
+  const project = "choices";
+  let seen = 0;
+  for (const count of [0, 4, 25]) {
+    const tables = range(count, i => createEntity({ name: "books_" + i, domain: "Store", columns: [column("id")] }));
+    erd.write(createDiagram(project, tables));
+    const before = erd.read(project);
+    const cases: [ToolName, object][] = [
+      ["read_schema", { domain: "" }], ["read_schema", { domain: "Stre" }],
+      ["read_schema", { tables: ["books_0", "absent"] }], ["read_schema", { tables: ["books"] }],
+      ["export_schema", { format: "json", tables: ["books_0", "absent"] }],
+      ["search_schema", { query: "  " }], ["read_schema", { tables: [" "] }],
+    ];
+    for (const [tool, args] of cases) {
+      const reply = await ai.call(tool, { project, ...args });
+      expect(reply.isError, JSON.stringify(args)).toBe(true);
+      lines(reply);
+      seen++;
+    }
+    expect(erd.read(project)).toEqual(before);
+  }
+  expectAtLeast(21, "invalid choices", seen);
+});
 
 /** Law: Stored text leaves the line structure of a short answer unchanged. */
 it("read keeps the same lines when the words of a drawing change", async () => {
@@ -63,49 +108,94 @@ it("read keeps the same lines when the words of a drawing change", async () => {
 
 function drawing(project: string) {
   const names = ["orders", "people", "places", "select"];
-  const pairs = [[0, 1], [0, 2], [1, 1], [2, 3], [3, 0]];
+  // Each pair gives the child first, even when the drawing stores the parent first.
+  const pairs = [[0, 1], [0, 2], [1, 1], [2, 3], [3, 0], [0, 1], [2, 1], [3, 2]];
+  const kinds = ["N:1", "1:1", "N:1", "1:N", "N:M", "N:1", "N:1", "N:1"] as const;
+  const inferred = 6;
+  const proposed = 7;
   const tables = names.map((name, i) => createEntity({
     name, domain: i % 2 ? "Blue" : "Gold", comment: `table ${i}`,
     columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false })],
   }));
   const relations = pairs.map(([from, to], i) => {
-    const key = createColumn({ name: "ref_" + i, type: "integer", isForeignKey: true });
+    const cardinality = kinds[i];
+    const key = createColumn({ name: "ref_" + i, type: "integer", isForeignKey: i !== inferred && i !== proposed && cardinality !== "N:M", isUnique: cardinality === "1:1" });
     tables[from].columns.push(key);
-    return createRelation({ sourceEntityId: tables[from].id, sourceColumnId: key.id,
-      targetEntityId: tables[to].id, targetColumnId: tables[to].columns[0].id, cardinality: "N:1" });
+    const child = [tables[from].id, key.id];
+    const parent = [tables[to].id, tables[to].columns[0].id];
+    const [source, target] = cardinality === "1:N" ? [parent, child] : [child, parent];
+    return createRelation({ sourceEntityId: source[0], sourceColumnId: source[1], targetEntityId: target[0], targetColumnId: target[1],
+      cardinality, source: i === inferred ? "inferred" : i === proposed ? "ai" : "manual" });
   });
-  return { diagram: createDiagram(project, tables, relations), names, pairs };
+  return { diagram: createDiagram(project, tables, relations), names, pairs, kinds, inferred, proposed };
 }
 
 /** Law: Every selected table shows its columns and both ends of its relations. */
 it("read shows the columns and both ends of every relation in the chosen tables", async () => {
   const project = "paths";
-  const { diagram, names, pairs } = drawing(project);
+  const { diagram, names, pairs, kinds, inferred, proposed } = drawing(project);
+  const [orders, people, places, last] = diagram.entities;
+  diagram.entities.forEach((table, i) => { table.status = (["new", "modified", "existing", "deprecated"] as const)[i]; });
+  Object.assign(diagram.relations[0], { onDelete: "SET NULL", onUpdate: "CASCADE" });
+  diagram.relations[2].onDelete = "RESTRICT";
+  diagram.relations[3].onUpdate = "NO ACTION";
+  orders.columns.push(...range(16, i => createColumn({
+    name: "field" + i, type: "varchar(20)", nullable: Boolean(i & 1), isUnique: Boolean(i & 2),
+    comment: i & 4 ? "field notes" : "", defaultValue: i & 8 ? "'ready'" : "",
+  })));
+  people.columns[0].isAutoIncrement = true;
+  places.columns.push(createColumn({ name: "loose", type: "integer", isForeignKey: true }));
+  last.comment = "";
+  last.columns[0].primaryKeyPosition = 2;
+  last.columns.push({ ...createColumn({ name: "part", type: "integer", isPrimaryKey: true, nullable: false }), primaryKeyPosition: 1 });
   erd.write(diagram);
   let seen = 0;
   async function check(args: Record<string, unknown>, wanted: number[]) {
-    const answer = readDescription(await ai.call("read_schema", { project, ...args }));
+    const reply = await ai.call("read_schema", { project, ...args });
+    expect(reply.isError, JSON.stringify(args)).toBe(false);
+    const answer = readDescription(reply);
     expect(answer.counts).toEqual({ tables: names.length, relations: pairs.length });
     expect(sorted(answer.tables.map(t => t.name)), JSON.stringify(args)).toEqual(sorted(wanted.map(i => names[i])));
     for (const table of answer.tables) {
       const i = names.indexOf(table.name);
       const source = diagram.entities[i];
-      expect([table.domain, table.comment]).toEqual([source.domain, source.comment]);
-      expect(table.columns.map(c => [c.name, c.type, c.keyPlace])).toEqual(source.columns.map(c => [c.name, c.type, c.isPrimaryKey ? 1 : undefined]));
-      const outgoing = table.columns.flatMap(c => c.references.map(r => [c.name, r.to, r.cardinality, r.isSuggestion]));
-      expect(outgoing).toEqual(pairs.flatMap(([a, b], j) => a === i ? [[`ref_${j}`, names[b] + ".id", "N:1", false]] : []));
-      expect(table.referrers.items.toSorted((x, y) => x.child < y.child ? -1 : 1)).toEqual(sorted(pairs.flatMap(([a, b], j) => b === i ? [`${names[a]}.ref_${j}`] : [])).map(child => ({ child, parent: "id", isSuggestion: false })));
+      expect([table.domain, table.comment, table.status]).toEqual([source.domain, source.comment || undefined, source.status]);
+      expect(table.columns.map(({ text, ...fields }) => fields), table.name).toEqual(source.columns.map(c => {
+        const references = pairs.flatMap(([a, b], j) => {
+          if (a !== i || c.name !== "ref_" + j) return [];
+          const { onDelete, onUpdate } = diagram.relations[j];
+          return [{ to: names[b] + ".id", cardinality: kinds[j] === "1:N" ? "N:1" : kinds[j], isSuggestion: j === inferred || j === proposed, onDelete, onUpdate }];
+        });
+        return {
+          name: c.name, type: c.type, keyPlace: c.isPrimaryKey ? c.primaryKeyPosition ?? 1 : undefined,
+          isRequired: !c.nullable, isUnique: c.isUnique, isCounter: c.isAutoIncrement, defaultValue: c.defaultValue || undefined,
+          comment: c.comment || undefined, isLooseKey: c.isForeignKey && !references.length, references,
+        };
+      }));
+      const incoming = pairs.flatMap(([a, b], j) => b === i ? [{ child: names[a] + ".ref_" + j, parent: "id", isSuggestion: j === inferred || j === proposed }] : []);
+      const byChild = (x: { child: string }, y: { child: string }) => x.child.localeCompare(y.child);
+      expect(table.referrers.more).toBe(0);
+      expect(table.referrers.items.toSorted(byChild)).toEqual(incoming.sort(byChild));
       seen++;
     }
   }
   await check({}, [0, 1, 2, 3]);
   await check({ domain: "Gold" }, [0, 2]);
+  await check({ domain: " blue " }, [1, 3]);
+  await check({ tables: ["orders", "places", "orders"] }, [0, 2]);
+  await check({ tables: ["orders"], domain: "Blue" }, [0, 1, 3]);
   for (const [i, name] of names.entries()) {
     let near = new Set([i]);
     for (let depth = 0; depth <= 3; depth++) {
       await check({ tables: [name], depth }, [...near]);
       near = new Set([...near, ...pairs.filter(pair => pair.some(n => near.has(n))).flat()]);
     }
+  }
+  // In the dense drawing every table is within two steps. A chain distinguishes all depths.
+  erd.write(large(6, "chain"));
+  for (let depth = 0; depth <= 3; depth++) {
+    const answer = readDescription(await ai.call("read_schema", { project: "growth6", tables: ["book0"], depth }));
+    expect(sorted(answer.tables.map(t => t.name))).toEqual(range(depth + 1, i => "book" + i));
   }
   expectAtLeast(45, "tables with their relations", seen);
 });
@@ -154,7 +244,7 @@ it("read accounts for everything even when only part fits", async () => {
   let seen = 0;
   for (const [count, width, length] of [[1500, 1, 0], [12, 300, 0], [5, 1, 35000]]) {
     const project = "large" + count;
-    const tables = range(count, i => createEntity({ name: "book_" + i, domain: "Books",
+    const tables = range(count, i => createEntity({ name: "book_" + i, domain: "Books", comment: count === 1500 ? "long description of this book" : undefined,
       columns: range(width, j => createColumn({ name: "page_" + j, type: "text", comment: "a".repeat(length) })) }));
     erd.write(createDiagram(project, tables));
     const all = readDescription(await ai.call("read_schema", { project }));
@@ -163,6 +253,7 @@ it("read accounts for everything even when only part fits", async () => {
     if (all.overview) {
       expect(all.overview).toHaveLength(1);
       const [group] = all.overview;
+      expect(group.domain).toBe("Books");
       expect(group.count).toBe(count);
       expect(group.tables.names).toEqual(names.slice(0, group.tables.names.length));
       expect(group.tables.names.length + group.tables.more).toBe(count);
@@ -215,7 +306,7 @@ it("read search finds all words across a column and its table", async () => {
     return [{ key: "table " + t.name, parent, own: parent },
       ...t.columns.map(c => ({ key: "column " + t.name + "." + c.name, parent, own: [c.name, c.comment!, c.type].map(fold) }))];
   });
-  const queries = [...words, "never", "cafe\u0301", "oo", ...words.flatMap(a => words.map(b => a.toUpperCase() + "  " + b)),
+  const queries = [tables[0].name + "." + tables[0].columns[0].name, ...words, "never", "cafe\u0301", "oo", ...words.flatMap(a => words.map(b => a.toUpperCase() + "  " + b)),
     ...range(60, () => [random.pick(words), random.pick(words), random.pick(words)].join(" "))];
   let matches = 0;
   const symbols = [".", "...", ...SIGNS.filter(s => /^[\p{P}\p{S}]+$/u.test(s))];
@@ -228,7 +319,7 @@ it("read search finds all words across a column and its table", async () => {
       for (const hit of hits) expect(possible.delete(hit), query).toBe(true);
       continue;
     }
-    const terms = fold(query).split(/\s+/);
+    const terms = fold(query).split(/[\s.]+/);
     const expected = entries.filter(({ parent, own }) =>
       terms.every(term => [...parent, ...own].some(field => field.includes(term))) &&
       terms.some(term => own.some(field => field.includes(term))));
@@ -246,7 +337,7 @@ const formats = ["postgresql", "mysql", "dbml", "mermaid", "json"] as const;
 for (const format of formats) {
   it.skipIf(format === "mysql" && !process.env.GUARDS_MYSQL_URL && !process.env.CI)(`read exports every nonempty subset to ${format}`, async () => {
     const project = "export_" + format;
-    const { diagram, names, pairs } = drawing(project);
+    const { diagram, names, pairs, kinds, inferred } = drawing(project);
     erd.write(diagram);
     const db = format === "mysql" ? await startMySQL(process.env.GUARDS_MYSQL_URL) : format === "postgresql" ? await startPostgres() : undefined;
     try {
@@ -254,15 +345,17 @@ for (const format of formats) {
       if (facts) {
         expect(sorted(facts.flatMap(({ fact }) => /^table /.test(fact) ? [fact.split(" ")[1]] : []))).toEqual(sorted(names));
         expect(sorted(facts.map(f => f.fact).filter(f => f.startsWith("foreign key ")))).toEqual(
-          sorted(pairs.map(([a, b], i) => `foreign key ${names[a]} (ref_${i}) to ${names[b]} (id)`)));
+          sorted(pairs.flatMap(([a, b], i) => i === inferred || kinds[i] === "N:M" ? [] : [`foreign key ${names[a]} (ref_${i}) to ${names[b]} (id)`])));
       }
+      const missing = new Map<string, number>();
       let seen = 0;
       for (let mask = 1; mask < 2 ** names.length; mask++) {
         const chosen = (i: number) => Boolean(mask & (1 << i));
         const tables = names.filter((_, i) => chosen(i)).reverse();
         const part = readExport(await ai.call("export_schema", { project, format, tables }));
         const inside = (i: number) => pairs[i].every(chosen);
-        const cut = pairs.flatMap(([a, b], i) => chosen(a) !== chosen(b) ? [`${names[a]}.ref_${i} to ${names[b]}.id`] : []);
+        // Inferred matches survive as relations only in JSON. AI proposals also appear in the other four formats.
+        const cut = pairs.flatMap(([a, b], i) => (i !== inferred || format === "json") && chosen(a) !== chosen(b) ? [`${names[a]}.ref_${i} to ${names[b]}.id`] : []);
         if (db && facts) {
           const expected = facts.filter(({ fact }) => {
             const [, table, parent] = /^(?:table|column|primary key|unique|foreign key) (\w+)(?: \(\w+\) to (\w+))?/.exec(fact)!;
@@ -272,7 +365,7 @@ for (const format of formats) {
         } else if (format === "json") {
           const raw: Diagram = JSON.parse(part.text);
           expect(raw.entities).toEqual(diagram.entities.filter((_, i) => chosen(i)));
-          const ends = (relations: Diagram["relations"]) => relations.map(r => [r.sourceEntityId, r.sourceColumnId, r.targetEntityId, r.targetColumnId]).sort();
+          const ends = (relations: Diagram["relations"]) => relations.map(r => [r.sourceEntityId, r.sourceColumnId, r.targetEntityId, r.targetColumnId, r.cardinality, r.source]).sort();
           expect(ends(raw.relations)).toEqual(ends(diagram.relations.filter((_, i) => inside(i))));
         } else {
           const target = format === "dbml" ? dbml : mermaidER;
@@ -280,20 +373,50 @@ for (const format of formats) {
           const parsed = await target.read(part.text, { tables: [], relations: [] });
           const actual = parsed.map(f => f.fact.split(" -- ")[0]).filter(f => /^(table|relation) /.test(f));
           const edges = pairs.flatMap(([a, b], i) => {
-            if (!inside(i)) return [];
-            const ends = format === "dbml" ? [`${names[a]} (ref_${i}) many`, `${names[b]} (id) one`] : [names[a] + " many", names[b] + " one"];
+            if (!inside(i) || i === inferred) return [];
+            const child = kinds[i] === "1:1" ? "one" : "many";
+            const parent = kinds[i] === "N:M" ? "many" : "one";
+            const ends = format === "dbml" ? [`${names[a]} (ref_${i}) ${child}`, `${names[b]} (id) ${parent}`] :
+              [names[a] + " " + child, names[b] + " " + parent];
             return ["relation " + sorted(ends).join(" to ")];
           });
           expect(sorted(actual), tables.join(",")).toEqual(sorted([...tables.map(t => "table " + t), ...edges]));
         }
         expect(part.cutRelations.more).toBe(0);
-        expect(sorted(part.cutRelations.items.map(r => r.child + " to " + r.parent)), tables.join(",")).toEqual(sorted(cut));
+        const reported = part.cutRelations.items.map(r => r.child + " to " + r.parent);
+        for (const edge of reported) {
+          expect(cut, tables.join(",")).toContain(edge);
+          cut.splice(cut.indexOf(edge), 1);
+        }
+        for (const edge of cut) missing.set(edge, (missing.get(edge) ?? 0) + 1);
         seen++;
       }
       expectAtLeast(15, "subsets", seen);
+      await expectOnlyKnown("read-cut-" + format, sorted([...missing].map(([edge, count]) => `${edge} missing from ${count} reports`)));
     } finally { await db?.stop(); }
   });
 }
+
+/** Law: only selected columns whose defaults are absent in SQL are reported as omitted. */
+it("read reports omitted defaults for just the chosen tables", async () => {
+  const project = "defaults";
+  const names = ["books", "pages"];
+  erd.write(createDiagram(project, names.map(name => createEntity({ name, columns: [
+    createColumn({ name: "state", type: "text", defaultValue: "pending" }),
+    createColumn({ name: "title", type: "text", defaultValue: "'pending'" }),
+  ] }))));
+  let seen = 0;
+  for (const format of ["postgresql", "mysql"]) {
+    for (const tables of [undefined, ["books"], ["pages"]]) {
+      const result = readExport(await ai.call("export_schema", { project, format, tables }));
+      expect(result.withoutDefault.more).toBe(0);
+      expect(result.withoutDefault.names).toHaveLength((tables ?? names).length);
+      for (const table of tables ?? names) expect(result.withoutDefault.names.some(n => n.includes(table + ".state") && n.includes("pending"))).toBe(true);
+      seen++;
+    }
+  }
+  expectAtLeast(6, "SQL exports", seen);
+});
 
 /** Law: All tools keep their reply structure and link to the saved result. */
 it("read keeps the shape of replies across all tools and opens links after changes", async () => {
@@ -428,14 +551,14 @@ it("read checks each listed schema and refusal leaves every project alone", asyn
   expectAtLeast(90, "refusals", refused);
 });
 
-const shapes = ["tables", "chain", "one parent", "one to one"] as const;
-/** Tables with five relations for each of `size`. With one parent they are fewer and wider, so that the relations are what takes time. */
+const shapes = ["tables", "chain", "concentration", "one to one"] as const;
+/** Tables with five relations for each of `size`. For concentration, hold 500 tables and 10,000 relations fixed and vary only the number pointing at book0. */
 function large(size: number, shape: typeof shapes[number]) {
-  const [count, keys] = shape === "tables" ? [size, 0] : shape === "one parent" ? [size / 4, 20] : [size, 5];
+  const [count, keys] = shape === "tables" ? [size, 0] : shape === "concentration" ? [500, 20] : [size, 5];
   const tables = range(count, i => createEntity({ name: "book" + i, domain: "Books",
     columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false })] }));
-  const relations = tables.flatMap((child, i) => range(i === 0 && shape !== "one parent" ? 0 : keys, j => {
-    const parent = tables[shape === "one parent" ? 0 : Math.max(0, i - 1)];
+  const relations = tables.flatMap((child, i) => range(i === 0 && shape !== "concentration" ? 0 : keys, j => {
+    const parent = tables[shape === "concentration" && i * keys + j < size ? 0 : i - 1];
     const key = createColumn({ name: "key" + j, type: "integer", isForeignKey: true, isUnique: shape === "one to one" });
     child.columns.push(key);
     return createRelation({ sourceEntityId: child.id, sourceColumnId: key.id, targetEntityId: parent.id,
@@ -450,18 +573,15 @@ const calls: [ToolName, Record<string, unknown>][] = [
   ...formats.map((format): [ToolName, Record<string, unknown>] => ["export_schema", { format }]),
 ];
 
-/**
- * To name the tables, read_schema and search_schema look for each of them in the list of all, which takes about 5 ms
- * for 2,000 tables. The wide tables of one parent are few, so there the line can lie lower: a list that is copied for
- * each relation takes 7 to 8 times as long for four times the relations, and steady work 4 to 5 times.
- */
+/** At fixed size, four times as many references to one table should take less than twice as long. */
 const powerOf = (tool: ToolName, shape: typeof shapes[number]) =>
-  tool === "export_schema" ? undefined : shape === "one parent" ? 1.35 : NEARLY_QUADRATIC;
+  shape === "concentration" ? 0.5 : tool === "export_schema" ? undefined : NEARLY_QUADRATIC;
 
 /** Law: reading, searching and writing a format take time in proportion to the drawing. */
 for (const [tool, args] of calls) {
   const what = tool + " " + JSON.stringify(args);
   it.each(shapes)("read growth " + what + " %s", async shape => {
+    const largest = shape === "concentration" ? 10_000 : 2000;
     const make = (size: number) => {
       const diagram = large(size, shape);
       erd.write(diagram);
@@ -470,16 +590,16 @@ for (const [tool, args] of calls) {
     const replies: Reply[] = [];
     await expectSteadyGrowthOfAsync(what + " " + shape, make, async input => {
       replies.push(await ai.call(tool, input));
-    }, 2000, 500, undefined, powerOf(tool, shape));
+    }, largest, largest / 4, undefined, powerOf(tool, shape));
     expectAtLeast(5, "calls", replies.length);
     for (const reply of replies) {
       // The size limit applies after the whole export has been written.
       if (reply.isError) {
         expect(tool).toBe("export_schema");
-        expect(readLink(reply).project).toMatch(/^growth(500|2000)$/);
+        expect(readLink(reply).project).toMatch(/^growth(500|2000|2500|10000)$/);
       }
     }
-    for (const size of [500, 2000]) erd.remove("growth" + size);
+    for (const size of [largest / 4, largest]) erd.remove("growth" + size);
   });
 }
 

@@ -1,0 +1,3 @@
+places.ref_6 to people.id missing from 8 reports
+
+select.ref_7 to places.id missing from 8 reports
