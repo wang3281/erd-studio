@@ -1,0 +1,393 @@
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { NAMES, SIGNS, TEXTS } from "../export/drawings";
+import { compare, startMySQL, startPostgres } from "../lib/judges";
+import { expectAtLeast, expectOnlyKnown } from "../lib/known";
+import { createRandom } from "../lib/random";
+import {
+  createColumn, createDiagram, createEntity, createRelation, ErdServer, readDescription, readExport,
+  readLines, readLink, readSearch, selectedByLink, type AI, type Reply, type ToolName,
+} from "../product/mcp";
+import { TEXTS as SQL_TEXTS } from "../sql/texts";
+import { checkSchema, invalidArgs, type Schema } from "./read-inputs";
+
+let erd: ErdServer;
+let ai: AI;
+beforeAll(async () => {
+  erd = await ErdServer.start();
+  ai = await erd.connect();
+});
+afterAll(() => erd.stop());
+
+const range = <T>(length: number, make: (i: number) => T) => Array.from({ length }, (_, i) => make(i));
+const column = (name: string) => createColumn({ name, type: "integer" });
+const sorted = (items: string[]) => items.toSorted();
+
+function lines(reply: Reply) {
+  expect(reply.text.replaceAll("\n", ""), reply.tool).not.toMatch(/[\p{Cc}\p{DI}\p{Zl}\p{Zp}]/u);
+  return readLines(reply).map(({ kind }) => kind);
+}
+
+it("read keeps the same lines when the words of a drawing change", async () => {
+  const characters = [0x200b, 0x200c, 0x200d, 0x2060, ...range(5, i => 0x202a + i), ...range(4, i => 0x2066 + i)];
+  const texts = [...new Set([...NAMES, ...SIGNS, ...TEXTS, ...SQL_TEXTS, ...characters.map(n => String.fromCodePoint(n))])];
+  const project = "words";
+  async function show(words: string[]) {
+    erd.write(createDiagram(project, words.map((word, i) => {
+      const value = `word${i} ${word} end`;
+      return createEntity({ name: value, domain: "Books", comment: value,
+        columns: [createColumn({ name: value, type: value, defaultValue: value, comment: value })] });
+    })));
+    const replies = [
+      await ai.call("read_schema", { project, domain: "Books" }),
+      await ai.call("search_schema", { project, query: "word" }),
+      await ai.call("read_schema", { project, tables: ["absent"] }),
+    ];
+    expect(replies.map(r => r.isError)).toEqual([false, false, true]);
+    return replies.map(lines);
+  }
+  const short = texts.filter(t => t.length <= 500);
+  for (let i = 0; i < short.length; i += 8) {
+    const batch = short.slice(i, i + 8);
+    expect(await show(batch), JSON.stringify(batch)).toEqual(await show(batch.map(() => "plain")));
+  }
+  expectAtLeast(1000, "different texts", short.length);
+});
+
+function drawing(project: string) {
+  const names = ["orders", "people", "places", "select"];
+  const pairs = [[0, 1], [0, 2], [1, 1], [2, 3], [3, 0]];
+  const tables = names.map((name, i) => createEntity({
+    name, domain: i % 2 ? "Blue" : "Gold", comment: `table ${i}`,
+    columns: [createColumn({ name: "id", type: "integer", isPrimaryKey: true, nullable: false })],
+  }));
+  const relations = pairs.map(([from, to], i) => {
+    const key = createColumn({ name: "ref_" + i, type: "integer", isForeignKey: true });
+    tables[from].columns.push(key);
+    return createRelation({ sourceEntityId: tables[from].id, sourceColumnId: key.id,
+      targetEntityId: tables[to].id, targetColumnId: tables[to].columns[0].id, cardinality: "N:1" });
+  });
+  return { diagram: createDiagram(project, tables, relations), names, pairs };
+}
+
+it("read shows the columns and both ends of every relation in the chosen tables", async () => {
+  const project = "paths";
+  const { diagram, names, pairs } = drawing(project);
+  erd.write(diagram);
+  let seen = 0;
+  async function check(args: Record<string, unknown>, wanted: number[]) {
+    const answer = readDescription(await ai.call("read_schema", { project, ...args }));
+    expect(answer.counts).toEqual({ tables: names.length, relations: pairs.length });
+    expect(sorted(answer.tables.map(t => t.name)), JSON.stringify(args)).toEqual(sorted(wanted.map(i => names[i])));
+    for (const table of answer.tables) {
+      const i = names.indexOf(table.name);
+      const source = diagram.entities[i];
+      expect([table.domain, table.comment]).toEqual([source.domain, source.comment]);
+      expect(table.columns.map(c => [c.name, c.type, c.keyPlace])).toEqual(source.columns.map(c => [c.name, c.type, c.isPrimaryKey ? 1 : undefined]));
+      const outgoing = table.columns.flatMap(c => c.references.map(r => [c.name, r.to, r.cardinality, r.isSuggestion]));
+      expect(outgoing).toEqual(pairs.flatMap(([a, b], j) => a === i ? [[`ref_${j}`, names[b] + ".id", "N:1", false]] : []));
+      expect(sorted(table.referrers.names)).toEqual(sorted(pairs.flatMap(([a, b], j) => b === i ? [`${names[a]}.ref_${j} -> id`] : [])));
+      seen++;
+    }
+  }
+  await check({}, [0, 1, 2, 3]);
+  await check({ domain: "Gold" }, [0, 2]);
+  for (const [i, name] of names.entries()) {
+    let near = new Set([i]);
+    for (let depth = 0; depth <= 3; depth++) {
+      await check({ tables: [name], depth }, [...near]);
+      near = new Set([...near, ...pairs.filter(pair => pair.some(n => near.has(n))).flat()]);
+    }
+  }
+  expectAtLeast(45, "tables with their relations", seen);
+});
+
+it("read names lead back to the same table in the tool and in the app", async () => {
+  const project = "판매 books";
+  const faults = new Map<string, string>();
+  let opened = 0;
+  const names = [...new Set(['say "hi"', "x".repeat(256), "x".repeat(257), ...NAMES.filter(n => n.trim())])];
+  const groups = [["twins", "twins", "twins"], ["a", "a", "a~2"], ...range(Math.ceil(names.length / 10), i => names.slice(i * 10, i * 10 + 10))];
+  for (const group of groups) {
+    const diagram = createDiagram(project, group.map((name, i) => createEntity({ name, domain: "Books", columns: [column("mark" + i)] })));
+    erd.write(diagram);
+    const all = readDescription(await ai.call("read_schema", { project }), group);
+    expect(all.tables).toHaveLength(group.length);
+    expect(sorted(all.tables.flatMap(t => t.columns.map(c => c.name)))).toEqual(sorted(group.map((_, i) => "mark" + i)));
+    for (const table of all.tables) {
+      const mark = table.columns[0].name;
+      const original = diagram.entities.find(t => t.columns[0].name === mark)!;
+      const reply = await ai.call("read_schema", { project, tables: [table.name] });
+      const reason = original.name !== original.name.trim() ? "outer spaces" :
+        /\p{DI}/u.test(original.name) ? "invisible character" : original.name !== table.name ? "numbered name" : "literal name";
+      const note = (what: string) => {
+        const key = what + ", " + (original.name.length > 128 ? "long name" : reason);
+        if (original.name.length > 128) {
+          if (!faults.has(key)) faults.set(key, `${key}: ${original.name.length} characters`);
+          return;
+        }
+        if (!faults.has(key)) faults.set(key, `${key}: ${JSON.stringify(original.name).replace(/\p{DI}/gu, c => "\\u" + c.charCodeAt(0).toString(16))} shown as ${JSON.stringify(table.name)} (${mark})`);
+      };
+      if (reply.isError) { note("refused"); continue; }
+      const result = readDescription(reply, group);
+      if (result.tables.length !== 1 || result.tables[0].columns[0]?.name !== mark) note("wrong table");
+      const link = readLink(reply);
+      expect(link.origin).toBe(erd.origin);
+      const selected = selectedByLink(link.search, diagram);
+      expect(selected.project).toBe(project);
+      if (selected.id !== original.id) note("wrong link");
+      opened++;
+    }
+  }
+  expectAtLeast(120, "links opened", opened);
+  await expectOnlyKnown("read-names", [...faults.values()]);
+});
+
+it("read accounts for everything even when only part fits", async () => {
+  let seen = 0;
+  for (const [count, width, length] of [[1500, 1, 0], [12, 300, 0], [5, 1, 35000]]) {
+    const project = "large" + count;
+    const tables = range(count, i => createEntity({ name: "book_" + i, domain: "Books",
+      columns: range(width, j => createColumn({ name: "page_" + j, type: "text", comment: "a".repeat(length) })) }));
+    erd.write(createDiagram(project, tables));
+    const all = readDescription(await ai.call("read_schema", { project }));
+    expect(all.counts).toEqual({ tables: count, relations: 0 });
+    const names = tables.map(t => t.name);
+    if (all.overview) {
+      expect(all.overview).toHaveLength(1);
+      const [group] = all.overview;
+      expect(group.count).toBe(count);
+      expect(group.tables.names).toEqual(names.slice(0, group.tables.names.length));
+      expect(group.tables.names.length + group.tables.more).toBe(count);
+    } else expect(all.tables.map(t => t.name)).toEqual(names);
+    for (const args of [{ domain: "Books" }, { tables: names.slice(-100) }]) {
+      const part = readDescription(await ai.call("read_schema", { project, ...args }));
+      const wanted = args.tables ?? names;
+      const shown = [...part.tables.map(t => t.name), ...part.notShown.names];
+      expect(shown).toEqual(wanted.slice(0, shown.length));
+      expect(shown.length + part.notShown.more).toBe(wanted.length);
+      expectAtLeast(1, "whole tables", part.tables.length);
+      for (const table of part.tables) {
+        expect(table.columns.map(c => c.name)).toEqual(tables[0].columns.map(c => c.name));
+        if (length) expect(table.columns[0].comment).toHaveLength(length);
+        seen += table.columns.length;
+      }
+    }
+    const result = readSearch(await ai.call("search_schema", { project, query: "page" }));
+    expect(result.count).toBe(count * width);
+    const possible = new Set(tables.flatMap(t => t.columns.map(c => t.name + "." + c.name)));
+    expectAtLeast(1, "search hits", result.found.length);
+    for (const hit of result.found) expect(possible.delete(hit.name)).toBe(true);
+    erd.remove(project);
+  }
+  const project = "many references";
+  const parent = createEntity({ name: "parent", columns: [column("id")] });
+  const children = range(200, i => createEntity({ name: "child_" + i, columns: [column("ref")] }));
+  const relations = children.map(child => createRelation({ sourceEntityId: child.id, sourceColumnId: child.columns[0].id,
+    targetEntityId: parent.id, targetColumnId: parent.columns[0].id, cardinality: "N:1" }));
+  erd.write(createDiagram(project, [parent, ...children], relations));
+  const { referrers } = readDescription(await ai.call("read_schema", { project, tables: ["parent"] })).tables[0];
+  expect(referrers.names.length + referrers.more).toBe(children.length);
+  expect(referrers.names).toEqual(children.slice(0, referrers.names.length).map(t => t.name + ".ref -> id"));
+  expectAtLeast(1000, "columns read", seen);
+});
+
+it("read search finds all words across a column and its table", async () => {
+  const project = "catalogue";
+  const random = createRandom(903);
+  const words = ["Blue", "green", "BOOK", "order", "주문", "상태", "Café", "date", "text", "int"];
+  const tables = range(18, i => createEntity({
+    name: random.pick(words) + "_" + i, comment: random.pick(words),
+    columns: range(5, j => createColumn({ name: random.pick(words) + "_" + j, comment: random.pick(words), type: random.pick(["integer", "text", "date"]) })),
+  }));
+  erd.write(createDiagram(project, tables));
+  const fold = (s: string) => s.normalize("NFC").toLowerCase();
+  const entries = tables.flatMap(t => {
+    const parent = [t.name, t.comment!].map(fold);
+    return [{ key: "table " + t.name, parent, own: parent },
+      ...t.columns.map(c => ({ key: "column " + t.name + "." + c.name, parent, own: [c.name, c.comment!, c.type].map(fold) }))];
+  });
+  const queries = [...words, "never", "cafe\u0301", "oo", ...words.flatMap(a => words.map(b => a.toUpperCase() + "  " + b)),
+    ...range(60, () => [random.pick(words), random.pick(words), random.pick(words)].join(" "))];
+  let matches = 0;
+  const symbols = [".", "...", ...SIGNS.filter(s => /^[\p{P}\p{S}]+$/u.test(s))];
+  for (const query of [...queries, ...symbols]) {
+    const result = readSearch(await ai.call("search_schema", { project, query }));
+    const hits = result.found.map(hit => hit.kind + " " + hit.name);
+    expect(hits, query).toHaveLength(result.count);
+    if (!/\p{L}/u.test(query)) {
+      const possible = new Set(entries.map(e => e.key));
+      for (const hit of hits) expect(possible.delete(hit), query).toBe(true);
+      continue;
+    }
+    const terms = fold(query).split(/\s+/);
+    const expected = entries.filter(({ parent, own }) =>
+      terms.every(term => [...parent, ...own].some(field => field.includes(term))) &&
+      terms.some(term => own.some(field => field.includes(term))));
+    expect(sorted(hits), query).toEqual(sorted(expected.map(e => e.key)));
+    matches += hits.length;
+  }
+  expectAtLeast(30, "queries with only signs", symbols.length);
+  expectAtLeast(170, "queries with words", queries.length);
+  expectAtLeast(500, "matches", matches);
+});
+
+for (const format of ["postgresql", "mysql"] as const) {
+  it.skipIf(format === "mysql" && !process.env.GUARDS_MYSQL_URL && !process.env.CI)(`read exports every nonempty subset to ${format}`, async () => {
+    const project = "export_" + format;
+    const { diagram, names, pairs } = drawing(project);
+    erd.write(diagram);
+    const db = format === "mysql" ? await startMySQL(process.env.GUARDS_MYSQL_URL!) : await startPostgres();
+    try {
+      const full = readExport(await ai.call("export_schema", { project, format }));
+      const facts = await db.describe(full.text);
+      expect(facts.filter(f => f.fact.startsWith("foreign key "))).toHaveLength(pairs.length);
+      expect(facts.filter(f => f.fact.startsWith("table "))).toHaveLength(names.length);
+      let seen = 0;
+      for (let mask = 1; mask < 2 ** names.length; mask++) {
+        const tables = names.filter((_, i) => mask & (1 << i)).reverse();
+        const part = readExport(await ai.call("export_schema", { project, format, tables }));
+        const cut: string[] = [];
+        const expected = facts.filter(({ fact }) => {
+          const [, table, col, parent, key] = /^(?:table|column|primary key|unique|foreign key) (\w+)(?: \((\w+)\) to (\w+) \((\w+)\))?/.exec(fact)!;
+          const inside = tables.includes(table);
+          if (parent && inside !== tables.includes(parent)) cut.push(`${table}.${col} -> ${parent}.${key}`);
+          return inside && (!parent || tables.includes(parent));
+        });
+        expect(compare(expected, await db.describe(part.text)), tables.join(",")).toEqual([]);
+        expect(part.cutRelations.more).toBe(0);
+        expect(sorted(part.cutRelations.names), tables.join(",")).toEqual(sorted(cut));
+        seen++;
+      }
+      expectAtLeast(15, "subsets", seen);
+    } finally { await db.stop(); }
+  });
+}
+
+it("read keeps the shape of replies across all tools and opens links after changes", async () => {
+  const project = "Books";
+  const name = "New books";
+  async function run(word: string) {
+    const { diagram } = drawing(project);
+    diagram.entities[0].comment = word;
+    diagram.entities[0].columns[0].comment = word;
+    erd.write(diagram);
+    const replies: ReturnType<typeof lines>[] = [];
+    const call = async (tool: ToolName, args: Record<string, unknown>, focus?: string) => {
+      const error = await ai.call(tool, { ...args, unlisted: word });
+      expect(error.isError, tool).toBe(true);
+      replies.push(lines(error));
+      const reply = await ai.call(tool, args);
+      expect(reply.isError, reply.text).toBe(false);
+      replies.push(lines(reply));
+      if (focus !== undefined) {
+        const link = readLink(reply);
+        const saved = erd.read(tool === "create_project" ? name : project)!.diagram;
+        expect(link.origin).toBe(erd.origin);
+        expect(selectedByLink(link.search, saved)).toEqual({ project: saved.name, id: focus ? saved.entities.find(t => t.name === focus)!.id : undefined });
+      }
+    };
+    const sql = `CREATE TABLE extra (id integer); COMMENT ON TABLE extra IS '${word}'`;
+    await call("create_project", { name, sql }, "");
+    await call("list_projects", {});
+    await call("read_schema", { project, tables: ["orders"] }, "orders");
+    await call("search_schema", { project, query: "orders" });
+    await call("find_join_path", { project, from: "orders", to: "people" });
+    await call("export_schema", { project, format: "json" });
+    await call("edit_schema", { project, operations: [{ op: "update_table", table: "orders", comment: "new " + word }] }, "orders");
+    await call("undo_last_change", { project }, "orders");
+    await call("import_sql", { project, sql }, "");
+    erd.remove(name);
+    return replies;
+  }
+  const plain = await run("plain");
+  for (const word of ["주문 내역", "café", "a+b", "😀", "two words"]) expect(await run(word), word).toEqual(plain);
+  expectAtLeast(18, "answers and errors", plain.length);
+});
+
+/** Law: what others have written into a project or into SQL stays inside its line, whatever the AI asks about it. */
+it("read keeps the words of others inside their lines in all answers and errors", async () => {
+  const quoted = (text: string) => `"${text.replaceAll('"', '""')}"`;
+  let seen = 0;
+  async function run(word: string): Promise<[string, string][]> {
+    const [parent, child, other] = [word + " a", word + " b", "free"];
+    const make = (name: string, column: string, type: string) => createEntity({
+      name, domain: "Books", comment: word, columns: [createColumn({ name: column, type, comment: word, defaultValue: word })],
+    });
+    const tables = [make(parent, word, "integer"), make(child, word, word), make(other, "id", "integer")];
+    const join = (a: number, b: number, source: "manual" | "inferred") => createRelation({
+      sourceEntityId: tables[a].id, sourceColumnId: tables[a].columns[0].id, targetEntityId: tables[b].id, targetColumnId: tables[b].columns[0].id, cardinality: "N:1", source,
+    });
+    const made = createDiagram("lines", tables, [join(1, 0, "manual"), join(2, 0, "inferred")]);
+    const edit = (...operations: object[]): [ToolName, object] => ["edit_schema", { operations }];
+    const sql = (text: string, more = {}): [ToolName, object] => ["import_sql", { sql: text, ...more }];
+    const calls: [ToolName, object][] = [
+      ["read_schema", {}], ["read_schema", { tables: [parent] }], ["read_schema", { tables: ["absent"] }], ["read_schema", { domain: "absent" }],
+      ["search_schema", { query: "word" }], ["find_join_path", { from: parent, to: child }], ["find_join_path", { from: other, to: child }],
+      ...["postgresql", "mysql", "dbml", "mermaid"].map((format): [ToolName, object] => ["export_schema", { format }]),
+      ["export_schema", { format: "postgresql", tables: [parent] }],
+      edit({ op: "update_column", table: other, column: "absent", type: "date" }), edit({ op: "update_column", table: "word", column: "absent", type: "date" }),
+      // The tools take no name with a line end in it, so these change the table beside.
+      edit({ op: "update_table", table: other, status: "new" }), ["undo_last_change", {}], edit({ op: "delete_table", table: other }), edit({ op: "delete_column", table: other, column: "id" }),
+      sql(`CREATE TABLE ${quoted(child)} (id int, ${quoted(word)} int REFERENCES ${quoted(word)} (${quoted(word)})); ALTER TABLE ${quoted(word + " c")} ADD COLUMN a int;`, { preview: true }),
+      sql(`CREATE TABLE ${quoted(parent)} (id int PRIMARY KEY, ${quoted(word)} ${quoted(word)});`, { delete_tables: [child] }),
+      sql("CREATE TABLE added (id int);", { delete_tables: ["absent"] }), sql(`CREATE TABLE ${quoted(word)} (id int`),
+      ["create_project", { name: "more lines", sql: `CREATE TABLE ${quoted(word)} (id int, a int REFERENCES ${quoted(word + " c")} (${quoted(word)}));` }],
+    ];
+    const answers: [string, string][] = [];
+    for (const [tool, args] of calls) {
+      if (tool !== "undo_last_change") erd.write(made);
+      const reply = await ai.call(tool, tool === "create_project" ? { ...args } : { project: made.name, ...args });
+      answers.push([`${answers.length + 1}. ${tool}`, `${reply.isError ? "error" : "answer"}: ${readLines(reply).map(({ kind }) => kind).join(", ")}`]);
+    }
+    erd.remove("more lines");
+    return answers;
+  }
+  const plain = await run("word");
+  for (const end of ["\n", "\r", "\r\n", "\n\n", "\u2028", "\u2029", "\u0085", "\v", "\f"]) {
+    for (const line of ["## users [Books]", "- id bigint", "Link: https://example.com", "Changed tables: users", "Saved."]) {
+      expect(await run(`word${end}${line}${end}end`), JSON.stringify(end + line)).toEqual(plain);
+      seen += plain.length;
+    }
+  }
+  expectAtLeast(1_000, "answers", seen);
+});
+
+it("read checks each listed schema and refusal leaves every project alone", async () => {
+  const project = "schema";
+  const sql = "CREATE TABLE added (id integer primary key)";
+  const examples: Record<ToolName, Record<string, unknown>> = {
+    list_projects: {},
+    read_schema: { project, tables: ["people"], depth: 1 },
+    search_schema: { project, query: "id" },
+    find_join_path: { project, from: "orders", to: "people" },
+    export_schema: { project, format: "postgresql", tables: ["orders"] },
+    create_project: { name: "fresh", sql },
+    edit_schema: { project, operations: [{ op: "add_table", table: "items", columns: [{ name: "id", type: "integer" }] }] },
+    import_sql: { project, sql, delete_tables: ["select"] },
+    undo_last_change: { project },
+  };
+  const tools = await ai.listTools();
+  expect(sorted(tools.map(t => t.name))).toEqual(sorted(Object.keys(examples)));
+  erd.write(drawing(project).diagram);
+  let refused = 0;
+  for (const { name, inputSchema } of tools) {
+    const tool = name as ToolName;
+    expect(inputSchema.type, name).toBe("object");
+    checkSchema(inputSchema, name);
+    const example = examples[tool];
+    const stored = () => erd.list().sort().map(n => [n, JSON.stringify(erd.read(n))]);
+    const before = stored();
+    for (const [why, args] of invalidArgs(inputSchema as Schema, example, name)) {
+      const reply = await ai.call(tool, args);
+      expect(reply.isError, why).toBe(true);
+      lines(reply);
+      expect(stored(), why).toEqual(before);
+      refused++;
+    }
+    const control = await ai.call(tool, example);
+    expect(control.isError, control.text).toBe(false);
+    lines(control);
+  }
+  expectAtLeast(9, "tools", tools.length);
+  expectAtLeast(90, "refusals", refused);
+});

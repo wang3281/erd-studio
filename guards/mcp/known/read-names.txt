@@ -1,0 +1,9 @@
+wrong table, numbered name: "a" shown as "a~2" (mark1)
+
+wrong link, numbered name: "a" shown as "a~2" (mark1)
+
+wrong link, long name: 257 characters
+
+refused, outer spaces: " ab" shown as "ab" (mark4)
+
+refused, invisible character: "a\u200bb" shown as "ab" (mark2)

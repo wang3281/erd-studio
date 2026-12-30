@@ -9,8 +9,11 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { recalcEntityDimensions } from "../../client/src/canvas/measure";
 import { mergeChanges } from "../../client/src/core/merge/threeWay";
+import { resolveDomains } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation, createSchema } from "../../client/src/core/model/factory";
 import type { Cardinality, Column, Entity, ERDSchema, ReferentialAction, Relation } from "../../client/src/core/model/types";
+import { parseSharedView } from "../../client/src/core/share/viewUrl";
+import { applySharedView } from "../../client/src/diagram/sharedView";
 import { ErdApi } from "../../mcp/src/api";
 import { createMcpServer } from "../../mcp/src/tools";
 import { hashSessionToken } from "../../server/src/auth";
@@ -595,6 +598,13 @@ export function readLink({ text }: Reply): Link {
   return { url, origin, search, project: searchParams.get("project"), table: searchParams.get("focus") };
 }
 
+/** Which table the app selects when a person opens the link. */
+export function selectedByLink(search: string, diagram: Diagram) {
+  const view = parseSharedView(search);
+  const { selection } = applySharedView(view, diagram, resolveDomains(diagram.entities));
+  return { project: view.project, id: selection.type === "entity" ? selection.entityId : undefined };
+}
+
 /** The projects that `list_projects` names, in its order. */
 export function readProjects(reply: Reply): { name: string; savedAt: string }[] {
   expectSuccess(reply, "list_projects");
@@ -670,6 +680,12 @@ const NAME = /"(?:[^"]|"")*"|[^\s."]+/.source;
 const storedName = (text: string) => (text.startsWith('"') ? text.slice(1, -1).replaceAll('""', '"') : text.toLowerCase());
 const JOIN_LINE = new RegExp(`^JOIN (${NAME})(?: ON (${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})(?: -- (.*))?|( -- no condition: .*))$`);
 
+/** The two columns of a condition offered in place of another one. */
+export function readJoinCondition(text: string): NonNullable<JoinBlock["joins"][number]["condition"]> {
+  const [, a, b, c, d] = new RegExp(`^(${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})$`).exec(text) ?? refuse("a join condition", text);
+  return { left: [storedName(a), storedName(b)], right: [storedName(c), storedName(d)] };
+}
+
 function readJoinBlock(sql: string, saysAll: boolean): JoinBlock {
   const [first, ...lines] = sql.split("\n");
   const [, table, remark] = new RegExp(`^FROM (${NAME})(?: -- (.*))?$`).exec(first) ?? refuse("the start of a join", first);
@@ -732,10 +748,4 @@ export async function startMcpProgram(erd: ErdServer, settings: Record<string, s
   const own = createCaller();
   own.secrets.add(env.EDIT_PASSWORD);
   return { ai: new AI(client, own), errors: () => errors };
-}
-
-/** The two columns of a condition offered in place of another one. */
-export function readJoinCondition(text: string): NonNullable<JoinBlock["joins"][number]["condition"]> {
-  const [, a, b, c, d] = new RegExp(`^(${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})$`).exec(text) ?? refuse("a join condition", text);
-  return { left: [storedName(a), storedName(b)], right: [storedName(c), storedName(d)] };
 }
