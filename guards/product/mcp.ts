@@ -49,17 +49,21 @@ export interface Sent {
   path: string;
   /** Whether it stores a project. */
   isSave: boolean;
+  /** Whether it signs in with the password. */
+  isLogin: boolean;
   /** Whether the password or a session is in it. */
   isSecret: boolean;
 }
 
+/** An answer with this status. "a page" is one with 200 that a proxy has made, for people to read. */
+export type Refusal = 403 | 413 | 429 | 500 | 503 | "a page";
 type Loss = "cut off" | "cut short" | "no ETag";
 /** What happens on the way of each request of one client. "cut off" ends the connection there, and "cut short" in the middle of the answer. */
 export interface Network {
   /** Before the request arrives. If it is cut off here, the server never sees it. */
   before?: (sent: Sent) => void | "cut off" | Promise<void | "cut off">;
-  /** The server, or a proxy before it, answers with this status and does nothing. */
-  instead?: (sent: Sent) => 413 | 500 | 503 | void;
+  /** The server, or a proxy before it, answers like this and does nothing. */
+  instead?: (sent: Sent) => Refusal | void;
   /** A proxy sends the client on to this server, which works only if the client follows. */
   redirect?: (sent: Sent) => ErdServer | void;
   /** After the server has done its work. If it is cut off here, the answer is lost. If it is cut short, status and headers arrive, and half of the body. "no ETag" is a proxy that takes that header away. */
@@ -107,9 +111,10 @@ const cutShort = (body: Uint8Array): ReadableStream<Uint8Array> => {
   });
 };
 /** The server says in JSON what is wrong, and a proxy in a page of its own. */
-const refuseWith = (status: 413 | 500 | 503) => (status === 503
-  ? new Response("<html><body><h1>503 Service Unavailable</h1></body></html>", { status, headers: { "content-type": "text/html" } })
-  : Response.json({ statusCode: status, error: status === 413 ? "Payload Too Large" : "Internal Server Error", message: "It went wrong" }, { status }));
+const REFUSALS = { 403: "Forbidden", 413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error" };
+const refuseWith = (refusal: Refusal) => (refusal === 503 || refusal === "a page"
+  ? new Response(`<html><body><h1>${refusal === 503 ? "503 Service Unavailable" : "Welcome"}</h1></body></html>`, { status: refusal === 503 ? 503 : 200, headers: { "content-type": "text/html" } })
+  : Response.json({ statusCode: refusal, error: REFUSALS[refusal], message: "It went wrong" }, { status: refusal }));
 const pause = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 
 let callers = 0;
@@ -156,12 +161,15 @@ export class ErdServer {
 
   /** Closes the AIs that have connected to it first. Whatever goes wrong, `fetch` is given back and the server stops. */
   async stop(): Promise<void> {
-    const ends = await Promise.allSettled([...this.ais].map((ai) => ai.close()));
-    this.ais.clear();
-    if (hosts.delete(this.origin) && hosts.size === 0) globalThis.fetch = realFetch;
-    await this.server.stop();
-    const failed = ends.find((end) => end.status === "rejected");
-    if (failed) throw failed.reason;
+    try {
+      const ends = await Promise.allSettled([...this.ais].map(async (ai) => ai.close()));
+      const failed = ends.find((end) => end.status === "rejected");
+      if (failed) throw failed.reason;
+    } finally {
+      this.ais.clear();
+      if (hosts.delete(this.origin) && hosts.size === 0) globalThis.fetch = realFetch;
+      await this.server.stop();
+    }
   }
 
   /** From now on `stop` closes this AI too. */
@@ -252,7 +260,7 @@ export class ErdServer {
       const path = url.pathname + url.search;
       const headers = Object.fromEntries(new Headers(init.headers));
       const isSecret = [...from.secrets].some((secret) => `${String(init.body ?? "")}\n${headers.cookie ?? ""}`.includes(secret));
-      const sent: Sent = { method, path, isSave: method !== "GET" && path.startsWith("/api/projects/"), isSecret };
+      const sent: Sent = { method, path, isSave: method !== "GET" && path.startsWith("/api/projects/"), isLogin: path === "/api/auth/login", isSecret };
       from.cookie = headers.cookie;
       if (await from.network.before?.(sent) === "cut off") throw cutOff();
       const target = from.network.redirect?.(sent);
@@ -290,6 +298,16 @@ export interface Reply {
 
 export type Tools = Awaited<ReturnType<SdkClient["listTools"]>>["tools"];
 
+/**
+ * Whether a secret can be read out of the text, also in the form that some headers and addresses use, or cut short. The
+ * start of a password can be an everyday word, so it takes 12 characters of it, and less than 6 are never looked for.
+ */
+export function holdsSecret(text: string, secrets: readonly string[]): boolean {
+  const seen = text.toLowerCase();
+  return secrets.map((secret) => secret.trim())
+    .some((secret) => [secret, Buffer.from(secret).toString("base64").slice(0, -4), encodeURIComponent(secret), secret.slice(0, 12)].some((form) => form.length >= 6 && seen.includes(form.toLowerCase())));
+}
+
 /** An AI app with its own MCP server, which remembers what it can undo. */
 export class AI {
   constructor(private readonly client: SdkClient, private readonly own: Caller, private readonly server?: Server) {}
@@ -304,8 +322,17 @@ export class AI {
 
   async listTools(): Promise<Tools> { return (await this.client.listTools()).tools; }
 
-  /** Never rejects. What goes wrong is an answer too. */
+  /**
+   * What goes wrong is an answer too. It rejects only if one of its secrets is in the answer, and names just the tool then:
+   * what a guard says of an answer often quotes it, and is there for everybody to read.
+   */
   async call(tool: ToolName, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<Reply> {
+    const reply = await this.ask(tool, args, signal);
+    if (holdsSecret(reply.text, this.secrets)) throw new Error(`A secret is in the answer of ${tool}`);
+    return reply;
+  }
+
+  private async ask(tool: ToolName, args: Record<string, unknown>, signal?: AbortSignal): Promise<Reply> {
     try {
       const { content, isError } = await caller.run(this.own, () => this.client.callTool({ name: tool, arguments: args }, { signal }));
       return { tool, text: content.map((part) => (part.type === "text" ? part.text : `(${part.type})`)).join("\n"), isError: isError === true };

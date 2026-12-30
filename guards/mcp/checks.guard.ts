@@ -19,7 +19,10 @@ beforeAll(async () => {
   ai = await erd.connect();
 });
 afterAll(async () => {
-  await erd.stop();
+  // It is the last server here, and one of its AIs does not even begin to close.
+  const close = ai.close.bind(ai);
+  ai.close = () => { void close(); throw new Error("It does not close"); };
+  await expect(erd.stop()).rejects.toThrow("It does not close");
   expect(globalThis.fetch === realFetch, "fetch is the one of Node.js again").toBe(true);
 });
 
@@ -353,6 +356,29 @@ it("takes no random number while nobody waits", async () => {
   await expect(erd.mix(random, [async () => { throw new Error("broken"); }])).rejects.toThrow("broken");
 });
 
+it("ends a call with an error that says nothing else if a secret is in the answer", async () => {
+  const other = await ErdServer.start();
+  try {
+    const own = await other.connect();
+    expect((await own.call("create_project", { name: "secrets" })).isError).toBe(false);
+    const { secrets } = own;
+    expect(secrets.length, "the password and a session").toBeGreaterThan(1);
+    // Whoever writes a secret into a project gets it back in an answer, and in the text of an error too.
+    for (const secret of secrets) {
+      for (const text of [secret, secret.toUpperCase(), encodeURIComponent(secret), Buffer.from(secret).toString("base64"), `${secret.slice(0, 14)}...`]) {
+        const project = `nowhere ${text}`;
+        const error = await own.call("read_schema", { project }).then(() => null, (reason: Error) => reason);
+        expect(error?.message === "A secret is in the answer of read_schema", "the error names the tool only").toBe(true);
+        expect(error?.cause, "nothing that leads to the text").toBeUndefined();
+      }
+    }
+    // The app's own words for a password are no secret.
+    expect((await own.call("read_schema", { project: "the editor password, the session" })).isError).toBe(true);
+  } finally {
+    await other.stop();
+  }
+});
+
 it("gives fetch back when the last server has stopped", async () => {
   expect(globalThis.fetch === realFetch).toBe(false);
   const other = await ErdServer.start();
@@ -361,11 +387,11 @@ it("gives fetch back when the last server has stopped", async () => {
   expect((await ai.call("list_projects")).isError).toBe(false);
 });
 
-it("closes its AIs, gives fetch back and stops, also when one of them does not close", async () => {
+it.each([["does not close", async () => { throw new Error("It does not close"); }], ["does not even begin to", () => { throw new Error("It does not close"); }]] as const)("closes its AIs, gives fetch back and stops, also when one of them %s", async (_how, fail) => {
   const other = await ErdServer.start();
   const closed: string[] = [];
   const [first, second] = [await other.connect(), await other.connect()];
-  first.close = async () => { closed.push("first"); throw new Error("It does not close"); };
+  first.close = () => { closed.push("first"); return fail(); };
   const close = second.close.bind(second);
   second.close = async () => { await close(); closed.push("second"); };
   await expect(other.stop()).rejects.toThrow("It does not close");
