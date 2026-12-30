@@ -1,0 +1,21 @@
+tables that lie 100000 and 0 apart: an area is cut off
+
+tables that lie 100000 and 0 apart: a line is cut off
+
+tables that lie 100000 and 100000 apart: an area is cut off
+
+tables that lie 1000000 and 0 apart: an area is cut off
+
+tables that lie 1000000 and 0 apart: a line is cut off
+
+tables that lie 1000000 and 0 apart: a text is cut off
+
+tables that lie 0 and 1000000 apart: an area is cut off
+
+tables that lie 0 and 1000000 apart: a line is cut off
+
+tables that lie 0 and 1000000 apart: a text is cut off
+
+tables that lie 1000000 and 1000000 apart: an area is cut off
+
+tables that lie -1000000 and 1000000 apart: an area is cut off

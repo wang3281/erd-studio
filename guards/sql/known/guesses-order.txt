@@ -1,0 +1,23 @@
+declared: nothing
+    guess friends (member_id) to member_profile (member_id); guess orders (member_id) to member_profile (member_id); guess visits (member_id) to member_profile (member_id)
+    guess friends (member_id) to members (member_id); guess orders (member_id) to members (member_id); guess visits (member_id) to members (member_id)
+
+declared: member_profile
+    guess friends (member_id) to member_profile (member_id); guess orders (member_id) to member_profile (member_id); guess visits (member_id) to member_profile (member_id)
+    guess friends (member_id) to members (member_id); guess orders (member_id) to members (member_id); guess visits (member_id) to members (member_id)
+
+declared: orders
+    guess friends (member_id) to member_profile (member_id); guess orders (member_id) to member_profile (member_id); guess visits (member_id) to member_profile (member_id)
+    guess friends (member_id) to members (member_id); guess visits (member_id) to members (member_id)
+
+declared: roles
+    guess friends (member_id) to member_profile (member_id); guess orders (member_id) to member_profile (member_id); guess visits (member_id) to member_profile (member_id)
+    guess friends (member_id) to members (member_id); guess orders (member_id) to members (member_id); guess visits (member_id) to members (member_id)
+
+declared: friends
+    guess friends (member_id) to member_profile (member_id); guess orders (member_id) to member_profile (member_id); guess visits (member_id) to member_profile (member_id)
+    guess orders (member_id) to members (member_id); guess visits (member_id) to members (member_id)
+
+declared: member_profile, orders, roles, friends
+    guess friends (member_id) to member_profile (member_id); guess orders (member_id) to member_profile (member_id); guess visits (member_id) to member_profile (member_id)
+    guess visits (member_id) to members (member_id)

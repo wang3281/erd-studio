@@ -1,0 +1,126 @@
+create table t (a integer primary key autoincrement, b text)
+    not a word about this:
+    + column t.a #1 not null : integer
+    - column t.a #1 not null counts up : integer
+
+create table t (a integer not null primary key autoincrement, b text not null)
+    not a word about this:
+    + column t.a #1 not null : integer
+    - column t.a #1 not null counts up : integer
+
+create table "t" ("a" integer, "b" text default 'x', primary key("a" autoincrement))
+    + column t.a #1 : integer
+    - column t.a #1 not null counts up : integer
+    - primary key t (a)
+
+create table t (a integer, b text, primary key (b collate nocase desc, a asc))
+    + column t.b #2 : text
+    - column t.b #2 not null : text
+    + primary key t (a)
+    - primary key t (b, a)
+
+create table t (a primary key, b not null, c default 5)
+    not a word about this:
+    + column t.a #1 : primary
+    - column t.a #1 not null
+    + column t.b #2 : not
+    - column t.b #2 not null
+    - primary key t (a)
+
+create table t (a unique, b references parent, c check (c > 0), d collate nocase)
+    not a word about this:
+    - foreign key t (b) to parent (id)
+    - unique t (a)
+
+create table t (a unsigned big int, b native character(70), c varying character(255))
+    not a word about this:
+    + column t.a #1 : unsigned
+    - column t.a #1 : unsigned big int
+    + column t.b #2 : native
+    - column t.b #2 : native character(70)
+    + column t.c #3 : varying
+    - column t.c #3 : varying character(255)
+
+create table t (a integer, b integer, foreign key (a) references parent (id) foreign key (b) references t2 (id))
+    not a word about this:
+    - foreign key t (b) to t2 (id)
+
+create table t (a integer, b text, primary key (a) unique (b) check (a > 0))
+    not a word about this:
+    - unique t (b)
+
+create table 't' ('a' integer, 'b' text)
+    the import is blocked
+    - column t.a #1 : integer
+    - column t.b #2 : text
+    - table t
+
+create table t as select id, code from parent
+    - column t.code #2 : text
+    - column t.id #1 : int
+    - table t
+
+create table t (a integer, b text);
+create table if not exists t (c integer)
+    not a word about this:
+    + column t.c #1 : integer
+    + table t
+
+create table t (a integer, b text);
+alter table t rename column b to c
+    + column t.b #2 : text
+    - column t.c #2 : text
+
+create table t (a integer, b text);
+alter table t rename b to c
+    + column t.b #2 : text
+    - column t.c #2 : text
+
+create table t (a integer, b integer references parent);
+alter table t rename to t2_new
+    + column t.a #1 : integer
+    + column t.b #2 : integer
+    - column t2_new.a #1 : integer
+    - column t2_new.b #2 : integer
+    + foreign key t (b) to parent (id)
+    - foreign key t2_new (b) to parent (id)
+    + table t
+    - table t2_new
+
+create table t (a integer, b text);
+drop table t
+    + column t.a #1 : integer
+    + column t.b #2 : text
+    + table t
+
+create table t (a integer, b text);
+drop table if exists main.t;
+create table t (c integer)
+    + column t.a #1 : integer
+    + column t.b #2 : text
+    + table t
+
+create table t (a integer, b text);
+create unique index if not exists i on t (b collate nocase asc)
+    - unique t (b)
+
+create table t (a integer, b text);
+create unique index i on t (b);
+drop index i
+    + unique t (b)
+
+begin;
+create table t_new (a integer, b integer not null references parent (id));
+insert into t_new select id, id from t2;
+drop table t2;
+alter table t_new rename to t2;
+commit
+    - column t2.a #1 : integer
+    - column t2.b #2 not null : integer
+    + column t2.id #1 not null : integer
+    + column t_new.a #1 : integer
+    + column t_new.b #2 not null : integer
+    - foreign key t2 (b) to parent (id)
+    + foreign key t_new (b) to parent (id)
+    + primary key t2 (id)
+    + table t_new

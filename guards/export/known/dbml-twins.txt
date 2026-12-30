@@ -1,0 +1,3 @@
+two tables: equal
+two columns: equal
+    REFUSED

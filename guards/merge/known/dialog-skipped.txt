@@ -1,0 +1,1 @@
+says nothing: COMMENT ON COLUMN users.missing IS 'x';

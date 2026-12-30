@@ -1,0 +1,388 @@
+mediumint unsigned
+    not a word about this:
+    + column t.c #3 : mediumint
+    - column t.c #3 : mediumint unsigned
+
+int zerofill
+    not a word about this:
+    + column t.c #3 : int
+    - column t.c #3 : int(10) unsigned zerofill
+
+int(10) unsigned zerofill
+    not a word about this:
+    + column t.c #3 : int unsigned
+    - column t.c #3 : int(10) unsigned zerofill
+
+serial
+    not a word about this:
+    - column t.c #3 not null counts up : bigint unsigned
+    + column t.c #3 not null counts up : int
+    - unique t (c)
+
+int serial default value
+    not a word about this:
+    - unique t (c)
+
+decimal(10,2) unsigned
+    not a word about this:
+    + column t.c #3 : decimal(10,2)
+    - column t.c #3 : decimal(10,2) unsigned
+
+decimal(10,2) unsigned zerofill not null
+    not a word about this:
+    + column t.c #3 not null : decimal(10,2)
+    - column t.c #3 not null : decimal(10,2) unsigned zerofill
+
+dec unsigned
+    not a word about this:
+    + column t.c #3 : decimal(10,0)
+    - column t.c #3 : decimal(10,0) unsigned
+
+numeric unsigned
+    not a word about this:
+    + column t.c #3 : decimal(10,0)
+    - column t.c #3 : decimal(10,0) unsigned
+
+float unsigned
+    not a word about this:
+    + column t.c #3 : float
+    - column t.c #3 : float unsigned
+
+double unsigned
+    not a word about this:
+    + column t.c #3 : double
+    - column t.c #3 : double unsigned
+
+double(10,2) unsigned
+    not a word about this:
+    + column t.c #3 : double(10,2)
+    - column t.c #3 : double(10,2) unsigned
+
+double precision unsigned not null
+    not a word about this:
+    + column t.c #3 not null : double
+    - column t.c #3 not null : double unsigned
+
+char varying(20)
+    not a word about this:
+    + column t.c #3 : char(1)
+    - column t.c #3 : varchar(20)
+
+national char(4)
+    not a word about this:
+    - column t.c #3 : char(4)
+    + column t.c #3 : varchar(255)
+
+national character(4)
+    not a word about this:
+    - column t.c #3 : char(4)
+    + column t.c #3 : varchar(255)
+
+national varchar(20)
+    not a word about this:
+    - column t.c #3 : varchar(20)
+    + column t.c #3 : varchar(255)
+
+national character varying(20)
+    not a word about this:
+    - column t.c #3 : varchar(20)
+    + column t.c #3 : varchar(255)
+
+national char varying(20)
+    not a word about this:
+    - column t.c #3 : varchar(20)
+    + column t.c #3 : varchar(255)
+
+nchar varchar(20)
+    not a word about this:
+    + column t.c #3 : char(1)
+    - column t.c #3 : varchar(20)
+
+nchar varying(20)
+    not a word about this:
+    + column t.c #3 : char(1)
+    - column t.c #3 : varchar(20)
+
+char byte
+    not a word about this:
+    - column t.c #3 : binary(1)
+    + column t.c #3 : char(1)
+
+long varbinary
+    not a word about this:
+    - column t.c #3 : mediumblob
+    + column t.c #3 : mediumtext
+
+enum('it''s','a,b','c)','d;e')
+    not a word about this:
+    - column t.c #3 : enum('it''s','a,b','c)','d;e')
+    + column t.c #3 : text
+
+enum("a","b")
+    not a word about this:
+    - column t.c #3 : enum('a','b')
+    + column t.c #3 : text
+
+set("a","b") default "a"
+    not a word about this:
+    - column t.c #3 : set('a','b') default a
+    + column t.c #3 : text
+
+varchar(20) charset binary
+    not a word about this:
+    - column t.c #3 : varbinary(20)
+    + column t.c #3 : varchar(20)
+
+int default (5 * (3 + 1))
+    not a word about this:
+    + column t.c #3 : int
+    - column t.c #3 : int default (5 * (3 + 1))
+
+int default 0x1f
+    not a word about this:
+    + column t.c #3 : int
+    - column t.c #3 : int default 31
+
+int default x'1f'
+    not a word about this:
+    + column t.c #3 : int
+    - column t.c #3 : int default 31
+
+double default 1.5e-3
+    not a word about this:
+    + column t.c #3 : double
+    - column t.c #3 : double default 0.0015
+
+double default 1e5
+    not a word about this:
+    + column t.c #3 : double
+    - column t.c #3 : double default 100000
+
+bit(3) default 0b101
+    not a word about this:
+    + column t.c #3 : bit(3)
+    - column t.c #3 : bit(3) default b'101'
+
+varchar(20) default ""
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default 
+
+varchar(20) default "plain" not null
+    not a word about this:
+    + column t.c #3 not null : varchar(20)
+    - column t.c #3 not null : varchar(20) default plain
+
+varchar(20) default "say ""hi"""
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default say "hi"
+
+varchar(20) default "say \"hi\""
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default say "hi"
+
+varchar(20) default "it's"
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default it's
+
+varchar(20) default 'a;b'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default a;b
+
+varchar(20) default 'a -- b'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default a -- b
+
+varchar(20) default 'a /* b'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default a /* b
+
+varchar(20) default 'line\nbreak'
+    not a word about this:
+    - column t.c #3 : varchar(20) default line
+    break
+    + column t.c #3 : varchar(20) default line\nbreak
+
+varchar(20) default 'tab\there'
+    not a word about this:
+    - column t.c #3 : varchar(20) default tab	here
+    + column t.c #3 : varchar(20) default tab\there
+
+varchar(20) default 'one' 'two'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default onetwo
+
+varchar(20) default _utf8mb4'x'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+varchar(20) default n'x'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+varchar(20) default 0x61
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default a
+
+varchar(20) default x'6162'
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default ab
+
+varchar(20) default (lower('ABC'))
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default lower(_utf8mb4\'ABC\')
+
+varchar(20) default (concat('a', ',', 'b')) not null
+    not a word about this:
+    + column t.c #3 not null : varchar(20)
+    - column t.c #3 not null : varchar(20) default concat(_utf8mb4\'a\',_utf8mb4\',\',_utf8mb4\'b\')
+
+varchar(20) default (case when true then 'yes' else 'no' end)
+    not a word about this:
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default (case when true then _utf8mb4\'yes\' else _utf8mb4\'no\' end)
+
+binary(2) default x'00ff'
+    not a word about this:
+    + column t.c #3 : binary(2)
+    - column t.c #3 : binary(2) default 0x
+
+binary(2) default 0x00ff not null
+    not a word about this:
+    + column t.c #3 not null : binary(2)
+    - column t.c #3 not null : binary(2) default 0x
+
+json default (json_object('a', 1, 'b', 'c;d')) not null
+    not a word about this:
+    + column t.c #3 not null : json
+    - column t.c #3 not null : json default json_object(_utf8mb4\'a\',1,_utf8mb4\'b\',_utf8mb4\'c;d\')
+
+date default (date '2020-01-31')
+    not a word about this:
+    + column t.c #3 : date
+    - column t.c #3 : date default DATE\'2020-01-31\'
+
+date default (curdate() + interval 7 day)
+    not a word about this:
+    + column t.c #3 : date
+    - column t.c #3 : date default (curdate() + interval 7 day)
+
+datetime default (timestamp '2020-01-31 12:30:00')
+    not a word about this:
+    + column t.c #3 : datetime
+    - column t.c #3 : datetime default TIMESTAMP\'2020-01-31 12:30:00\'
+
+int comment "about c"
+    not a word about this:
+    - column t.c #3 -- about c : int
+    + column t.c #3 : int
+
+int comment 'two\nlines'
+    not a word about this:
+    - column t.c #3 -- two
+    lines : int
+    + column t.c #3 -- two\nlines : int
+
+int comment '\" \' \\ \q \/'
+    not a word about this:
+    - column t.c #3 -- " ' \ q / : int
+    + column t.c #3 -- \" ' \ \q \/ : int
+
+int comment "\" ' ''"
+    the import is blocked
+    - column t.c #3 -- " ' '' : int
+    + column t.c #3 : int
+
+int key
+    not a word about this:
+    + column t.c #3 : int
+    - column t.c #3 not null : int
+    - primary key t (c)
+
+int not null auto_increment key
+    not a word about this:
+    - primary key t (c)
+
+int check (c > 0)
+    not a word about this:
+    - CHECK (`c` > 0)
+
+int check (c > 0) not null
+    not a word about this:
+    - CHECK (`c` > 0)
+
+int check (c > 0) enforced default 5
+    not a word about this:
+    - CHECK (`c` > 0)
+
+int check (c > 0) not enforced not null
+    not a word about this:
+    - CHECK (`c` > 0)
+
+int constraint positive check (c > 0)
+    not a word about this:
+    - CHECK (`c` > 0)
+
+int not null constraint positive check (c > 0) not enforced comment 'x'
+    not a word about this:
+    - CHECK (`c` > 0)
+
+varchar(20) check (c in ('a', 'b,c', ')'))
+    not a word about this:
+    - CHECK (`c` in (_utf8mb4\'a\',_utf8mb4\'b,c\',_utf8mb4\')\'))
+
+int generated always as (a * 2)
+    not a word about this:
+    - GENERATED ALWAYS AS ((`a` * 2))
+
+int generated always as (a * 2) virtual
+    not a word about this:
+    - GENERATED ALWAYS AS ((`a` * 2))
+
+int generated always as (a * 2) stored not null
+    not a word about this:
+    - GENERATED ALWAYS AS ((`a` * 2))
+
+int as (a * 2)
+    not a word about this:
+    - GENERATED ALWAYS AS ((`a` * 2))
+
+int as (a + (a * 2)) stored unique comment 'twice'
+    not a word about this:
+    - GENERATED ALWAYS AS ((`a` + (`a` * 2)))
+
+varchar(40) collate utf8mb4_bin generated always as (concat(z, ',')) virtual
+    not a word about this:
+    - GENERATED ALWAYS AS (concat(`z`,_utf8mb4\',\'))
+
+varchar(40) generated always as (json_unquote(json_extract(z, '$.a'))) stored
+    not a word about this:
+    - GENERATED ALWAYS AS (json_unquote(json_extract(`z`,_utf8mb4\'$.a\')))
+
+varchar(40) as (z->>'$.a') virtual invisible
+    not a word about this:
+    - GENERATED ALWAYS AS (json_unquote(json_extract(`z`,_utf8mb4\'$.a\')))
+
+int references pair (x, y)
+    a message, but nothing is lost
+
+int not null # a comment, with a comma
+    not a word about this:
+    + column t.with #4 : varchar(255)
+
+int /*!80000 not null */
+    not a word about this:
+    + column t.c #3 : int
+    - column t.c #3 not null : int

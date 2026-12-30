@@ -1,0 +1,19 @@
+DROP COLUMN a
+    takes 2 columns away
+        with - a a, - a A, - A a, - A A, _ a a, _ a A, _ A a, _ A A, a - a, a - A, a _ a, a _ A, a a -, a a _, a a b, a A -, a A _, a A b, a b a, a b A, A - a, A - A, A _ a, A _ A, A a -, A a _, A a b, A A -, A A _, A A b, A b a, A b A, b a a, b a A, b A a, b A A
+
+CHANGE COLUMN a c
+    takes 1 columns away
+        with - a a, - a A, - A a, - A A, _ a a, _ a A, _ A a, _ A A, a - a, a - A, a _ a, a _ A, a a -, a a _, a a b, a A -, a A _, a A b, a b a, a b A, A - a, A - A, A _ a, A _ A, A a -, A a _, A a b, A A -, A A _, A A b, A b a, A b A, b a a, b a A, b A a, b A A
+
+DROP COLUMN a
+    takes 3 columns away
+        with a a a, a a A, a A a, a A A, A a a, A a A, A A a, A A A
+
+CHANGE COLUMN a c
+    takes 2 columns away
+        with a a a, a a A, a A a, a A A, A a a, A a A, A A a, A A A
+
+CHANGE COLUMN a c, ADD COLUMN a
+    takes 1 columns away
+        with a a a, a a A, a A a, a A A, A a a, A a A, A A a, A A A

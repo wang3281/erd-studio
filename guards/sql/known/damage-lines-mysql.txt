@@ -1,0 +1,31 @@
+with a word twice
+    timestamp(3) default current_timestamp(3) on update current_timestamp(3) not null (at ( 3 )): -t.last_one
+
+with a word too many
+    timestamp(3) default current_timestamp(3) on update current_timestamp(3) not null (at ( 3 )): -t.last_one
+    index a_idx using btree (a) (at a_idx using btree): +t.index
+    key a_idx using btree (a) comment 'about, a' (at a_idx using btree): +t.key
+
+with a calculation for a word
+    timestamp(3) default current_timestamp(3) on update current_timestamp(3) not null (at ( 3 )): -t.last_one
+
+with a number for a word
+    index a_idx (a) (at ( a )): +t.index
+    index a_idx (a, b desc) (at ( a ,): +t.index
+    index a_idx (a, b desc) (at , b desc): +t.index
+    index a_idx using btree (a) (at a_idx using btree): +t.index
+    index a_idx (a) using hash (at ( a )): +t.index
+    index a_idx (z(10)) key_block_size = 8 comment 'x, y' invisible (at ( z (): +t.index
+    index `a idx` (`a`) (at ( `a` )): +t.index
+    key a_idx (a) (at ( a )): +t.key
+    key a_idx (z(10), a) (at ( z (): +t.key
+    key a_idx using btree (a) comment 'about, a' (at a_idx using btree): +t.key
+    fulltext z_idx (z) comment 'x' (at ( z )): +t.fulltext
+
+without a word
+    index a_idx using btree (a) (at a_idx using btree): +t.index
+    key a_idx using btree (a) comment 'about, a' (at a_idx using btree): +t.key
+
+with a question mark for a word
+    index a_idx using btree (a) (at a_idx using btree): +t.index
+    key a_idx using btree (a) comment 'about, a' (at a_idx using btree): +t.key

@@ -1,0 +1,21 @@
+CREATE: says that nothing changes, makes something else of it
+    "ENUM('X','y')" from "ENUM('x','y')"
+    "ENUM('x','y')" from "ENUM('X','y')"
+    "enum('x','y')" from "ENUM('X','y')"
+    "ENUM('x', 'y')" from "ENUM('X','y')"
+    "ENUM( 'x' , 'y' )" from "ENUM('X','y')"
+    "ENUM('x  y')" from "ENUM('x y')"
+    "ENUM('x y')" from "ENUM('x  y')"
+    "SET('x','Y')" from "SET('x','y')"
+    "SET('x','y')" from "SET('x','Y')"
+
+ALTER: says that nothing changes, makes something else of it
+    "ENUM('X','y')" from "ENUM('x','y')"
+    "ENUM('x','y')" from "ENUM('X','y')"
+    "enum('x','y')" from "ENUM('X','y')"
+    "ENUM('x', 'y')" from "ENUM('X','y')"
+    "ENUM( 'x' , 'y' )" from "ENUM('X','y')"
+    "ENUM('x  y')" from "ENUM('x y')"
+    "ENUM('x y')" from "ENUM('x  y')"
+    "SET('x','Y')" from "SET('x','y')"
+    "SET('x','y')" from "SET('x','Y')"

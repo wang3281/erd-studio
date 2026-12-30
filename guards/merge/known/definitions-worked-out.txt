@@ -1,0 +1,4 @@
+CREATE and ALTER: is not the same as in CREATE TABLE, merged as ALTER: is not the same as in CREATE TABLE, does not count up
+    nextval('s')
+    nextval('s'::regclass)
+    nextval(('s'::text)::regclass)

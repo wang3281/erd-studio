@@ -1,0 +1,7 @@
+http://erd.example/app?x=1: http://erd.example/app?x=1/chat/completions gets the request instead of http://erd.example/app/chat/completions?x=1
+
+http://erd.example/#x: http://erd.example/#x/chat/completions gets the request instead of http://erd.example/chat/completions#x
+
+https://erd.example/app?x=1: https://erd.example/app?x=1/chat/completions gets the request instead of https://erd.example/app/chat/completions?x=1
+
+https://erd.example/#x: https://erd.example/#x/chat/completions gets the request instead of https://erd.example/chat/completions#x

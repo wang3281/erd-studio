@@ -1,0 +1,622 @@
+# column
+-- The definition of a column, after its name. By the manual: CREATE TABLE, Data Types, Lexical Structure.
+bigint
+int8
+bigserial
+serial8
+bit
+bit(3)
+bit varying
+bit varying(5)
+varbit(5)
+boolean
+bool
+box
+bytea
+character
+character(4)
+char(4)
+character varying
+character varying(20)
+varchar
+varchar(20)
+cidr
+circle
+date
+double precision
+float8
+float
+float(10)
+float(40)
+inet
+integer
+int
+int4
+interval
+interval year to month
+interval day to second(3)
+interval(3)
+json
+jsonb
+line
+lseg
+macaddr
+macaddr8
+money
+national character varying(20)
+national character(4)
+nchar(4)
+numeric
+numeric(10)
+numeric(10,2)
+numeric ( 10 , 2 )
+decimal(10,2)
+dec(8,3)
+path
+pg_lsn
+point
+polygon
+real
+float4
+smallint
+int2
+smallserial
+serial2
+serial
+serial4
+text
+time
+time(3)
+time without time zone
+time(3) without time zone
+time with time zone
+time(3) with time zone
+timetz
+timestamp
+timestamp(3)
+timestamp without time zone
+timestamp with time zone
+timestamp(3) with time zone
+timestamptz
+timestamptz(3)
+tsquery
+tsvector
+uuid
+xml
+int4range
+tstzrange
+datemultirange
+oid
+regclass
+name
+"char"
+pg_catalog.int4
+pg_catalog."numeric"(10,2)
+integer[]
+integer[3]
+integer[3][3]
+integer array
+integer array[4]
+varchar(20)[]
+timestamp(3) with time zone[]
+bigint not null
+bigint null
+bigint constraint named_one not null
+bigint default 5
+bigint default 5 not null
+bigint not null default 5
+bigint default -5
+bigint default +5
+bigint default (5)
+bigint default 5 * (3 + 1)
+bigint default '5'
+bigint default '5'::bigint
+bigint default cast('5' as bigint)
+bigint default null
+bigint default null::bigint
+numeric(10,2) default 5.25
+numeric default .5
+double precision default 1.5e-3
+double precision default 'NaN'::double precision
+boolean default true
+boolean default false not null
+boolean default 't'::bool
+boolean default (not true)
+text default ''
+text default 'plain'
+text default 'it''s'
+text default 'a;b'
+text default 'a -- b'
+text default 'a /* b'
+text default 'a, b'
+text default '(' not null
+text default ')'
+text default 'back\slash'
+text default 'C:\new\table'
+text default E'line\nbreak'
+text default E'it\'s'
+text default E'back\\slash'
+text default e'\x41\101\u00e9\U0001F600'
+text default 'one'
+  'two'
+text default U&'\0061bc'
+text default $$it's ; -- fine$$
+text default $tag$a $$ b$tag$
+text default 'with "double" quotes'
+text default 'with `backtick`'
+text default '한국어 海 😀'
+text default 'primary key'
+text default 'not null'
+text default 'x'::text
+text default 'x'::character varying(20)
+text default 'x'::pg_catalog.text
+text default 'x' collate "C"
+text default lower('ABC')
+text default upper('a' || 'b')
+text default current_user
+text default md5(random()::text)
+text default concat('a', ',', 'b')
+text default case when true then 'yes' else 'no' end
+text default array_to_string(array['a','b'], ',')
+char(3) default 'abc'
+"char" default 'a'
+varchar(20) default 'x'::character varying not null
+varchar(20) default null::character varying
+date default '2020-01-31'
+date default '2020-01-31'::date
+date default date '2020-01-31'
+date default current_date
+date default current_date + 7
+time default current_time
+time default localtime
+time default '12:30:00'
+timestamp default now()
+timestamp default current_timestamp
+timestamp default current_timestamp(3)
+timestamp default localtimestamp
+timestamp default '2020-01-31 12:30:00'
+timestamp default '2020-01-31 12:30:00'::timestamp without time zone
+timestamp(3) default current_timestamp
+timestamp(3) with time zone default current_timestamp(3) not null
+timestamp with time zone default '2020-01-31 12:30:00+09'
+timestamp default (now() at time zone 'utc')
+timestamp default timezone('utc'::text, now())
+timestamptz default clock_timestamp()
+timestamptz default now() + interval '1 day'
+interval default '1 day'
+interval default interval '1 day'
+interval default interval '1' day
+uuid default gen_random_uuid()
+uuid default '00000000-0000-0000-0000-000000000000'
+json default '{}'
+jsonb default '{"a": [1, 2], "b": "c;d"}'
+jsonb default '[]'::jsonb not null
+integer[] default '{}'
+integer[] default '{1,2}'::integer[]
+integer[] default array[1,2]
+text[] default array[]::text[]
+text[] default array['a,b', 'c)']
+bytea default '\x00ff'
+bytea default '\x'::bytea
+bit(3) default b'101'
+bit(3) default '101'
+bit varying(5) default x'1f'
+inet default '127.0.0.1'
+money default 5
+point default '(1,2)'
+xml default '<a b="c">;</a>'
+integer check (c > 0)
+integer check (c > 0) not null
+integer constraint positive check (c > 0) default 5
+text check (c in ('a', 'b,c', ')'))
+text check (c ~ '^[a-z(]+$') not null
+integer check (c > 0) no inherit
+integer unique
+integer unique not null
+integer not null unique
+integer unique nulls not distinct
+integer unique nulls distinct not null
+integer constraint only_once unique
+integer unique with (fillfactor = 70) not null
+integer unique using index tablespace pg_default
+integer unique deferrable initially deferred
+integer primary key
+integer primary key not null
+integer constraint the_key primary key
+integer primary key with (fillfactor = 70)
+integer primary key generated always as identity
+integer generated always as identity
+integer generated by default as identity
+integer generated by default as identity primary key
+integer generated always as identity (start with 10 increment by 5)
+integer generated by default as identity (sequence name new_seq minvalue 1 no cycle) unique
+bigint default nextval('own_seq')
+bigint default nextval('own_seq'::regclass) not null
+bigint default nextval(('own_seq'::text)::regclass)
+bigint default nextval('public.own_seq'::regclass) primary key
+integer generated always as (a * 2) stored
+integer generated always as (a * 2) virtual
+text generated always as (z || ',') stored not null
+integer references parent
+integer references parent not null
+integer references parent (id)
+integer references public.parent (id)
+integer references "parent" ("id")
+integer references "public"."parent" ("id") not null
+integer constraint to_parent references parent (id)
+integer not null constraint to_parent references parent (id) on delete cascade
+integer references parent (id) on delete cascade
+integer references parent (id) on update cascade
+integer references parent (id) on delete set null on update cascade
+integer references parent (id) on update restrict on delete no action
+integer default 5 references parent (id) on delete set default
+integer references parent (id) match full
+integer references parent (id) match simple on delete cascade not null
+integer references parent (id) deferrable
+integer references parent (id) on delete cascade deferrable initially deferred
+integer references parent (id) not deferrable initially immediate not null
+integer unique references parent (id)
+integer primary key references parent (id) on delete cascade
+text references parent (code)
+integer references t (a)
+text collate "C"
+text collate "C" not null
+text collate pg_catalog."default" default 'x'
+varchar(20) collate "C" not null default 'a'
+text storage external
+text storage plain not null
+text compression pglz
+text storage main compression pglz collate "C" not null default 'x'
+integer /* a comment */ not null
+integer not null -- a comment, with a comma
+
+# element
+-- A line of the list in CREATE TABLE that is not a column. By the manual: table_constraint, LIKE.
+primary key (a)
+primary key (a, b)
+primary key (b, a)
+primary key ("b", "a")
+primary key (b) include (z)
+primary key (a) with (fillfactor = 70)
+primary key (a) using index tablespace pg_default
+primary key (a) deferrable initially deferred
+constraint the_key primary key (a)
+constraint "The Key" primary key (b, a)
+unique (a)
+unique (a, b)
+unique (a) include (b)
+unique nulls not distinct (a)
+unique nulls distinct (a)
+unique (a) with (fillfactor = 70)
+constraint only_once unique (b)
+constraint only_once unique (a, b)
+unique (a) deferrable
+check (a > 0)
+check (a > 0) no inherit
+check (a > 0 and (b < 10 or z = ')'))
+constraint positive check (a > 0)
+constraint positive check (z in ('foreign key', 'x,y'))
+not null a
+constraint filled not null a
+constraint filled not null a no inherit
+foreign key (a) references parent
+foreign key (a) references parent (id)
+foreign key (a) references public.parent (id)
+foreign key ("a") references "public"."parent" ("id")
+foreign key (a) references parent (id) on delete cascade
+foreign key (a) references parent (id) on delete set null on update cascade
+foreign key (a) references parent (id) on delete set null (a)
+foreign key (a) references parent (id) match full on delete restrict
+foreign key (a) references parent (id) deferrable initially deferred
+foreign key (a) references parent (id) on update cascade not deferrable
+foreign key (z) references parent (code)
+foreign key (a) references t2 (id)
+constraint to_parent foreign key (a) references parent (id)
+constraint "To Parent" foreign key (a) references parent (id) on delete cascade
+foreign key (a, z) references pair (x, y)
+constraint to_pair foreign key (a, z) references pair (x, y) on delete cascade
+exclude using gist (span with &&)
+exclude using gist (box(point(a, a), point(b, b)) with &&) where (a > 0)
+constraint no_overlap exclude using gist (span with &&) deferrable
+like parent
+like parent including all
+like parent including defaults excluding constraints
+"primary" integer
+"constraint" integer not null
+"check" text default 'x'
+
+# after
+-- What follows the list in CREATE TABLE.
+inherits (parent)
+partition by range (a)
+partition by list (a)
+partition by hash (a, b)
+partition by range (lower(z), b)
+using heap
+with (fillfactor = 70)
+with (fillfactor = 70, autovacuum_enabled = false)
+tablespace pg_default
+using heap with (fillfactor = 70) tablespace pg_default
+
+# create
+-- What stands in front of the list in CREATE TABLE.
+create table t
+create table if not exists t
+create table public.t
+create table "public"."t"
+create table "t"
+create unlogged table t
+create unlogged table if not exists public.t
+create table "T"
+create table "my table"
+create table "a.b"
+create table "say ""hi"""
+create table own.t
+create table own."T"
+CREATE TABLE T
+create table Mixed
+create table 테이블
+create table "2fast"
+create table a$b
+create table _t
+
+# statement
+-- A statement after `parent`, `pair`, `t` and `t2` exist.
+alter table t add column n integer
+alter table t add n integer
+alter table t add column if not exists n integer not null default 5
+alter table t add column if not exists a text
+alter table t add column n text default 'a, b', add column m integer not null
+alter table t add column n numeric(10,2), drop column b, add m text
+alter table t add column n integer references parent (id) on delete cascade
+alter table t add column n integer constraint to_parent references parent
+alter table t add column n integer unique
+alter table t add column n integer primary key
+alter table t add column n serial
+alter table t add column n integer generated always as identity
+alter table if exists t add column n integer
+alter table only t add column n integer
+alter table if exists only public.t add column n integer
+alter table t * add column n integer
+alter table public.t add column n integer
+alter table "public"."t" add column "N" integer
+alter table t drop column b
+alter table t drop b
+alter table t drop column if exists b
+alter table t drop column if exists missing
+alter table t drop column b cascade
+alter table t drop column b restrict
+alter table t drop column a, drop column b
+alter table t alter column b type bigint
+alter table t alter b type text
+alter table t alter column b set data type bigint
+alter table t alter column b type bigint using b::bigint
+alter table t alter column b type bigint using (b * 2), alter column a type smallint
+alter table t alter column z type varchar(20) collate "C"
+alter table t alter column b set default 5
+alter table t alter b set default 5
+alter table t alter column z set default 'a;b'
+alter table t alter column b set default nextval('own_seq')
+alter table t alter column b set default nextval('own_seq'::regclass), alter column b set not null
+alter table t alter column z drop default
+alter table t alter column b set not null
+alter table t alter column a drop not null
+alter table t alter column a set not null, alter column a set default 7
+alter table t alter column a add generated always as identity
+alter table t alter column a add generated by default as identity (start with 10)
+alter table t alter column a set statistics 100
+alter table t alter column z set storage external
+alter table t alter column z set compression pglz
+alter table t alter column a set (n_distinct = 5)
+alter table t alter column a reset (n_distinct)
+alter table t rename column b to c
+alter table t rename b to c
+alter table t rename column b to "C"
+alter table if exists t rename column b to c
+alter table t rename to renamed
+alter table t rename constraint t_z_key to t_full
+alter table t add primary key (a)
+alter table t add primary key (b, a)
+alter table only t add constraint t_pkey primary key (a)
+alter table only public.t add constraint "T Key" primary key (b, a)
+alter table t add constraint t_pkey primary key (a), add constraint t_b_key unique (b)
+alter table t add unique (b)
+alter table t add unique (a, b)
+alter table only t add constraint t_b_key unique (b)
+alter table t add unique nulls not distinct (b)
+alter table t add check (b > 0)
+alter table t add constraint positive check (b > 0) not valid
+alter table t add constraint filled not null b
+alter table t add foreign key (b) references parent
+alter table t add foreign key (b) references parent (id)
+alter table t add foreign key (b) references parent (id) on delete cascade on update set null
+alter table only t add constraint to_parent foreign key (b) references parent (id)
+alter table only public.t add constraint to_parent foreign key (b) references public.parent (id) on delete cascade
+alter table t add constraint to_parent foreign key (b) references parent (id) not valid
+alter table t add constraint to_parent foreign key (b) references parent (id) on delete set null deferrable initially deferred
+alter table t add constraint to_pair foreign key (b, z) references pair (x, y)
+alter table t add constraint to_t2 foreign key (b) references t2 (id), add constraint to_parent foreign key (a) references parent (id)
+alter table t add exclude using gist (box(point(a, a), point(b, b)) with &&)
+alter table t add constraint t_pkey primary key using index t_a_idx
+alter table t alter constraint t_link deferrable
+alter table t validate constraint t_link
+alter table t drop constraint t_z_key
+alter table t drop constraint t_link
+alter table t drop constraint if exists t_link
+alter table only t drop constraint t_link cascade
+alter table t drop constraint if exists missing
+alter table t2 drop constraint t2_pkey cascade
+alter table t2 drop constraint t2_code_key
+alter table t disable trigger all
+alter table t enable trigger user
+alter table t enable row level security
+alter table t force row level security
+alter table t cluster on t_a_idx
+alter table t set without cluster
+alter table t set logged
+alter table t set unlogged
+alter table t set access method heap
+alter table t set tablespace pg_default
+alter table t set (fillfactor = 70)
+alter table t reset (fillfactor)
+alter table t inherit base
+alter table t owner to postgres
+alter table t owner to current_user
+alter table t replica identity full
+alter table t replica identity using index t_a_idx
+alter table t set schema own
+alter table all in tablespace pg_default set tablespace pg_default
+comment on table t is 'about t'
+comment on table public.t is 'it''s; -- about, t'
+comment on table t is E'two\nlines'
+comment on table t is null
+comment on column t.a is 'about a'
+comment on column public.t.a is 'about "a"'
+comment on column "public"."t"."a" is 'back\slash'
+comment on column t.a is E'tab\tand \\ back'
+comment on column t.a is $$dollar's$$
+comment on column t.a is E'\q \\ \' \/'
+comment on column t.a is E'\101 \x41 \x6a'
+comment on column t.a is E'\u00e9 \u6d77 \U0001F600'
+comment on column t.a is E'\303\251 \346\265\267 \360\237\230\200'
+comment on column t.a is E'\xC3\xA9 \xe6\xb5\xb7 \xF0\x9F\x98\x80'
+comment on column t.a is U&'\00e9 \6d77 \+01F600 \\'
+comment on column t.a is U&'!00e9 ''' uescape '!'
+comment on column t.a is 'one'
+  ' two'
+comment on column t.a is ''
+comment on constraint t_z_key on t is 'about a key'
+comment on index t_a_idx is 'about an index'
+comment on schema public is 'about a schema'
+create index on t (a)
+create index t_b_idx on t (b desc nulls last)
+create index if not exists t_b_idx on only t using btree (b) include (z) with (fillfactor = 70) where a > 0
+create unique index on t (b)
+create unique index t_b_idx on t (b)
+create unique index if not exists t_b_idx on public.t using btree (b)
+create unique index t_b_idx on t (a, b)
+create unique index t_b_idx on t (b) where a > 0
+create unique index t_z_idx on t (lower(z))
+create unique index t_b_idx on t (b) include (a) nulls not distinct
+drop index t_a_idx
+drop index if exists t_a_idx, missing cascade
+alter index t_a_idx rename to t_a_new
+drop table base
+drop table if exists t2 cascade
+drop table if exists missing
+create view v as select a, b from t where z = ';'
+create or replace view v (x, y) as select 1, 'create table no (a int);'
+create materialized view v as select * from t with no data
+create temporary table tmp (id integer primary key)
+create temp table tmp2 (id integer)
+create table copy_of as select * from t
+create sequence other_seq
+create sequence if not exists other_seq as bigint start with 5 increment by 1 no minvalue no maxvalue cache 1 owned by t.a
+alter sequence own_seq owned by t.a
+alter sequence own_seq restart with 5
+create type mood as enum ('sad', 'ok', 'a;b', 'c,d')
+create type pair_type as (x integer, y text)
+create domain positive as integer check (value > 0)
+create schema extra
+create schema if not exists extra authorization current_user
+create extension if not exists plpgsql with schema pg_catalog
+create function f() returns integer language sql as 'select 1;'
+create function f(x integer, out y integer) as $$ begin y := x; create table no (a int); end; $$ language plpgsql
+create or replace function f() returns trigger language plpgsql as $body$ begin new.a := 1; return new; end $body$
+create function f() returns integer language sql return 1
+create function f() returns integer language sql begin atomic select 1; select 2; end
+create procedure p() language sql as $$ select ';' $$
+create trigger tr before insert on t for each row execute function trigger_fn()
+create rule r as on insert to t do also select 1
+create policy p on t for select using (a > 0)
+create statistics s on a, b from t
+create role guard_role_never_kept nologin; drop role guard_role_never_kept
+grant select, insert on t to public
+revoke all on table t from public
+alter default privileges in schema public grant select on tables to public
+insert into base values (1); insert into t2 values (1), (3); insert into t (a, b, z) values (1, 2, 'create table no (a int);')
+insert into t2 values (1), (3); insert into t values (1, 2, E'it\'s'), (3, 4, 'two
+  lines;')
+update t set z = 'x;y' where a = 1
+delete from t where z = '--'
+do $$ begin perform 1; end $$
+do $$ begin alter table t add column n integer; end $$
+do $$ begin if not exists (select 1 from pg_constraint where conname = 'to_parent') then alter table t add constraint to_parent foreign key (b) references parent (id); end if; end $$
+begin; alter table t add column n integer; commit
+set client_encoding = 'UTF8'
+set standard_conforming_strings = on
+set search_path = public
+set search_path to own, public
+select pg_catalog.set_config('search_path', '', false); set search_path = public
+select pg_catalog.setval('own_seq', 5, true)
+analyze t
+truncate t
+lock table t in share mode
+select 1
+;
+-- only a comment
+/* only a comment; with a semicolon */
+/* nested /* comment */ still a comment; */
+
+# script
+-- Whole scripts, separated by `---`.
+create type mood as enum ('sad', 'ok', 'very happy');
+create table person (id serial primary key, mood mood not null default 'ok', moods mood[]);
+---
+create domain email as varchar(255) check (value like '%@%');
+create table person (id serial primary key, mail email not null, other public.email);
+---
+create schema shop;
+create table shop.customer (id bigint primary key);
+create table shop.order_line (id bigint primary key, customer_id bigint not null references shop.customer (id));
+---
+create schema shop;
+set search_path = shop;
+create table customer (id bigint primary key);
+create table order_line (id bigint primary key, customer_id bigint not null references customer);
+comment on table order_line is 'lines';
+---
+create schema shop create table customer (id bigint primary key) create table order_line (id bigint primary key);
+---
+create table measurement (city integer not null, day date not null) partition by range (day);
+create table measurement_2020 partition of measurement for values from ('2020-01-01') to ('2021-01-01');
+create table measurement_rest partition of measurement default;
+create table city (id integer primary key);
+---
+create table a (id integer primary key, b_id integer);
+create table b (id integer primary key, a_id integer references a);
+alter table a add foreign key (b_id) references b;
+---
+create table tree (id integer primary key, parent_id integer references tree (id) on delete cascade, name text);
+---
+create table link (left_id integer, right_id integer, primary key (left_id, right_id));
+create table item (id integer primary key);
+alter table link add foreign key (left_id) references item;
+alter table link add foreign key (right_id) references item;
+---
+create table base (id integer primary key, made timestamptz default now());
+create table child (extra text) inherits (base);
+---
+create table one (id integer primary key)
+;create table two (id integer primary key, one_id integer references one);;
+create table three (id integer primary key)
+---
+begin;
+create table one (id integer primary key);
+create table two (id integer primary key, one_id integer not null, unique (one_id));
+alter table only two add constraint two_one foreign key (one_id) references one (id) on delete cascade;
+commit;
+---
+create table wide (
+  id integer
+    primary key
+  , name text
+      default 'x'
+      not null
+  , other_id
+      integer
+      references wide
+        (id)
+        on delete
+          cascade
+);

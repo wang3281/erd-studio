@@ -1,0 +1,3 @@
+"p|q"."r", another key
+    preview: does not list a relation that is changed
+    preview: lists a relation as changed that is not

@@ -52,3 +52,7 @@ logs/
 Thumbs.db
 *.swp
 *.swo
+
+# Scratch files of the guards
+guards/tmp/
+guards/tmp-out-*.json

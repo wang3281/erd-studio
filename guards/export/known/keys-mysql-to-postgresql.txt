@@ -1,0 +1,7 @@
+binary(16) refers to decimal(10,2)
+datetime refers to decimal(10,2)
+decimal(10,2) refers to binary(16)
+datetime refers to binary(16)
+decimal(10,2) refers to datetime
+binary(16) refers to datetime
+    REFUSED (42804)

@@ -1,0 +1,17 @@
+CODEX_MODEL=" ours": AI model: "of the program:  ours" instead of "of the program: ours"
+
+CODEX_MODEL="ours\r\n": AI model: "of the program: ours\r\n" instead of "of the program: ours"
+
+GITHUB_OAUTH_CLIENT_ID=" other": GitHub sign-in: " other secret erd-flow=; Path=; Max-Age=0; HttpOnly; SameSit…" instead of "other secret erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite…"
+
+GITHUB_OAUTH_CLIENT_ID="other\r\n": GitHub sign-in: "other\r\n secret erd-flow=; Path=; Max-Age=0; HttpOnly; SameSi…" instead of "other secret erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite…"
+
+GITHUB_OAUTH_CLIENT_SECRET=" other": GitHub sign-in: "id  other erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite=La…" instead of "id other erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite=Lax…"
+
+GITHUB_OAUTH_CLIENT_SECRET="other\r\n": GitHub sign-in: "id other\\r\\n erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite…" instead of "id other erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite=Lax…"
+
+PROJECT_READ_ACCESS="PUBLIC": projects for everybody: "401" instead of "200"; log levels: "30,40" instead of "30"
+
+PROJECT_READ_ACCESS="Public": projects for everybody: "401" instead of "200"; log levels: "30,40" instead of "30"
+
+PROJECT_READ_ACCESS=" public\n": projects for everybody: "401" instead of "200"; log levels: "30,40" instead of "30"

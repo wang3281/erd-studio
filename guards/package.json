@@ -1,0 +1,23 @@
+{
+  "name": "guards",
+  "private": true,
+  "description": "Checks of ERD Studio that hold for any input, judged by real databases and parsers",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "accept": "vitest run --update"
+  },
+  "devDependencies": {
+    "@dbml/core": "^13.1.1",
+    "@electric-sql/pglite": "0.6.4",
+    "@electric-sql/pglite-tools": "0.5.4",
+    "@types/node": "^24.19.5",
+    "mermaid": "^13.0.0",
+    "mysql2": "^3.27.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  }
+}

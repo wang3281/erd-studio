@@ -1,0 +1,89 @@
+a line for every word
+    integer[3]
+    integer[3][3]
+
+blanks and tabs around everything
+    integer[3]
+    integer[3][3]
+
+/**/ between all words
+    integer[]
+    integer[3]
+    integer[3][3]
+    varchar(20)[]
+    timestamp(3) with time zone[]
+    integer[] default '{}'
+    integer[] default '{1,2}'::integer[]
+    integer[] default array[1,2]
+    text[] default array[]::text[]
+    text[] default array['a,b', 'c)']
+    create type mood as enum ('sad', 'ok', 'very happy'); create table person (id serial primary key, mood mood not null default 'ok', moods mood[]);
+
+-- after every word
+    integer[]
+    integer[3]
+    integer[3][3]
+    varchar(20)[]
+    timestamp(3) with time zone[]
+    integer[] default '{}'
+    integer[] default '{1,2}'::integer[]
+    integer[] default array[1,2]
+    text[] default array[]::text[]
+    text[] default array['a,b', 'c)']
+    create type mood as enum ('sad', 'ok', 'very happy'); create table person (id serial primary key, mood mood not null default 'ok', moods mood[]);
+
+strings in the other form
+    bigint default '5'
+    bigint default '5'::bigint
+    double precision default 'NaN'::double precision
+    boolean default 't'::bool
+    text default ''
+    text default 'plain'
+    text default 'it''s'
+    text default 'a, b'
+    text default '(' not null
+    text default ')'
+    text default 'back\slash'
+    text default 'C:\new\table'
+    text default 'with "double" quotes'
+    text default 'with `backtick`'
+    text default '한국어 海 😀'
+    text default 'primary key'
+    text default 'not null'
+    text default 'x'::text
+    text default 'x'::character varying(20)
+    text default 'x'::pg_catalog.text
+    char(3) default 'abc'
+    "char" default 'a'
+    varchar(20) default 'x'::character varying not null
+    date default '2020-01-31'
+    date default '2020-01-31'::date
+    time default '12:30:00'
+    timestamp default '2020-01-31 12:30:00'
+    timestamp default '2020-01-31 12:30:00'::timestamp without time zone
+    timestamp with time zone default '2020-01-31 12:30:00+09'
+    interval default '1 day'
+    uuid default '00000000-0000-0000-0000-000000000000'
+    json default '{}'
+    jsonb default '[]'::jsonb not null
+    integer[] default '{}'
+    integer[] default '{1,2}'::integer[]
+    bytea default '\x00ff'
+    bytea default '\x'::bytea
+    bit(3) default '101'
+    inet default '127.0.0.1'
+    point default '(1,2)'
+    bigint default nextval('own_seq')
+    text collate pg_catalog."default" default 'x'
+    varchar(20) collate "C" not null default 'a'
+    text storage main compression pglz collate "C" not null default 'x'
+    "check" text default 'x'
+    alter table t add column n text default 'a, b', add column m integer not null
+    comment on table t is 'about t'
+    comment on table public.t is 'it''s; -- about, t'
+    comment on column t.a is 'about a'
+    comment on column public.t.a is 'about "a"'
+    comment on column "public"."t"."a" is 'back\slash'
+    create type mood as enum ('sad', 'ok', 'very happy'); create table person (id serial primary key, mood mood not null default 'ok', moods mood[]);
+    create schema shop; set search_path = shop; create table customer (id bigint primary key); create table order_line (id bigint primary key, customer_id bigint not null references customer); comment on table order_line is 'lines';
+    create table wide ( id integer primary key , name text default 'x' not null , other_id integer references wide (id) on delete cascade );

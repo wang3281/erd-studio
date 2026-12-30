@@ -1,0 +1,2 @@
+a table, a table with a foreign key to itself, the target table, the altered table, the table of an index, a dropped table, the table of an INSERT, comment on table, a schema
+    if

@@ -1,0 +1,46 @@
+1:1 manual to the key of another table
+    - unique rel_child (child_id)
+
+1:1 manual to the key of the same table
+1:1 ddl to the key of the same table
+1:1 ai to the key of the same table
+1:1 ddl to a unique column of the same table
+    - unique rel (child_id)
+
+1:1 ddl to the first column of a key of another table
+1:1 ddl to the first column of a key of the same table
+1:N ddl to the first column of a key of another table
+1:N ddl to the first column of a key of the same table
+N:1 ddl to the first column of a key of another table
+N:1 ddl to the first column of a key of the same table
+1:1 inferred to the first column of a key of another table
+1:1 inferred to the first column of a key of the same table
+1:N inferred to the first column of a key of another table
+1:N inferred to the first column of a key of the same table
+1:1 ddl to the second column of a key of another table
+1:1 ddl to the second column of a key of the same table
+1:N ddl to the second column of a key of another table
+1:N ddl to the second column of a key of the same table
+N:1 ddl to the second column of a key of another table
+N:1 ddl to the second column of a key of the same table
+1:1 inferred to the second column of a key of another table
+1:1 inferred to the second column of a key of the same table
+1:N inferred to the second column of a key of another table
+1:N inferred to the second column of a key of the same table
+1:1 ddl to a column without a key of another table
+1:1 ddl to a column without a key of the same table
+1:N ddl to a column without a key of another table
+1:N ddl to a column without a key of the same table
+N:1 ddl to a column without a key of another table
+N:1 ddl to a column without a key of the same table
+1:1 inferred to a column without a key of another table
+1:1 inferred to a column without a key of the same table
+1:N inferred to a column without a key of another table
+1:N inferred to a column without a key of the same table
+a column to itself, manual and manual
+a column to itself, ddl and ddl
+a column to itself, ai and ai
+a column to itself, manual and manual, with equal names
+a column to itself, ddl and ddl, with equal names
+a column to itself, ai and ai, with equal names
+    REFUSED (6125)

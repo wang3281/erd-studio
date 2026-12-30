@@ -1,0 +1,14 @@
+shows account: none instead of person@example.com, access: none instead of enabled
+    (an account, a slow first answer) > unlock as admin
+
+shows account: none instead of person@example.com, access: none instead of enabled
+    (an editor with an account, a slow first answer) > unlock as admin
+
+shows canUseAI: none instead of true, account: none instead of person@example.com, access: none instead of enabled
+    (an account, a slow first answer) > unlock
+
+shows canUseAI: none instead of true, account: none instead of person@example.com, access: none instead of enabled
+    (an editor with an account, a slow first answer) > unlock
+
+shows canUseAI: true instead of none, account: person@example.com instead of none, access: enabled instead of none
+    (an editor with an account) > the server forgets the account

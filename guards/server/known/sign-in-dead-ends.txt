@@ -1,0 +1,13 @@
+a sign-in that the person cancels: 400 as application/json; charset=utf-8
+
+a link from the history: 400 as application/json; charset=utf-8
+
+a link without anything: 400 as application/json; charset=utf-8
+
+GitHub fails at token: 502 as application/json; charset=utf-8
+
+GitHub fails at user: 502 as application/json; charset=utf-8
+
+a sign-in that is switched off: 503 as application/json; charset=utf-8
+
+too many sign-ins: 429 as application/json; charset=utf-8

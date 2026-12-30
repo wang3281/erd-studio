@@ -1,0 +1,39 @@
+default 'x' check (c <> 'y')
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+default 'x' collate utf8mb4_bin
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+default 'x' constraint named check (c <> 'y')
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+default 'x' invisible
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+default 'x' column_format fixed
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default x
+
+default ('x') check (c <> 'y')
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default _utf8mb4\'x\'
+
+default ('x') collate utf8mb4_bin
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default _utf8mb4\'x\'
+
+default ('x') constraint named check (c <> 'y')
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default _utf8mb4\'x\'
+
+default ('x') invisible
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default _utf8mb4\'x\'
+
+default ('x') column_format fixed
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default _utf8mb4\'x\'

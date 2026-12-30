@@ -1,0 +1,65 @@
+key a, b; counter none; unique a
+key a, b; counter a; unique a
+key a, b; counter b; unique a
+key a, b; counter a, b; unique a
+key b, a; counter none; unique a
+key b, a; counter a; unique a
+key b, a; counter b; unique a
+key b, a; counter a, b; unique a
+key c, a; counter none; unique a
+key c, a; counter a; unique a
+key c, a; counter b; unique a
+key c, a; counter a, b; unique a
+key a, b, c; counter none; unique a
+key a, b, c; counter a; unique a
+key a, b, c; counter b; unique a
+key a, b, c; counter a, b; unique a
+key c, b, a; counter none; unique a
+key c, b, a; counter a; unique a
+key c, b, a; counter b; unique a
+key c, b, a; counter a, b; unique a
+key b, c, a; counter none; unique a
+key b, c, a; counter a; unique a
+key b, c, a; counter b; unique a
+key b, c, a; counter a, b; unique a
+    + column keys.a #1 PK
+    - column keys.a #1 PK,UK
+
+key a, b; counter none; unique b, c
+key a, b; counter a; unique b, c
+key a, b; counter b; unique b, c
+key a, b; counter a, b; unique b, c
+key b, a; counter none; unique b, c
+key b, a; counter a; unique b, c
+key b, a; counter b; unique b, c
+key b, a; counter a, b; unique b, c
+    + column keys.b #2 PK
+    - column keys.b #2 PK,UK
+
+key c, a; counter none; unique b, c
+key c, a; counter a; unique b, c
+key c, a; counter b; unique b, c
+key c, a; counter a, b; unique b, c
+    + column keys.c #3 PK
+    - column keys.c #3 PK,UK
+
+key b, c; counter none; unique b, c
+key b, c; counter a; unique b, c
+key b, c; counter b; unique b, c
+key b, c; counter a, b; unique b, c
+key a, b, c; counter none; unique b, c
+key a, b, c; counter a; unique b, c
+key a, b, c; counter b; unique b, c
+key a, b, c; counter a, b; unique b, c
+key c, b, a; counter none; unique b, c
+key c, b, a; counter a; unique b, c
+key c, b, a; counter b; unique b, c
+key c, b, a; counter a, b; unique b, c
+key b, c, a; counter none; unique b, c
+key b, c, a; counter a; unique b, c
+key b, c, a; counter b; unique b, c
+key b, c, a; counter a, b; unique b, c
+    + column keys.b #2 PK
+    - column keys.b #2 PK,UK
+    + column keys.c #3 PK
+    - column keys.c #3 PK,UK

@@ -1,0 +1,11 @@
+offers what is open in another tab
+    (a page without HTTPS) > edit > wait a moment
+
+offers what is open in another tab
+    (an empty page and a draft of a tab that was closed, a page without HTTPS) > restore
+
+unsaved work of the last second is gone
+    (an empty page and a draft of a tab that was closed) > restore the last one > go to another site and open again
+
+unsaved work of the last second is gone
+    edit > go to another site and open again

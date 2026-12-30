@@ -1,0 +1,217 @@
+alter table t rename column id to renamed
+    + column t.id #1 not null : integer
+    - column t.renamed #1 not null : integer
+    + foreign key child (t_id) to t (id)
+    - foreign key child (t_id) to t (renamed)
+    + primary key t (id)
+    - primary key t (renamed)
+
+alter table t rename id to "Renamed"
+    - column t.Renamed #1 not null : integer
+    + column t.id #1 not null : integer
+    - foreign key child (t_id) to t (Renamed)
+    + foreign key child (t_id) to t (id)
+    - primary key t (Renamed)
+    + primary key t (id)
+
+alter table t alter column id type bigint
+    - column t.id #1 not null : bigint
+    + column t.id #1 not null : integer
+
+alter table t alter id set data type smallint using 1
+    + column t.id #1 not null : integer
+    - column t.id #1 not null : smallint
+
+alter table t rename column plain to renamed
+    + column t.plain #2 : integer
+    - column t.renamed #2 : integer
+
+alter table t rename plain to "Renamed"
+    - column t.Renamed #2 : integer
+    + column t.plain #2 : integer
+
+alter table t alter column plain type bigint
+    - column t.plain #2 : bigint
+    + column t.plain #2 : integer
+
+alter table t alter plain set data type smallint using 1
+    + column t.plain #2 : integer
+    - column t.plain #2 : smallint
+
+alter table t rename column filled to renamed
+    + column t.filled #3 not null : integer default 5
+    - column t.renamed #3 not null : integer default 5
+
+alter table t rename filled to "Renamed"
+    - column t.Renamed #3 not null : integer default 5
+    + column t.filled #3 not null : integer default 5
+
+alter table t alter column filled type bigint
+    - column t.filled #3 not null : bigint default 5
+    + column t.filled #3 not null : integer default 5
+
+alter table t alter filled set data type smallint using 1
+    + column t.filled #3 not null : integer default 5
+    - column t.filled #3 not null : smallint default 5
+
+alter table t rename column only_once to renamed
+    + column t.only_once #4 : integer
+    - column t.renamed #4 : integer
+    + unique t (only_once)
+    - unique t (renamed)
+
+alter table t rename only_once to "Renamed"
+    - column t.Renamed #4 : integer
+    + column t.only_once #4 : integer
+    - unique t (Renamed)
+    + unique t (only_once)
+
+alter table t alter column only_once type bigint
+    - column t.only_once #4 : bigint
+    + column t.only_once #4 : integer
+
+alter table t alter only_once set data type smallint using 1
+    + column t.only_once #4 : integer
+    - column t.only_once #4 : smallint
+
+alter table t rename column parent_id to renamed
+    + column t.parent_id #5 : integer
+    - column t.renamed #5 : integer
+    + foreign key t (parent_id) to parent (id) on delete cascade
+    - foreign key t (renamed) to parent (id) on delete cascade
+
+alter table t rename parent_id to "Renamed"
+    - column t.Renamed #5 : integer
+    + column t.parent_id #5 : integer
+    - foreign key t (Renamed) to parent (id) on delete cascade
+    + foreign key t (parent_id) to parent (id) on delete cascade
+
+alter table t alter column parent_id type bigint
+    - column t.parent_id #5 : bigint
+    + column t.parent_id #5 : integer
+
+alter table t alter parent_id set data type smallint using 1
+    + column t.parent_id #5 : integer
+    - column t.parent_id #5 : smallint
+
+alter table t rename column parent_once to renamed
+    + column t.parent_once #6 : integer
+    - column t.renamed #6 : integer
+    + foreign key t (parent_once) to parent (id)
+    - foreign key t (renamed) to parent (id)
+    + unique t (parent_once)
+    - unique t (renamed)
+
+alter table t rename parent_once to "Renamed"
+    - column t.Renamed #6 : integer
+    + column t.parent_once #6 : integer
+    - foreign key t (Renamed) to parent (id)
+    + foreign key t (parent_once) to parent (id)
+    - unique t (Renamed)
+    + unique t (parent_once)
+
+alter table t alter column parent_once type bigint
+    - column t.parent_once #6 : bigint
+    + column t.parent_once #6 : integer
+
+alter table t alter parent_once set data type smallint using 1
+    + column t.parent_once #6 : integer
+    - column t.parent_once #6 : smallint
+
+alter table three rename column x to renamed
+    - column three.renamed #1 not null : integer
+    + column three.x #1 not null : integer
+    - primary key three (renamed, y, z)
+    + primary key three (x, y, z)
+
+alter table three rename x to "Renamed"
+    - column three.Renamed #1 not null : integer
+    + column three.x #1 not null : integer
+    - primary key three (Renamed, y, z)
+    + primary key three (x, y, z)
+
+alter table three drop column x
+    + primary key three (y, z)
+
+alter table three drop x cascade
+    + primary key three (y, z)
+
+alter table three alter column x type bigint
+    - column three.x #1 not null : bigint
+    + column three.x #1 not null : integer
+
+alter table three alter x set data type smallint using 1
+    + column three.x #1 not null : integer
+    - column three.x #1 not null : smallint
+
+alter table three rename column y to renamed
+    - column three.renamed #2 not null : integer
+    + column three.y #2 not null : integer
+    - primary key three (x, renamed, z)
+    + primary key three (x, y, z)
+
+alter table three rename y to "Renamed"
+    - column three.Renamed #2 not null : integer
+    + column three.y #2 not null : integer
+    - primary key three (x, Renamed, z)
+    + primary key three (x, y, z)
+
+alter table three drop column y
+    + primary key three (x, z)
+
+alter table three drop y cascade
+    + primary key three (x, z)
+
+alter table three alter column y type bigint
+    - column three.y #2 not null : bigint
+    + column three.y #2 not null : integer
+
+alter table three alter y set data type smallint using 1
+    + column three.y #2 not null : integer
+    - column three.y #2 not null : smallint
+
+alter table three rename column z to renamed
+    - column three.renamed #3 not null : integer
+    + column three.z #3 not null : integer
+    - primary key three (x, y, renamed)
+    + primary key three (x, y, z)
+
+alter table three rename z to "Renamed"
+    - column three.Renamed #3 not null : integer
+    + column three.z #3 not null : integer
+    - primary key three (x, y, Renamed)
+    + primary key three (x, y, z)
+
+alter table three drop column z
+    + primary key three (x, y)
+
+alter table three drop z cascade
+    + primary key three (x, y)
+
+alter table three alter column z type bigint
+    - column three.z #3 not null : bigint
+    + column three.z #3 not null : integer
+
+alter table three alter z set data type smallint using 1
+    + column three.z #3 not null : integer
+    - column three.z #3 not null : smallint
+
+alter table child rename column t_id to renamed
+    - column child.renamed #2 : integer
+    + column child.t_id #2 : integer
+    - foreign key child (renamed) to t (id)
+    + foreign key child (t_id) to t (id)
+
+alter table child rename t_id to "Renamed"
+    - column child.Renamed #2 : integer
+    + column child.t_id #2 : integer
+    - foreign key child (Renamed) to t (id)
+    + foreign key child (t_id) to t (id)
+
+alter table child alter column t_id type bigint
+    - column child.t_id #2 : bigint
+    + column child.t_id #2 : integer
+
+alter table child alter t_id set data type smallint using 1
+    + column child.t_id #2 : integer
+    - column child.t_id #2 : smallint

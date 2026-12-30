@@ -1,0 +1,19 @@
+create table t (a int, b timestamp(6) generated always as row start, c timestamp(6) generated always as row end, period for system_time (b, c)) with system versioning
+    + column t.period #4 : for
+
+create table t (a int, b date, c date, period for p (b, c), unique (a, p without overlaps))
+    + column t.b #2 : date
+    - column t.b #2 not null : date
+    + column t.c #3 : date
+    - column t.c #3 not null : date
+    + column t.period #4 : for
+
+create table t (a int, b int);
+alter table t add constraint fk_a foreign key if not exists (a) references parent (id)
+    - foreign key t (a) to parent (id) : fk_a
+
+create table t (a int, b int);
+alter table t modify column if exists b bigint, change column if exists missing c int
+    - column t.b #2 : bigint
+    + column t.b #2 : int
+    + column t.exists #3 : missing

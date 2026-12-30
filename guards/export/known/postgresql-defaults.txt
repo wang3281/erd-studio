@@ -1,0 +1,24 @@
+"''" of a plain column, integer
+"''" of a required column, integer
+"''" of a unique column, integer
+"''" of the key, integer
+"''" of a column that refers to a key, integer
+    REFUSED (22P02)
+
+"null" of a counter in the key, integer
+"NULL" of a counter in the key, integer
+"(null)" of a counter in the key, integer
+"''" of a counter in the key, integer
+"0" of a counter in the key, integer
+"1" of a counter in the key, integer
+"'1'" of a counter in the key, integer
+"(1)" of a counter in the key, integer
+"null" of a counter, integer
+"NULL" of a counter, integer
+"(null)" of a counter, integer
+"''" of a counter, integer
+"0" of a counter, integer
+"1" of a counter, integer
+"'1'" of a counter, integer
+"(1)" of a counter, integer
+    REFUSED (42601)

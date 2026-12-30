@@ -1,0 +1,21 @@
+# after a bracket
+# after a comma
+    "every text"
+
+# after a column
+    "\""
+    "'"
+    "("
+    ")"
+    ",word"
+    ", word"
+    "a word, a word"
+    ";"
+    "["
+    "$$"
+    "/*"
+    "primary key"
+    "not null"
+    "unique"
+    "references before_it"
+    "$body$"

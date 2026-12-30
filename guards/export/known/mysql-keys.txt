@@ -1,0 +1,15 @@
+a table without columns
+a table without columns, with a comment
+two empty tables
+    REFUSED (ER_PARSE_ERROR)
+
+a table with 20 columns of 1000 characters
+    REFUSED (ER_TOO_BIG_ROWSIZE)
+
+a key of 17 columns
+a key of 32 columns
+a key of 33 columns
+    REFUSED (ER_TOO_MANY_KEY_PARTS)
+
+65 unique columns
+    REFUSED (ER_TOO_MANY_KEYS)

@@ -109,6 +109,7 @@ npm audit --audit-level=moderate
 cd ../server
 npm ci
 npm run typecheck
+npm run lint
 npm test
 npm run build
 npm audit --audit-level=moderate
@@ -120,7 +121,7 @@ npm test
 npm audit --audit-level=moderate
 ```
 
-CI는 Node.js 22와 24에서 위 검사를 실행하며, Browser E2E, Security E2E, CodeQL, 비밀정보 스캔 및 Moderate 이상 의존성 게이트도 함께 실행합니다.
+CI는 Node.js 22와 24에서 위 검사를 실행하며, [자동 검사(guards)](guards/README.ko.md), Browser E2E, Security E2E, CodeQL, 비밀정보 스캔 및 Moderate 이상 의존성 게이트도 함께 실행합니다.
 
 ## 지원 범위와 제한사항
 

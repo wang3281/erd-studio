@@ -1,0 +1,11 @@
+" " at the start is lost
+
+" " at the end is lost
+
+"\"" at the start is lost in EDIT_PASSWORD, ADMIN_PASSWORD
+
+"#" at the start is lost
+
+"#" inside is lost
+
+"#" at the end is lost

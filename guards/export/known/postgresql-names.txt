@@ -1,0 +1,29 @@
+""
+    - column . #1 not null
+    - column .guessed #3
+    - column .refers #2
+    + column unnamed.guessed #3
+    + column unnamed.refers #2
+    + column unnamed.unnamed #1 not null
+    - foreign key  (refers) to  ()
+    + foreign key unnamed (refers) to unnamed (unnamed)
+    - primary key  ()
+    + primary key unnamed (unnamed)
+    - table 
+    + table unnamed
+    ! the query of  gives unnamed,refers,guessed
+
+" "
+    - column  .  #1 not null
+    - column  .guessed #3
+    - column  .refers #2
+    + column unnamed.guessed #3
+    + column unnamed.refers #2
+    + column unnamed.unnamed #1 not null
+    - foreign key   (refers) to   ( )
+    + foreign key unnamed (refers) to unnamed (unnamed)
+    - primary key   ( )
+    + primary key unnamed (unnamed)
+    - table  
+    + table unnamed
+    ! the query of   gives unnamed,refers,guessed

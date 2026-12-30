@@ -1,0 +1,23 @@
+default '\xdeadbeef'
+default E'it\'s\n'
+default e'it\'s\n'
+default U&'\0041'
+default 'it\'s'
+default 'a\nb'
+default 'a\\b'
+default current_timestamp on update current_timestamp
+default current_timestamp on update current_timestamp(3)
+default current_timestamp on update now()
+default current_timestamp(3) on update current_timestamp
+default current_timestamp(3) on update current_timestamp(3)
+default current_timestamp(3) on update now()
+default now() on update current_timestamp
+default now() on update current_timestamp(3)
+default now() on update now()
+    + column t.c0 has another default
+
+default null on update current_timestamp
+default null on update current_timestamp(3)
+default null on update now()
+    + column t.c0 #1
+    - column t.c0 #1 (has a default)

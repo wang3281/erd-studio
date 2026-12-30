@@ -1,0 +1,107 @@
+a, x.a, b: key a -> b
+    a table is lost without a word: SDD SDS SDB
+
+a, x.a, b: key x.a -> b
+    a table is lost without a word: DSD DSS DSB
+
+a, x.a, b: key b -> a
+    a table is lost without a word: SDS SDB
+
+a, x.a, b: key b -> x.a
+    a table is lost without a word: DSS DSB
+
+a, b, x.a: key a -> b
+    a table is lost without a word: SDD SSD SBD
+
+a, b, x.a: key b -> a
+    a table is lost without a word: SSD SBD
+
+a, b, x.a: key b -> x.a
+    a table is lost without a word: DSS DBS
+
+a, b, x.a: key x.a -> b
+    a table is lost without a word: DDS DSS DBS
+
+x.a, a, b: key x.a -> b
+    a table is lost without a word: SDD SDS SDB
+
+x.a, a, b: key a -> b
+    a table is lost without a word: DSD DSS DSB
+
+x.a, a, b: key b -> x.a
+    a table is lost without a word: SDS SDB
+
+x.a, a, b: key b -> a
+    a table is lost without a word: DSS DSB
+
+x.a, y.a, b: key x.a -> b
+    a table is lost without a word: SDD SDS SDB
+
+x.a, y.a, b: key y.a -> b
+    a table is lost without a word: DSD DSS DSB
+
+x.a, y.a, b: key b -> x.a
+    a table is lost without a word: SDS SDB
+
+x.a, y.a, b: key b -> y.a
+    a table is lost without a word: DSS DSB
+
+x.a, b, a: key x.a -> b
+    a table is lost without a word: SDD SSD SBD
+
+x.a, b, a: key b -> x.a
+    a table is lost without a word: SSD SBD
+
+x.a, b, a: key b -> a
+    a table is lost without a word: DSS DBS
+
+x.a, b, a: key a -> b
+    a table is lost without a word: DDS DSS DBS
+
+x.a, b, y.a: key x.a -> b
+    a table is lost without a word: SDD SSD SBD
+
+x.a, b, y.a: key b -> x.a
+    a table is lost without a word: SSD SBD
+
+x.a, b, y.a: key b -> y.a
+    a table is lost without a word: DSS DBS
+
+x.a, b, y.a: key y.a -> b
+    a table is lost without a word: DDS DSS DBS
+
+b, a, x.a: key b -> a
+    a table is lost without a word: SSD BSD
+
+b, a, x.a: key b -> x.a
+    a table is lost without a word: SDS BDS
+
+b, a, x.a: key a -> b
+    a table is lost without a word: DSD SSD BSD
+
+b, a, x.a: key x.a -> b
+    a table is lost without a word: DDS SDS BDS
+
+b, x.a, a: key b -> x.a
+    a table is lost without a word: SSD BSD
+
+b, x.a, a: key b -> a
+    a table is lost without a word: SDS BDS
+
+b, x.a, a: key x.a -> b
+    a table is lost without a word: DSD SSD BSD
+
+b, x.a, a: key a -> b
+    a table is lost without a word: DDS SDS BDS
+
+b, x.a, y.a: key b -> x.a
+    a table is lost without a word: SSD BSD
+
+b, x.a, y.a: key b -> y.a
+    a table is lost without a word: SDS BDS
+
+b, x.a, y.a: key x.a -> b
+    a table is lost without a word: DSD SSD BSD
+
+b, x.a, y.a: key y.a -> b
+    a table is lost without a word: DDS SDS BDS

@@ -1,0 +1,2 @@
+foreign key (a) references guards_database.parent (id)
+    - foreign key t (a) to parent (id)

@@ -1,0 +1,81 @@
+goose, goose with a block, sql-migrate, dbmate, dbmate without a transaction, node-pg-migrate
+    alter table t add column n int
+    alter table t add n int
+    alter table t add column n int not null default 5 comment 'x'
+    alter table t add column n int first
+    alter table t add column n int after a
+    alter table t add n int not null after `a`, add m int first
+    alter table t add column (n int, m varchar(20) not null)
+    alter table t add (n int)
+    alter table t add (n decimal(10,2) default 1.5, m varchar(20) comment 'a, b')
+    alter table t add column n varchar(20) default 'a, b', add column m int not null
+    alter table t add column n decimal(10,2), drop column b, add m text
+    alter table t add column n int unique
+    alter table t add column n int auto_increment primary key
+    alter table t add column n int primary key first
+    alter table `t` add column `N` int
+    alter table guards_database.t add column n int
+    alter table t add column n int, algorithm=inplace, lock=none
+    alter table t algorithm=instant, add column n int
+    alter table t add key n_idx (b), add column n int
+    alter table t add primary key (a)
+    alter table t add primary key (b, a)
+    alter table t add primary key using btree (b)
+    alter table t add constraint primary key (a)
+    alter table t add constraint t_pk primary key (b)
+    alter table t add unique (b)
+    alter table t add unique key (b)
+    alter table t add unique index n_idx (b)
+    alter table t add unique n_idx (b)
+    alter table t add constraint n_idx unique (b)
+    alter table t add constraint n_idx unique key (b) using btree
+    alter table t add foreign key (b) references parent (id)
+    alter table t add foreign key b_idx (b) references parent (id) on delete cascade
+    alter table t add constraint foreign key (b) references parent (id)
+    alter table t add constraint to_parent foreign key (b) references parent (id)
+    alter table `t` add constraint `to_parent` foreign key (`b`) references `parent` (`id`) on delete set null on update cascade
+    alter table t add key b_idx (b), add constraint to_parent foreign key (b) references parent (id) on delete cascade
+    alter table t add constraint to_parent foreign key (b) references parent (id), add constraint to_t2 foreign key (b) references t2 (id)
+    alter table t drop column b
+    alter table t drop b
+    alter table t drop `b`, drop column z
+    alter table t drop index t_z_key, add unique key t_b_key (b)
+    alter table t drop foreign key t_link, drop column a
+    alter table t2 drop primary key, add primary key (code)
+    alter table t alter column b set default 5
+    alter table t alter b set default 5
+    alter table t alter column b set default (5 + 1)
+    alter table t alter column z drop default
+    alter table t alter z drop default, alter b set default 7
+    alter table t modify b bigint
+    alter table t modify column b bigint not null
+    alter table t modify column b int unsigned not null default 5 comment 'x'
+    alter table t modify a int
+    alter table t modify a int null
+    alter table t modify z varchar(50)
+    alter table t modify column z varchar(50) not null first
+    alter table t modify b varchar(20), modify z varchar(60)
+    alter table t2 modify id int not null auto_increment
+    alter table t2 modify id int auto_increment, modify code varchar(50)
+    alter table t2 modify code varchar(50) not null unique
+    alter table pair modify y varchar(50)
+    alter table t change b c int
+    alter table t change column b c bigint not null default 5
+    alter table t change column b b bigint
+    alter table t change b `C` int comment 'x' first
+    alter table t change column b c int after z
+    alter table t change a a2 int
+    alter table t change a b int, change b a int
+    alter table t change z name varchar(50)
+    alter table t2 change id number int not null auto_increment
+    alter table pair change x w int
+    alter table pair change y w varchar(20) not null
+    alter table pair change x y2 int, change y x2 varchar(20)
+    alter table t add column n int as (b * 2) stored, without validation
+    alter table parts add column n int, add key (n)
+    create unique index n_idx on t (b)
+    create unique index n_idx on `t` (`b`) using btree
+    create unique index n_idx using btree on guards_database.t (b)
+    create table copy_of (like t)
+    create table copy_of (n int) as select a from t
+    create table copy_of (n int, primary key (n)) engine=innodb select 1 as n

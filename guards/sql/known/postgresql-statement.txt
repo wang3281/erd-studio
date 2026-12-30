@@ -1,0 +1,236 @@
+alter table t add column if not exists a text
+    not a word about this:
+    the database refuses the export: foreign key constraint "t_link" cannot be implemented
+
+alter table t alter column b type bigint
+    - column t.b #2 : bigint
+    + column t.b #2 : integer
+
+alter table t alter b type text
+    + column t.b #2 : integer
+    - column t.b #2 : text
+
+alter table t alter column b set data type bigint
+    - column t.b #2 : bigint
+    + column t.b #2 : integer
+
+alter table t alter column b type bigint using b::bigint
+    - column t.b #2 : bigint
+    + column t.b #2 : integer
+
+alter table t alter column b type bigint using (b * 2), alter column a type smallint
+    + column t.a #1 not null : integer
+    - column t.a #1 not null : smallint
+    - column t.b #2 : bigint
+    + column t.b #2 : integer
+
+alter table t alter column z type varchar(20) collate "C"
+    - column t.z #3 : character varying(20) default 'x'::text
+    + column t.z #3 : text default 'x'::text
+
+alter table t alter column z set default 'a;b'
+    not a word about this:
+    + column t.z #3 : text
+    - column t.z #3 : text default 'a;b'::text
+
+alter table t alter column b set default nextval('own_seq')
+    not a word about this:
+    - column t.b #2 counts up : integer
+    + column t.b #2 not null counts up : integer
+
+alter table t alter column a set statistics 100
+    a message, but nothing is lost
+
+alter table t alter column z set storage external
+    a message, but nothing is lost
+
+alter table t alter column z set compression pglz
+    a message, but nothing is lost
+
+alter table t alter column a set (n_distinct = 5)
+    a message, but nothing is lost
+
+alter table t alter column a reset (n_distinct)
+    a message, but nothing is lost
+
+alter table t rename column b to c
+    + column t.b #2 : integer
+    - column t.c #2 : integer
+
+alter table t rename b to c
+    + column t.b #2 : integer
+    - column t.c #2 : integer
+
+alter table t rename column b to "C"
+    - column t.C #2 : integer
+    + column t.b #2 : integer
+
+alter table if exists t rename column b to c
+    + column t.b #2 : integer
+    - column t.c #2 : integer
+
+alter table t rename to renamed
+    - column renamed.a #1 not null : integer
+    - column renamed.b #2 : integer
+    - column renamed.z #3 : text default 'x'::text
+    + column t.a #1 not null : integer
+    + column t.b #2 : integer
+    + column t.z #3 : text default 'x'::text
+    - foreign key renamed (a) to t2 (id)
+    + foreign key t (a) to t2 (id)
+    - table renamed
+    + table t
+    - unique renamed (a)
+    - unique renamed (z)
+    + unique t (a)
+    + unique t (z)
+
+alter table t rename constraint t_z_key to t_full
+    a message, but nothing is lost
+
+alter table t add constraint filled not null b
+    + column t.b #2 : integer
+    - column t.b #2 not null : integer
+
+alter table t add exclude using gist (box(point(a, a), point(b, b)) with &&)
+    not a word about this:
+    + column t.exclude #4 : text
+    - EXCLUDE USING gist (box(point((a)::double precision, (a)::double precision), point((b)::double precision, (b)::double precision)) WITH &&)
+
+alter table t add constraint t_pkey primary key using index t_a_idx
+    - primary key t (a)
+    + unique t (a)
+
+alter table t alter constraint t_link deferrable
+    a message, but nothing is lost
+
+alter table t drop constraint t_z_key
+    + unique t (z)
+
+alter table t drop constraint if exists missing
+    a message, but nothing is lost
+
+alter table t2 drop constraint t2_pkey cascade
+    + foreign key t (a) to t2 (id)
+    + primary key t2 (id)
+
+alter table t2 drop constraint t2_code_key
+    + unique t2 (code)
+
+alter table t set without cluster
+    a message, but nothing is lost
+
+alter table t set logged
+    a message, but nothing is lost
+
+alter table t set unlogged
+    a message, but nothing is lost
+
+alter table t set access method heap
+    a message, but nothing is lost
+
+alter table t set tablespace pg_default
+    a message, but nothing is lost
+
+alter table t set (fillfactor = 70)
+    a message, but nothing is lost
+
+alter table t reset (fillfactor)
+    a message, but nothing is lost
+
+alter table t inherit base
+    a message, but nothing is lost
+
+alter table t set schema own
+    a message, but nothing is lost
+
+alter table all in tablespace pg_default set tablespace pg_default
+    a message, but nothing is lost
+
+comment on table t is E'two\nlines'
+    not a word about this:
+    - table t -- two
+    lines
+    + table t -- two lines
+
+comment on column t.a is E'tab\tand \\ back'
+    not a word about this:
+    - column t.a #1 not null -- tab	and \ back : integer
+    + column t.a #1 not null -- tab and \ back : integer
+
+comment on column t.a is $$dollar's$$
+    not a word about this:
+    - column t.a #1 not null -- dollar's : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is U&'\00e9 \6d77 \+01F600 \\'
+    not a word about this:
+    - column t.a #1 not null -- é 海 😀 \ : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is U&'!00e9 ''' uescape '!'
+    not a word about this:
+    - column t.a #1 not null -- é ' : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is 'one'
+  ' two'
+    not a word about this:
+    + column t.a #1 not null -- one : integer
+    - column t.a #1 not null -- one two : integer
+
+drop index t_a_idx
+    + unique t (a)
+
+drop index if exists t_a_idx, missing cascade
+    + unique t (a)
+
+drop table base
+    + column base.b #1 : integer
+    + table base
+
+drop table if exists t2 cascade
+    + column t2.code #2 : text
+    + column t2.id #1 not null : integer
+    + foreign key t (a) to t2 (id)
+    + primary key t2 (id)
+    + table t2
+    + unique t2 (code)
+
+drop table if exists missing
+    a message, but nothing is lost
+
+create table copy_of as select * from t
+    - column copy_of.a #1 : integer
+    - column copy_of.b #2 : integer
+    - column copy_of.z #3 : text
+    - table copy_of
+
+create role guard_role_never_kept nologin; drop role guard_role_never_kept
+    a message, but nothing is lost
+
+grant select, insert on t to public
+    a message, but nothing is lost
+
+revoke all on table t from public
+    a message, but nothing is lost
+
+insert into base values (1); insert into t2 values (1), (3); insert into t (a, b, z) values (1, 2, 'create table no (a int);')
+    a message, but nothing is lost
+
+insert into t2 values (1), (3); insert into t values (1, 2, E'it\'s'), (3, 4, 'two
+  lines;')
+    a message, but nothing is lost
+
+update t set z = 'x;y' where a = 1
+    a message, but nothing is lost
+
+delete from t where z = '--'
+    a message, but nothing is lost
+
+do $$ begin alter table t add column n integer; end $$
+    not a word about this:
+    - column t.n #4 : integer
+
+do $$ begin if not exists (select 1 from pg_constraint where conname = 'to_parent') then alter table t add constraint to_parent foreign key (b) references parent (id); end if; end $$
+    - foreign key t (b) to parent (id)

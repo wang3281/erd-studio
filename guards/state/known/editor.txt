@@ -1,0 +1,67 @@
+ADD_ENTITY and back: not the same screen as before
+
+ADD_RELATION: the foreign key mark of a column is missing
+
+APPLY_AI_RELATIONS: the foreign key mark of a column is missing
+
+APPLY_SCHEMA_DIFF: the foreign key mark of a column is left over
+
+AUTO_LAYOUT: a step to undo in which nothing changes
+
+AUTO_LAYOUT: has the same picture worked out again
+
+AUTO_LAYOUT: marked as unsaved, but it is what was saved
+
+DELETE_COLUMN: the foreign key mark of a column is left over
+
+DELETE_ENTITY: marked as unsaved, but it is what was saved
+
+DELETE_ENTITY: the foreign key mark of a column is left over
+
+DELETE_RELATION: marked as unsaved, but it is what was saved
+
+DELETE_RELATION: the foreign key mark of a column is left over
+
+MARK_SAVED: marked as unsaved, but it is what was saved
+
+MOVE_ENTITY: has the same picture worked out again
+
+REDO of LOAD_SAMPLE: marked as unsaved, but it is what was saved
+
+REDO: marked as unsaved, but it is what was saved
+
+SET_SCHEMA_NAME: marked as unsaved, but it is what was saved
+
+UNDO of IMPORT_SCHEMA: is no longer the saved project
+
+UNDO of IMPORT_SCHEMA: marked as unsaved, but it is what was saved
+
+UNDO of LOAD_SAMPLE: is no longer the saved project
+
+UNDO of LOAD_SAMPLE: marked as unsaved, but it is what was saved
+
+UNDO: is no longer the saved project
+
+UNDO: marked as unsaved, but it is what was saved
+
+UPDATE_COLUMN: a step to undo in which nothing changes
+
+UPDATE_COLUMN: has the same picture worked out again
+
+UPDATE_COLUMN: marked as unsaved, but it is what was saved
+
+UPDATE_ENTITY and back: not the same screen as before
+
+UPDATE_ENTITY: a step to undo in which nothing changes
+
+UPDATE_ENTITY: has the same picture worked out again
+
+UPDATE_ENTITY: marked as unsaved, but it is what was saved
+
+UPDATE_RELATION: a step to undo in which nothing changes
+
+UPDATE_RELATION: has the same picture worked out again
+
+UPDATE_RELATION: the foreign key mark of a column is left over
+
+UPDATE_RELATION: the foreign key mark of a column is missing

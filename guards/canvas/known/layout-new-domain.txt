@@ -1,0 +1,5 @@
+30 tables, no relations: the box of the new domain lies on the box of another one
+
+30 tables, rings that share tables: the box of the new domain lies on the box of another one
+
+30 tables, each with itself: the box of the new domain lies on the box of another one

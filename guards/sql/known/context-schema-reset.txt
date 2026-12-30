@@ -1,0 +1,37 @@
+discard all; a reference with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+discard all; a reference
+    - foreign key orders (user_id) to users (user_id)
+
+discard all; a reference by ALTER with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+discard all; a reference by ALTER
+    - foreign key orders (user_id) to users (user_id) : fk
+
+discard all; a key by ALTER with its schema
+    - primary key users (user_id)
+
+discard all; a key by ALTER
+    - primary key users (user_id)
+
+discard all; a column by ALTER with its schema
+    - column users.extra #2 : int
+    + column users.note #2 : int
+
+discard all; a comment with its schema
+    - column users.user_id #1 not null -- about the column : int
+    + column users.user_id #1 not null : int
+    + table users
+    - table users -- about it
+
+discard all; a comment
+    - column users.user_id #1 not null -- about the column : int
+    + column users.user_id #1 not null : int
+
+discard all; a unique index with its schema
+    - unique users (user_id)
+
+discard all; a unique index
+    - unique users (user_id)

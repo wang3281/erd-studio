@@ -1,0 +1,68 @@
+A text in a table has a line behind it
+    nothing selected: 19% with keys
+    a table selected: 19% with keys
+    a line selected: 19% with keys
+    all domains chosen: 19% with keys
+
+A text in a table is covered by: A text in a table
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 19% with keys, 19% with full
+    a line selected: 19% with keys, 19% with full
+    a relation being added: 25%, 19%, 19% with overview, 19% with keys, 19% with full
+    all domains chosen: 19% with keys, 19% with full
+
+A text in a table is covered by: The kind of a relation
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 19% with full
+    a relation being added: 19%, 19% with overview, 19% with keys, 19% with full, 25%
+    all domains chosen: 19% with keys, 19% with full
+
+A text in a table lies on another text
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 19% with keys, 19% with full
+    a line selected: 19% with keys, 19% with full
+    a relation being added: 19%, 19% with overview, 19% with keys, 19% with full
+    all domains chosen: 19% with keys, 19% with full
+
+The logical name of a table is covered by: A text in a table
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 19% with keys, 19% with full
+    a line selected: 19% with keys, 19% with full
+    a relation being added: 25%, 19%, 19% with overview, 19% with keys, 19% with full
+    all domains chosen: 19% with keys, 19% with full
+
+The logical name of a table lies on another text
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 19% with keys, 19% with full
+    a line selected: 19% with keys, 19% with full
+    a relation being added: 19%, 19% with overview, 19% with keys, 19% with full
+    all domains chosen: 19% with keys, 19% with full
+
+The name at the end of a line is smaller than nine pixels
+    a line selected: 60%
+    a line under the pointer: 60%
+
+The name of a table has a line behind it
+    a relation being added: 15%, 15% with overview, 15% with keys, 15% with full
+    nothing selected: 10%, 15%, 15% with overview, 15% with keys, 15% with full
+
+The name of a table is covered by: A text in a table
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 19% with keys, 19% with full
+    a line selected: 19% with keys, 19% with full
+    a relation being added: 25%, 19%, 19% with overview, 19% with keys, 19% with full
+    all domains chosen: 19% with keys, 19% with full
+
+The name of a table is covered by: The kind of a relation
+    nothing selected: 19% with keys, 19% with full
+    a table selected: 10%, 15%, 15% with overview, 15% with keys, 15% with full
+    a line selected: 15%, 19%, 15% with overview, 19% with overview, 19% with keys, 19% with full
+    a relation being added: 19%, 19% with overview, 19% with keys, 19% with full, 25%
+    all domains chosen: 19% with keys, 19% with full
+
+The name of a table is squeezed to about half its width or less
+    nothing selected: 50%, 19% with keys, 33% with keys, 19% with full, 33% with full, 60%
+    a table selected: 50%, 19% with keys, 33% with keys, 19% with full, 33% with full
+    a line selected: 50%, 19% with keys, 33% with keys, 19% with full, 33% with full
+    a relation being added: 25%, 19%, 40%, 49%, 50%, 19% with overview, 33% with overview, 19% with keys, 33% with keys, 19% with full, 33% with full
+    all domains chosen: 50%, 19% with keys, 33% with keys, 19% with full, 33% with full

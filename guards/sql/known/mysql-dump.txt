@@ -1,0 +1,140 @@
+int zerofill
+    + column t.c #3 : int unsigned
+    - column t.c #3 : int(10) unsigned zerofill
+
+serial
+    is read better than the script itself
+
+int serial default value
+    is read better than the script itself
+
+char varying(20)
+    is read better than the script itself
+
+national char(4)
+    is read better than the script itself
+
+national character(4)
+    is read better than the script itself
+
+national varchar(20)
+    is read better than the script itself
+
+national character varying(20)
+    is read better than the script itself
+
+national char varying(20)
+    is read better than the script itself
+
+nchar varchar(20)
+    is read better than the script itself
+
+nchar varying(20)
+    is read better than the script itself
+
+char byte
+    is read better than the script itself
+
+long varbinary
+    is read better than the script itself
+
+enum("a","b")
+    is read better than the script itself
+
+set("a","b") default "a"
+    is read better than the script itself
+
+varchar(20) charset binary
+    is read better than the script itself
+
+int default 0x1f
+    is read better than the script itself
+
+int default x'1f'
+    is read better than the script itself
+
+double default 1.5e-3
+    is read better than the script itself
+
+double default 1e5
+    is read better than the script itself
+
+bit(3) default 0b101
+    is read better than the script itself
+
+varchar(20) default ""
+    is read better than the script itself
+
+varchar(20) default "plain" not null
+    is read better than the script itself
+
+varchar(20) default "say ""hi"""
+    is read better than the script itself
+
+varchar(20) default "say \"hi\""
+    is read better than the script itself
+
+varchar(20) default "it's"
+    is read better than the script itself
+
+varchar(20) default 'tab\there'
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default tab	here
+
+varchar(20) default 'one' 'two'
+    is read better than the script itself
+
+varchar(20) default '한국어 海 😀'
+    + column t.c #3 : varchar(20)
+    - column t.c #3 : varchar(20) default 한국어 海 ?
+
+varchar(20) default _utf8mb4'x'
+    is read better than the script itself
+
+varchar(20) default n'x'
+    is read better than the script itself
+
+varchar(20) default 0x61
+    is read better than the script itself
+
+varchar(20) default x'6162'
+    is read better than the script itself
+
+text default ('x')
+    + column t.c #3 : text
+    - column t.c #3 : text default _utf8mb4\'x\'
+
+json default ('{}')
+    + column t.c #3 : json
+    - column t.c #3 : json default _utf8mb4\'{}\'
+
+date default (current_date)
+    + column t.c #3 : date
+    - column t.c #3 : date default curdate()
+
+int comment "about c"
+    is read better than the script itself
+
+int comment '\" \' \\ \q \/'
+    is read better than the script itself
+
+int comment "\" ' ''"
+    is read better than the script itself
+
+int key
+    is read better than the script itself
+
+int not null auto_increment key
+    is read better than the script itself
+
+int not null # a comment, with a comma
+    is read better than the script itself
+
+int /*!80000 not null */
+    is read better than the script itself
+
+foreign key (a) references guards_database.parent (id)
+    is read better than the script itself
+
+comment "about t"
+    is read better than the script itself

@@ -1,0 +1,13 @@
+create or replace transient table t (a number(38,0) autoincrement start 1 increment 1 not null, b varchar(16777216), c timestamp_ntz(9), d variant) cluster by (a)
+    - column t.a #1 not null counts up : number(38,0)
+    - column t.b #2 : varchar(16777216)
+    - column t.c #3 : timestamp_ntz(9)
+    - column t.d #4 : variant
+    - table t
+
+\set ON_ERROR_STOP on
+\connect shop
+create table t (a int, b int);
+\echo it's done
+\d t
+    the import is blocked

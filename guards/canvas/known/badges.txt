@@ -1,0 +1,4 @@
+A badge hides an end of its line
+    nothing selected: 33% with keys, 33% with full, 19% with keys, 19% with full
+    a relation being added: 25%, 40%, 33% with overview, 33% with keys, 33% with full, 19%, 19% with overview, 19% with keys, 19% with full
+    all domains chosen: 33% with keys, 33% with full, 19% with keys, 19% with full

@@ -1,0 +1,15 @@
+name of user is "": ["","ann@mail.example","https://avatars.example/1"] instead of ["ann","ann@mail.example","https://avatars.example/1"]
+
+name of user is " ": [" ","ann@mail.example","https://avatars.example/1"] instead of ["ann","ann@mail.example","https://avatars.example/1"]
+
+name of user is "\n\t": ["\n\t","ann@mail.example","https://avatars.example/1"] instead of ["ann","ann@mail.example","https://avatars.example/1"]
+
+name of user is " ": [" ","ann@mail.example","https://avatars.example/1"] instead of ["ann","ann@mail.example","https://avatars.example/1"]
+
+avatar_url of user is "": ["Ann","ann@mail.example",""] instead of ["Ann","ann@mail.example",null]
+
+avatar_url of user is " ": ["Ann","ann@mail.example"," "] instead of ["Ann","ann@mail.example",null]
+
+avatar_url of user is "\n\t": ["Ann","ann@mail.example","\n\t"] instead of ["Ann","ann@mail.example",null]
+
+avatar_url of user is " ": ["Ann","ann@mail.example"," "] instead of ["Ann","ann@mail.example",null]

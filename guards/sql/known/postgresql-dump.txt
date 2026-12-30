@@ -1,0 +1,71 @@
+varbit(5)
+    - column t.c #2 : bit varying(5)
+    + column t.c #2 : bit(1)
+
+national character varying(20)
+    is read better than the script itself
+
+national character(4)
+    is read better than the script itself
+
+integer array
+    is read better than the script itself
+
+integer array[4]
+    is read better than the script itself
+
+bigint default cast('5' as bigint)
+    is read better than the script itself
+
+double precision default 1.5e-3
+    is read better than the script itself
+
+text default 'one'
+  'two'
+    is read better than the script itself
+
+text default U&'\0061bc'
+    is read better than the script itself
+
+text default $tag$a $$ b$tag$
+    is read better than the script itself
+
+"char" default 'a'
+    - column t.c #2 : "char" default 'a'::"char"
+    + column t.c #2 : character(1) default 'a'::character(1)
+
+date default date '2020-01-31'
+    is read better than the script itself
+
+interval default interval '1 day'
+    is read better than the script itself
+
+interval default interval '1' day
+    is read better than the script itself
+
+bit(3) default b'101'
+    - column t.c #2 : bit(3) default '101'::"bit"
+    + column t.c #2 : bit(3) default '101'::bit(1)
+
+bit(3) default '101'
+    - column t.c #2 : bit(3) default '101'::"bit"
+    + column t.c #2 : bit(3) default '101'::bit(1)
+
+bit varying(5) default x'1f'
+    - column t.c #2 : bit varying(5) default '00011111'::"bit"
+    + column t.c #2 : bit(1) default '00011111'::bit(1)
+
+not null a
+    is read better than the script itself
+
+constraint filled not null a
+    is read better than the script itself
+
+constraint filled not null a no inherit
+    is read better than the script itself
+
+exclude using gist (span with &&)
+    is read better than the script itself
+
+exclude using gist (box(point(a, a), point(b, b)) with &&) where (a > 0)
+    is read better than the script itself

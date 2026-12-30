@@ -1,0 +1,4 @@
+comment "about t"
+    not a word about this:
+    + table t
+    - table t -- about t

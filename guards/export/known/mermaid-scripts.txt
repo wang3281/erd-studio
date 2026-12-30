@@ -1,0 +1,7 @@
+create table 테이블
+create table 테이블
+    + table 테이블_in is shown as ____in
+
+alter table t add primary key (b, a)
+    + column t_in.a #1 PK,FK
+    - column t_in.a #1 PK,FK,UK

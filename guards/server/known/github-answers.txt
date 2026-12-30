@@ -1,0 +1,23 @@
+emails, body "": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, body " ": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, body "<!DOCTYPE html><script>\"canary-from-outs": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, body "canary-from-outside": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, body "{\"a\":\"canary-from-outside\"": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, body "data: {\"a\":\"canary-from-outside\"}\n\n": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, body "a=canary-from-outside": status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, a body that stops: status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, a body that breaks: status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, a body that never ends: status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, no connection: status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]
+
+emails, silence: status 502 or 504 instead of ["Ann",null,"https://avatars.example/1"]

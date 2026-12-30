@@ -1,0 +1,5 @@
+Smart Merge into an empty diagram: says 1, makes 0
+
+Smart Merge into a part of the tables: says 1, makes 0
+
+Smart Merge into the same tables: says 1, makes 0

@@ -1,0 +1,38 @@
+national character varying(20)
+national char(4)
+text(1000)
+    REFUSED (42601)
+
+bigint default nextval('own_seq')
+    REFUSED (42P01)
+
+alter table t add column if not exists a text
+    REFUSED (42804)
+
+comment on table t is E'two\nlines'
+    - table t_in -- two\nlines
+    + table t_in -- two lines
+
+comment on column t.a is E'tab\tand \\ back'
+    - column t_in.a #1 not null -- tab\tand \ back
+    + column t_in.a #1 not null -- tab and \ back
+
+create type mood as enum ('sad', 'ok', 'very happy');
+create table person (id serial primary key, mood mood not null default 'ok', moods mood[]);
+create domain email as varchar(255) check (value like '%@%');
+create table person (id serial primary key, mail email not null, other public.email);
+int1
+int3
+middleint
+fixed(8,3)
+blob(1000)
+long
+geometry
+linestring
+multipoint
+multilinestring
+multipolygon
+geometrycollection
+geomcollection
+int not null # a comment, with a comma
+    REFUSED (42704)

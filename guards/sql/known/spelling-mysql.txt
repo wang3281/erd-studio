@@ -1,0 +1,115 @@
+a single line
+    int comment "\" ' ''"
+
+no blanks around symbols
+    int comment "\" ' ''"
+
+blanks and tabs around everything
+    int comment "\" ' ''"
+
+/**/ between all words
+    int comment "\" ' ''"
+
+# after every word
+    int not null # a comment, with a comma
+    comment='about t'
+    comment = 'it''s; -- about, t)'
+    comment 'about t'
+    comment "about t"
+    comment 'C:\\dir'
+    engine=innodb auto_increment=5 default charset=utf8mb4 collate=utf8mb4_0900_ai_ci comment='about t'
+    engine=innodb comment='about t' partition by key (a) partitions 2
+    alter table t add column n int not null default 5 comment 'x'
+    alter table t add index n_idx using btree (b) comment 'x'
+    alter table t add fulltext key n_idx (z) with parser ngram
+    alter table t add foreign key b_idx (b) references parent (id) on delete cascade
+    alter table `t` add constraint `to_parent` foreign key (`b`) references `parent` (`id`) on delete set null on update cascade
+    alter table t add key b_idx (b), add constraint to_parent foreign key (b) references parent (id) on delete cascade
+    alter table t alter column b set default 5
+    alter table t alter b set default 5
+    alter table t alter column b set default (5 + 1)
+    alter table t alter column z drop default
+    alter table t alter z drop default, alter b set default 7
+    alter table t alter column b set invisible (messages)
+    alter table t modify column b int unsigned not null default 5 comment 'x'
+    create index n_idx using btree on t (b desc) comment 'x' algorithm=inplace lock=none (messages)
+    create table copy_of as select a, b from t
+    create table copy_of (n int) as select a from t
+    create or replace view v as select a, b from t where z = ';'
+    create trigger tr before insert on t for each row set new.b = 1
+    create trigger tr before insert on t for each row begin set new.b = 1; set new.z = 'create table no (a int);'; end (messages)
+    create procedure p(in x int, out y varchar(20)) reads sql data comment 'x' begin select code into y from t2 where id = x; end (messages)
+    create event e on schedule every 1 day disable do delete from t2
+    insert into t2 (id) values (1) on duplicate key update code = 'x;y' (messages)
+    insert ignore into t2 set id = 1, code = "a'b" (messages)
+    create table tree (id int primary key, parent_id int, name varchar(20), foreign key (parent_id) references tree (id) on delete cascade);
+    create table one (id int primary key) ;create table two (id int primary key, one_id int, foreign key (one_id) references one (id)); create table three (id int primary key)
+    create table one (id int primary key) comment 'first'; create table one_again like one; alter table one_again add column more int after id, comment 'second';
+    create table wide ( id int primary key , name varchar(20) default 'x' not null comment 'long' , other_id int , foreign key (other_id) references wide (id) on delete cascade );
+
+names in quotes
+    int not null # a comment, with a comma
+
+strings in the other form
+    enum('a')
+    enum('a','b')
+    enum ( 'a' , 'b' )
+    enum('a','b') not null default 'a'
+    enum('a','b') character set latin1 collate latin1_bin
+    set('a','b')
+    set('a','b') not null default 'a,b'
+    varchar(20) charset utf8mb4 collate utf8mb4_bin not null default 'x'
+    varchar(20) default ''
+    varchar(20) default 'plain'
+    varchar(20) default 'it''s'
+    varchar(20) default 'it\'s'
+    varchar(20) default 'with "double" quotes'
+    varchar(20) default 'with `backtick`'
+    varchar(20) default 'a # b'
+    varchar(20) default 'a, b'
+    varchar(20) default '(' not null
+    varchar(20) default ')'
+    varchar(20) default 'back\\slash'
+    varchar(20) default 'line\nbreak'
+    varchar(20) default 'tab\there'
+    varchar(20) default '한국어 海 😀'
+    varchar(20) default 'primary key'
+    varchar(20) default 'not null'
+    char(3) default 'abc'
+    varbinary(4) default 'ab'
+    text default ('x')
+    json default ('{}')
+    date default '2020-01-31'
+    time default '12:30:00'
+    datetime default '2020-01-31 12:30:00'
+    datetime default now() on update now() comment 'changed'
+    int comment 'about c'
+    int not null comment 'it''s; -- about, c)'
+    int comment 'it\'s # about c'
+    int comment 'C:\\dir\\new'
+    int comment 'two\nlines'
+    int comment '100\% of \_'
+    int comment 'primary key' not null
+    int unsigned auto_increment not null unique comment 'number'
+    int not null unique key comment 'x'
+    int auto_increment primary key comment 'number'
+    int not null constraint positive check (c > 0) not enforced comment 'x'
+    int as (a + (a * 2)) stored unique comment 'twice'
+    int comment 'x' references parent (id) match full on delete no action on update restrict
+    `index` varchar(20) default 'x'
+    `check` int comment 'x'
+    comment='about t'
+    comment = 'it''s; -- about, t)'
+    comment 'about t'
+    comment 'C:\\dir'
+    engine=innodb auto_increment=5 default charset=utf8mb4 collate=utf8mb4_0900_ai_ci comment='about t'
+    engine=innodb, auto_increment=5, comment='about t', row_format=dynamic
+    engine=innodb comment='about t' partition by key (a) partitions 2
+    alter table t add column n int not null default 5 comment 'x'
+    alter table t add (n decimal(10,2) default 1.5, m varchar(20) comment 'a, b')
+    alter table t add column n varchar(20) default 'a, b', add column m int not null
+    alter table t modify column b int unsigned not null default 5 comment 'x'
+    alter table t change b `C` int comment 'x' first
+    set foreign_key_checks = 0; drop table if exists `pet`; create table `pet` ( `id` int not null auto_increment comment 'number', `person_id` int default null, primary key (`id`), key `person_idx` (`person_id`), constraint `pet_person` foreign key (`person_id`) references `person` (`id`) ) engine=innodb auto_increment=7 default charset=utf8mb4 collate=utf8mb4_0900_ai_ci; lock tables `pet` write; /*!40000 alter table `pet` disable keys */; insert into `pet` values (1,null),(2,null); /*!40000 alter table `pet` enable keys */; unlock tables; drop table if exists `person`; create table `person` ( `id` int not null, `made` timestamp null default current_timestamp on update current_timestamp, primary key (`id`) ) engine=innodb default charset=utf8mb4; set foreign_key_checks = 1;
+    create table one (id int primary key) comment 'first'; create table one_again like one; alter table one_again add column more int after id, comment 'second';
+    create table wide ( id int primary key , name varchar(20) default 'x' not null comment 'long' , other_id int , foreign key (other_id) references wide (id) on delete cascade );
