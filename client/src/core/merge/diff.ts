@@ -1,5 +1,5 @@
 import { normalizeSingleLineText, quoteIdentifier } from "../generator/ddl";
-import { getRelationFlow } from "../model/graph";
+import { getRelationFlow, isSuggestion } from "../model/graph";
 import { getPrimaryKeyColumns } from "../model/keys";
 import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
 import type {
@@ -313,11 +313,6 @@ export function isForeignKeyStated(
   return !unclearForeignKeys?.get(childTable)?.some(({ columnKeys, parentKey }) => (
     !columnKeys || columnKeys.includes(childColumn) || parentKey === parentTable
   ));
-}
-
-/** Suggested by the app or an AI. A foreign key in the DDL confirms it. */
-export function isSuggestion({ source }: Relation): boolean {
-  return source === "ai" || source === "inferred";
 }
 
 function hasSameActions(a: Relation, b: Relation): boolean {

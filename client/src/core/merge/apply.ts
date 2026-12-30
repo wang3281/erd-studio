@@ -1,10 +1,10 @@
 import type { Column, Entity, ERDSchema, Relation, WrittenName } from "../model/types";
-import { getRelationFlow } from "../model/graph";
+import { getRelationFlow, isSuggestion } from "../model/graph";
 import { createMeasuredTables, findEmptyPosition } from "../layout/index";
 import { recalcEntityDimensions } from "../../canvas/measure";
 import type { ApplyOptions, ColumnDiff, RelationDiff, SchemaDiff } from "./types";
 import { DEFAULT_APPLY_OPTIONS } from "./types";
-import { isSameComment, isSameName, isSuggestion, normName } from "./diff";
+import { isSameComment, isSameName, normName } from "./diff";
 
 export interface ApplyResult {
   schema: ERDSchema;

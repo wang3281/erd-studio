@@ -308,12 +308,18 @@ export function registerProjectRoutes(
 
   app.get<{ Params: { name: string } }>("/projects/:name", async (req, reply) => {
     if (readAccess === "private" && !ensureEditor(req, reply)) return;
+    const name = req.params.name;
+    const current = db.getProjectMeta(name);
+    const known = parseIfMatch(req.headers["if-none-match"]);
+    // An open project asks every few seconds whether it is still up to date. That
+    // costs next to nothing, so it does not count as opening the project.
+    if (current && known?.kind === "tags" && known.tags.includes(validatorFor(current.updatedAt, current.version))) {
+      return reply.code(304).header("ETag", etagFor(current.updatedAt, current.version)).send();
+    }
     if (!req.isEditor && !anonymousReads.check(clientAddressKey(req.ip))) {
       reply.header("Retry-After", "60");
       return reply.code(429).send({ ok: false, error: "too many requests; please try again later" });
     }
-    const name = req.params.name;
-    const current = db.getProjectMeta(name);
     if (!current) {
       return reply.code(404).send({ ok: false, error: "not found" });
     }

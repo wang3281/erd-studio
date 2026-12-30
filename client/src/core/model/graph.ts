@@ -28,8 +28,13 @@ export interface RelationVisibility {
   showInferredRelations?: boolean;
 }
 
+/** Suggested by the app or an AI. A foreign key in the DDL confirms it. */
+export function isSuggestion({ source }: Relation): boolean {
+  return source === "ai" || source === "inferred";
+}
+
 export function isRelationVisible(relation: Relation, showInferredRelations: boolean): boolean {
-  return showInferredRelations || (relation.source !== "inferred" && relation.source !== "ai");
+  return showInferredRelations || !isSuggestion(relation);
 }
 
 /** The app made this relation from two equal column names, and nobody has drawn, edited or chosen it. */
@@ -37,16 +42,24 @@ export function isGuess({ source, cardinality, onDelete, onUpdate }: Relation): 
   return source === "inferred" && cardinality === "N:1" && !onDelete && !onUpdate;
 }
 
+type RelationEnds = Pick<Relation, "sourceEntityId" | "sourceColumnId" | "targetEntityId" | "targetColumnId">;
+
 /** The two columns that a relation joins, in either direction. An id can be any text, so it is quoted. */
-function getColumnPair({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }: Relation): string {
+export function getColumnPair({ sourceEntityId, sourceColumnId, targetEntityId, targetColumnId }: RelationEnds): string {
   return [JSON.stringify([sourceEntityId, sourceColumnId]), JSON.stringify([targetEntityId, targetColumnId])].sort().join();
 }
 
-/** Leaves out the guesses that a confirmed relation between the same two columns has settled. */
+/** The guesses that a confirmed relation between the same two columns has settled. */
+export function findSettledGuesses(relations: readonly Relation[]): ReadonlySet<Relation> {
+  const guesses = relations.filter(isGuess);
+  if (guesses.length === 0) return new Set();
+  const confirmed = new Set(relations.filter((relation) => !isGuess(relation)).map(getColumnPair));
+  return new Set(guesses.filter((guess) => confirmed.has(getColumnPair(guess))));
+}
+
 export function dropSettledGuesses(relations: readonly Relation[]): Relation[] {
-  if (!relations.some(isGuess)) return [...relations];
-  const settled = new Set(relations.filter((relation) => !isGuess(relation)).map(getColumnPair));
-  return relations.filter((relation) => !isGuess(relation) || !settled.has(getColumnPair(relation)));
+  const settled = findSettledGuesses(relations);
+  return relations.filter((relation) => !settled.has(relation));
 }
 
 const tablesById = new WeakMap<readonly Entity[], ReadonlyMap<string, Entity>>();

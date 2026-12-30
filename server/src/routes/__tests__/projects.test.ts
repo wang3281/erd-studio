@@ -1032,6 +1032,46 @@ test("GET /projects/:name is limited per address for readers, not for editors", 
   }
 });
 
+test("GET /projects/:name answers 304 while the reader has the stored version", async () => {
+  const app = await makeApp(5_000_000, "public", createMemoryDb(), { maxAnonymousReads: 1 });
+  const save = (headers: Record<string, string>, extra = {}) =>
+    app.inject({ method: "PUT", url: "/projects/shop", headers: { ...EDITOR_HEADERS, ...headers }, payload: { schema: validSchema("shop", extra) } });
+  const read = (known: string) => app.inject({ method: "GET", url: "/projects/shop", headers: { "if-none-match": known } });
+  try {
+    const first = String((await save({})).headers.etag);
+    // More often than a reader without a password can open projects.
+    for (const known of [first, first, `W/${first}`, `"other", ${first}`]) {
+      const res = await read(known);
+      assert.equal(res.statusCode, 304);
+      assert.equal(res.headers.etag, first);
+      assert.equal(res.body, "");
+    }
+
+    const second = String((await save({ "if-match": first }, { note: "changed" })).headers.etag);
+    const changed = await read(first);
+    assert.equal(changed.statusCode, 200);
+    assert.equal(changed.headers.etag, second);
+    assert.equal(changed.json().schema.note, "changed");
+    // Anything but the stored version counts as opening the project, also a header that makes no sense.
+    assert.equal((await read(first)).statusCode, 429);
+    assert.equal((await read('"broken')).statusCode, 429);
+    assert.equal((await read(second)).statusCode, 304);
+  } finally {
+    await app.close();
+  }
+});
+
+test("GET /projects/:name does not tell a stranger whether a private project has changed", async () => {
+  const app = await makeApp(5_000_000, "private");
+  try {
+    const put = await app.inject({ method: "PUT", url: "/projects/shop", headers: EDITOR_HEADERS, payload: { schema: validSchema("shop") } });
+    const headers = { "if-none-match": String(put.headers.etag) };
+    assert.equal((await app.inject({ method: "GET", url: "/projects/shop", headers })).statusCode, 401);
+  } finally {
+    await app.close();
+  }
+});
+
 test("GET /projects/:name shows changes that leave updated_at and version as they were", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "erd-projects-test-"));
   const path = join(dir, "erd.db");

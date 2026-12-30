@@ -52,6 +52,8 @@ export interface AppState {
     serverReachable: boolean | null;
     dirty: boolean;
     hasPersistedProject: boolean;
+    /** The project as the server had it when it was opened, saved or compared last. Null for a local draft. */
+    serverSchema: ERDSchema | null;
     saveState: SaveState;
     /** Whether unsaved changes can be backed up in this browser (null until first attempt). */
     browserDraftAvailable: boolean | null;
@@ -97,6 +99,7 @@ export type Action =
   | { type: "TOGGLE_INFERRED_RELATIONS" }
   | { type: "SET_SCHEMA_NAME"; name: string }
   | { type: "LOAD_SCHEMA"; schema: ERDSchema }
+  | { type: "MERGE_SERVER_SCHEMA"; schema: ERDSchema; documentGeneration: number }
   | { type: "LOAD_SAMPLE"; schema: ERDSchema }
   | { type: "RESTORE_DRAFT"; schema: ERDSchema }
   | { type: "SET_BROWSER_DRAFT_AVAILABLE"; available: boolean }

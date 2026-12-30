@@ -6,12 +6,13 @@ import { autoLayout } from "./index";
 export const DOMAIN_BOX_PADDING = 28;
 export const DOMAIN_LABEL_HEIGHT = 56;
 
+/** Space between the tables of a domain. */
+export const CARD_GAP_X = 80;
+export const CARD_GAP_Y = 72;
 const START = 80;
-const CARD_GAP_X = 80;
-const CARD_GAP_Y = 72;
 const GROUP_GAP = 64;
 /** Typical canvas width ÷ height with the sidebar open, and sometimes the drawer. */
-const TARGET_ASPECT = 1.3;
+export const TARGET_ASPECT = 1.3;
 
 interface Cluster {
   entities: Entity[];

@@ -23,7 +23,14 @@ npm ci
 npm run typecheck
 npm test
 npm run build
+
+cd ../mcp
+npm ci
+npm run typecheck
+npm test
 ```
+
+The MCP server uses code of `client/src/core`, and its tests start the server of `server/`.
 
 Parser or Smart Merge changes should add a minimal regression test under `client/src/core/parser/__tests__` or `client/src/core/merge/__tests__`. Authentication and project-access changes must cover the relevant `401`, `403`, session expiry, logout, and same-origin cases.
 

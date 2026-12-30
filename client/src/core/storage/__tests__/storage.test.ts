@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   saveProject,
   loadProject,
+  loadNewerProject,
   listProjects,
   deleteProject,
   exportToJSON,
@@ -80,6 +81,9 @@ beforeEach(() => {
     if (method === "GET") {
       const project = projects.get(name);
       if (!project) return jsonResponse({ ok: false, error: "not found" }, 404);
+      if (new Headers(init?.headers).get("If-None-Match") === `"${validatorFor(project.updatedAt, project.version)}"`) {
+        return new Response(null, { status: 304 });
+      }
       return jsonResponse(
         { schema: project.schema, updatedAt: project.updatedAt, version: project.version },
         200,
@@ -238,6 +242,84 @@ describe("storage", () => {
 
     await expect(saveProject({ ...loaded!, viewport: { x: 2, y: 2, zoom: 1 } })).rejects.toBeInstanceOf(StorageConflictError);
     expect(projects.get(schema.name)?.schema.viewport.x).toBe(100);
+  });
+
+  describe("loadNewerProject", () => {
+    const saveElsewhere = (schema: ERDSchema, x: number) => {
+      const version = projects.get(schema.name)!.version + 1;
+      projects.set(schema.name, { schema: { ...schema, viewport: { x, y: 0, zoom: 1 } }, updatedAt: `external${version}`, version });
+    };
+
+    it("answers only what somebody else saved, once, and lets the next save build on it", async () => {
+      const schema = createSchema({ name: "live" });
+      await saveProject(schema);
+      expect(await loadNewerProject("live")).toBeNull();
+
+      saveElsewhere(schema, 100);
+      expect((await loadNewerProject("live"))?.viewport?.x).toBe(100);
+      expect(await loadNewerProject("live")).toBeNull();
+      await saveProject({ ...schema, viewport: { x: 1, y: 0, zoom: 1 } });
+      expect(projects.get("live")?.schema.viewport?.x).toBe(1);
+    });
+
+    it("asks for nothing that was not opened here", async () => {
+      expect(await loadNewerProject("never-opened")).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("leaves a refused, missing or broken answer to the next save", async () => {
+      const schema = createSchema({ name: "live-refused" });
+      await saveProject(schema);
+      const asked = vi.fn();
+      vi.stubGlobal("window", { dispatchEvent: asked });
+      const answer = vi.mocked(fetch);
+      answer.mockResolvedValueOnce(jsonResponse({ ok: false }, 401));
+      expect(await loadNewerProject(schema.name)).toBeNull();
+      answer.mockResolvedValueOnce(jsonResponse({ ok: false }, 404));
+      expect(await loadNewerProject(schema.name)).toBeNull();
+      answer.mockResolvedValueOnce(jsonResponse({ schema: { version: 1 }, updatedAt: "x", version: 9 }));
+      await expect(loadNewerProject(schema.name)).rejects.toThrow("Invalid project schema");
+      expect(asked).not.toHaveBeenCalled();
+
+      saveElsewhere(schema, 100);
+      await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
+    });
+
+    it("drops an answer that a save has overtaken", async () => {
+      const schema = createSchema({ name: "live-late" });
+      await saveProject(schema);
+      let answer: (response: Response) => void = () => {};
+      vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const newer = loadNewerProject(schema.name);
+      await saveProject({ ...schema, viewport: { x: 7, y: 0, zoom: 1 } });
+      answer(jsonResponse({ schema, updatedAt: "old", version: 1 }, 200, { ETag: '"old:1"' }));
+      expect(await newer).toBeNull();
+      await saveProject({ ...schema, viewport: { x: 8, y: 0, zoom: 1 } });
+      expect(projects.get(schema.name)?.schema.viewport?.x).toBe(8);
+    });
+
+    it("drops an answer if the project was opened again meanwhile, so that the next one is not empty", async () => {
+      const schema = createSchema({ name: "live-reopened" });
+      await saveProject(schema);
+      let answer: (response: Response) => void = () => {};
+      vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const newer = loadNewerProject(schema.name);
+      await loadProject(schema.name);
+      const changed = { ...schema, viewport: { x: 7, y: 0, zoom: 1 } };
+      projects.set(schema.name, { schema: changed, updatedAt: "new", version: 2 });
+      answer(jsonResponse({ schema: changed, updatedAt: "new", version: 2 }, 200, { ETag: '"new:2"' }));
+      expect(await newer).toBeNull();
+      expect((await loadNewerProject(schema.name))?.viewport?.x).toBe(7);
+    });
+
+    it("does not wait for ever", async () => {
+      const schema = createSchema({ name: "live-silent" });
+      await saveProject(schema);
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new Error("too late")));
+      vi.mocked(fetch).mockImplementationOnce((_, init) => (init?.signal?.aborted ? Promise.reject(init.signal.reason) : new Promise(() => {})));
+      await expect(loadNewerProject(schema.name)).rejects.toThrow("too late");
+      timeout.mockRestore();
+    });
   });
 
   it("exportToJSON + importFromJSON", () => {

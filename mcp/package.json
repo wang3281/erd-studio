@@ -1,0 +1,26 @@
+{
+  "name": "erd-mcp",
+  "private": true,
+  "version": "0.1.0-alpha.4",
+  "description": "MCP server that lets AI assistants read and edit ERD Studio projects",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.js --log-level=warning",
+    "typecheck": "tsc -p tsconfig.json",
+    "pretest": "npm run build",
+    "test": "node --import tsx --test \"src/**/*.test.ts\""
+  },
+  "engines": {
+    "node": ">=22.14"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@types/node": "^24.19.5",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.17",
+    "typescript": "~6.0.3",
+    "zod": "^4.6.7"
+  }
+}

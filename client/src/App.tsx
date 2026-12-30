@@ -24,11 +24,13 @@ import { DraftRestoreBanner } from "./components/DraftRestoreBanner";
 import { useBrowserDraft, type DraftOffer } from "./hooks/useBrowserDraft";
 import { useElementSize } from "./hooks/useElementSize";
 import { usePresence } from "./hooks/usePresence";
+import { useServerChanges } from "./hooks/useServerChanges";
 import { useViewUrl } from "./hooks/useViewUrl";
 import { saveProject, StorageAuthError, StorageConflictError, StorageSizeError } from "./core/storage/index";
 import { getSessionGeneration, getSessionInfo } from "./core/auth/index";
 import type { SQLDialect } from "./core/generator/ddl";
 import { generateSelectTemplate } from "./core/generator/select";
+import { hasTableChanges, type TableChanges } from "./core/merge/threeWay";
 import { findJoinPath } from "./core/model/graph";
 import type { Entity } from "./core/model/types";
 import { SAMPLE_FOCUS_TABLE } from "./core/samples/ecommerce";
@@ -75,6 +77,20 @@ interface ToastState {
   message: string;
   detail?: string;
   tone: ToastTone;
+}
+
+/** Others can save again between a merge and the save that follows it. */
+const MAX_SAVE_ATTEMPTS = 3;
+
+/** Such as "추가 coupons · 변경 orders, users". */
+function describeTableChanges({ added, changed, removed }: TableChanges): string {
+  return ([["추가", added], ["변경", changed], ["삭제", removed]] as const)
+    .filter(([, tables]) => tables.length > 0)
+    .map(([label, tables]) => {
+      const names = tables.slice(0, 3).map(({ name }) => name).join(", ");
+      return `${label} ${names}${tables.length > 3 ? ` 외 ${tables.length - 3}개` : ""}`;
+    })
+    .join(" · ");
 }
 
 /** `ids` without `removed`. The same array when nothing changes, so nothing is recomputed for it. */
@@ -354,6 +370,63 @@ function AppInner() {
     setEditToolsPreference(!toolsOpen);
   };
 
+  // The previews in these dialogs would not notice if the diagram changed under them.
+  const isPreviewOpen = state.ui.showDDLModal || state.ui.showAIModal || state.ui.showProjectList;
+  const pullServerChanges = useServerChanges({
+    state,
+    dispatch,
+    isPaused: isPreviewOpen || state.persistence.saveState === "saving",
+    onMerged: (changes) => {
+      const hint = state.isEditor ? " (실행 취소: Cmd/Ctrl+Z)" : "";
+      showToast("다른 곳에서 바뀐 내용을 반영했습니다", "info", `${describeTableChanges(changes)}${hint}`);
+    },
+  });
+
+  const saveOpenProject = useCallback(async ({ isAutomatic }: { isAutomatic: boolean }) => {
+    if (inFlightSaveRef.current) return;
+    inFlightSaveRef.current = true;
+    const docGen = documentGenerationRef.current;
+    dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
+    try {
+      let hasMerged = false;
+      let snapshot = schemaRef.current;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await saveProject(snapshot);
+          break;
+        } catch (err) {
+          if (!(err instanceof StorageConflictError) || attempt === MAX_SAVE_ATTEMPTS) throw err;
+          // Somebody else was faster. Their changes and these ones are saved together. Also
+          // without a newer version now, because a check that was on its way can have brought it.
+          const changes = await pullServerChanges().catch(() => null);
+          if (documentGenerationRef.current !== docGen) throw err;
+          hasMerged ||= changes !== null && hasTableChanges(changes);
+          snapshot = schemaRef.current;
+        }
+      }
+      const unchanged = isSameContent(schemaRef.current, snapshot);
+      dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
+      // The message about the merge says more.
+      if (documentGenerationRef.current === docGen && unchanged && !hasMerged) {
+        showToast(isAutomatic ? "Auto-saved" : "Saved", isAutomatic ? "info" : "success");
+      }
+    } catch (err) {
+      dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
+      if (documentGenerationRef.current === docGen) {
+        if (err instanceof StorageConflictError) {
+          showToast("Save conflict — reload the project before saving again", "info");
+        } else if (err instanceof StorageSizeError) {
+          showToast(tooLargeToSaveMessage, "danger");
+        } else if (!isAutomatic) {
+          // Silent otherwise — auth-fail event handles re-lock.
+          showToast(err instanceof StorageAuthError ? "Editor permission expired — unlock again" : "Save failed", "info");
+        }
+      }
+    } finally {
+      inFlightSaveRef.current = false;
+    }
+  }, [dispatch, pullServerChanges, showToast]);
+
   const handleSave = useCallback(async () => {
     if (!state.isEditor) {
       showToast("Unlock for editing to save", "info");
@@ -367,36 +440,9 @@ function AppInner() {
       showToast("New drafts require Save As", "info");
       return;
     }
-    if (inFlightSaveRef.current) return;
-    inFlightSaveRef.current = true;
-    const snapshot = schemaRef.current;
-    const docGen = documentGenerationRef.current;
-    dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
-    try {
-      await saveProject(snapshot);
-      const unchanged = isSameContent(schemaRef.current, snapshot);
-      dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
-      if (documentGenerationRef.current === docGen && unchanged) {
-        showToast("Saved", "success");
-      }
-    } catch (err) {
-      dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
-      if (documentGenerationRef.current === docGen) {
-        if (err instanceof StorageAuthError) {
-          showToast("Editor permission expired — unlock again", "info");
-        } else if (err instanceof StorageConflictError) {
-          showToast("Save conflict — reload the project before saving again", "info");
-        } else if (err instanceof StorageSizeError) {
-          showToast(tooLargeToSaveMessage, "danger");
-        } else {
-          showToast("Save failed", "info");
-        }
-      }
-    } finally {
-      inFlightSaveRef.current = false;
-    }
+    await saveOpenProject({ isAutomatic: false });
   }, [
-    dispatch,
+    saveOpenProject,
     showToast,
     state.isEditor,
     offlineSaveMessage,
@@ -558,7 +604,8 @@ function AppInner() {
     state.ui.showProjectList,
   ]);
 
-  useEffect(() => {
+  // In a layout effect, so that a save right after a merge cannot miss it.
+  useLayoutEffect(() => {
     schemaRef.current = state.schema;
     documentGenerationRef.current = state.documentGeneration;
   }, [state.schema, state.documentGeneration]);
@@ -569,40 +616,13 @@ function AppInner() {
       || state.persistence.serverReachable !== true
       || !state.persistence.hasPersistedProject
       || !state.persistence.dirty
+      || isPreviewOpen
     ) return;
-    const timer = window.setInterval(() => {
-      if (inFlightSaveRef.current) return;
-      inFlightSaveRef.current = true;
-      const snapshot = schemaRef.current;
-      const docGen = documentGenerationRef.current;
-      dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
-      saveProject(snapshot)
-        .then(
-          () => {
-            const unchanged = isSameContent(schemaRef.current, snapshot);
-            dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
-            if (documentGenerationRef.current === docGen && unchanged) {
-              showToast("Auto-saved", "info");
-            }
-          },
-          (err) => {
-            dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
-            if (documentGenerationRef.current === docGen && err instanceof StorageConflictError) {
-              showToast("Save conflict — reload the project before saving again", "info");
-            } else if (documentGenerationRef.current === docGen && err instanceof StorageSizeError) {
-              showToast(tooLargeToSaveMessage, "danger");
-            }
-            // Other failures stay silent — auth-fail event handles re-lock.
-          },
-        )
-        .finally(() => {
-          inFlightSaveRef.current = false;
-        });
-    }, 30_000);
+    const timer = window.setInterval(() => void saveOpenProject({ isAutomatic: true }), 30_000);
     return () => window.clearInterval(timer);
   }, [
-    dispatch,
-    showToast,
+    isPreviewOpen,
+    saveOpenProject,
     state.isEditor,
     state.persistence.dirty,
     state.persistence.hasPersistedProject,

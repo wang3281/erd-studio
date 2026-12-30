@@ -16,6 +16,7 @@ ERD Studio is a local-first visual database design tool. Paste MySQL or PostgreS
 - Find the shortest join path between two tables with `Shift`+click, and jump anywhere with `Cmd/Ctrl+K` by physical name, logical name, or column.
 - Share exactly what you see. The address bar always describes the current view, and teammates who open the link get the same focus, filter, and camera.
 - Export PostgreSQL, MySQL, DBML, Mermaid, PNG, and lossless ERD Studio JSON.
+- Let an AI assistant such as Claude Code, Cursor or Codex read and edit your projects through [MCP](mcp/README.md), while you watch the changes appear in the open diagram.
 - Work entirely in the browser, or add the optional Fastify/SQLite server for shared projects and AI relation suggestions.
 
 The public example in [`examples/marketplace-platform.sql`](examples/marketplace-platform.sql) contains 26 tables, 242 columns, and 47 foreign keys. Its incremental companion adds 2 tables and 5 foreign keys to exercise Smart Merge.
@@ -46,6 +47,8 @@ npm run dev
 ```
 
 Vite proxies `/api` to `http://localhost:3001` during development.
+
+To let an AI assistant work on these projects, set up the [MCP server](mcp/README.md).
 
 ## Reading and sharing a schema
 
@@ -83,7 +86,7 @@ When two tables have the same name, the second one is written `users~2`.
 
 Links contain table names. Treat them like the schema itself when posting them outside your team.
 
-With the server running, people who have the same project open see each other's avatars. Presence is kept in memory for under a minute, and names are whatever each person typed under 초대 (invite), or their OAuth display name.
+With the server running, people who have the same project open see each other's avatars. What one of them or an AI saves appears for the others within about five seconds, merged with what they have not saved yet, and `Cmd/Ctrl+Z` takes it back. If both changed the same field, what is saved last stays. Presence is kept in memory for under a minute, and names are whatever each person typed under 초대 (invite), or their OAuth display name.
 
 ## Security defaults
 
@@ -108,6 +111,12 @@ npm ci
 npm run typecheck
 npm test
 npm run build
+npm audit --audit-level=moderate
+
+cd ../mcp
+npm ci
+npm run typecheck
+npm test
 npm audit --audit-level=moderate
 ```
 

@@ -40,6 +40,8 @@ Project reads are private by default:
 
 `change` is the new project, but in its two lists `[start, count]` stands for items of the stored list. Every other item is written out. A number in place of the `columns` of a table means the columns of the stored table at that position. A stored item can be used once. `sha256` is the checksum of the new project as `JSON.stringify` writes it, in UTF-8. The server stores the new project in the same form as after a `PUT`, with the same checks, limits and conflict answer. If the result has another checksum, it stores nothing and answers `422`, and the client sends the whole project with `PUT`.
 
+`GET /api/projects/:name` answers `304` without a body if `If-None-Match` names the current version. The app asks this every five seconds for the project that is open. Such answers do not count towards the limit on anonymous reads.
+
 OAuth and editor sessions use separate cookies. The editor cookie is `erd-editor-session` for local HTTP development and `__Host-erd-editor-session` for secure production. The OAuth session cookie remains separate.
 
 ## Configuration

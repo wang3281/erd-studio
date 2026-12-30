@@ -1714,6 +1714,13 @@ function findNamedTable(state: ParserState, table: TableName, position: number, 
   return null;
 }
 
+/** The table that a COMMENT statement is about, if the DDL creates it. */
+function findCommentedTable(state: ParserState, table: TableName, position: number, statement: string): Entity | null {
+  const found = findNamedTable(state, table, position, statement);
+  if (found && !found.entity) addWarning(state, position, `${statement} ${table.name}: this DDL does not create the table - skipped`, table.name);
+  return found?.entity ?? null;
+}
+
 /** Like findNamedTable, for statements that can hold keys. */
 function findStatementTable(state: ParserState, table: TableName, position: number, statement: string): StatementTable | null {
   const found = findNamedTable(state, table, position, statement);
@@ -2295,7 +2302,7 @@ export function parse(tokens: Token[], input: string): {
           if (table && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
             if (commentText !== null) {
-              const entity = findNamedTable(state, table, position, "COMMENT ON TABLE")?.entity;
+              const entity = findCommentedTable(state, table, position, "COMMENT ON TABLE");
               if (entity) entity.comment = commentText;
             }
           }
@@ -2317,7 +2324,7 @@ export function parse(tokens: Token[], input: string): {
           if (colName && expectKeyword(state, "IS")) {
             const commentText = readSqlStringLiteral(state, false);
             if (commentText !== null && table) {
-              const entity = findNamedTable(state, table, position, "COMMENT ON COLUMN")?.entity;
+              const entity = findCommentedTable(state, table, position, "COMMENT ON COLUMN");
               const column = entity && findColumnByName(state, entity, colName);
               if (column) column.comment = commentText;
             }

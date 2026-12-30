@@ -16,6 +16,7 @@ ERD Studio는 로컬 우선 방식의 시각적 데이터베이스 설계 도구
 - `Shift`+클릭으로 두 테이블 사이의 최단 조인 경로를 찾고, `Cmd/Ctrl+K`로 물리명·논리명·컬럼명을 검색해 바로 이동합니다.
 - 지금 보는 화면을 그대로 공유합니다. 주소창이 항상 현재 화면을 나타내므로, 링크를 연 팀원에게 같은 포커스·필터·위치가 보입니다.
 - PostgreSQL, MySQL, DBML, Mermaid, PNG 및 무손실 ERD Studio JSON으로 내보낼 수 있습니다.
+- Claude Code, Cursor, Codex 같은 AI가 [MCP](mcp/README.ko.md)로 프로젝트를 읽고 고칠 수 있습니다. 바뀐 내용은 열어 둔 다이어그램에 바로 나타납니다.
 - 브라우저에서만 사용할 수 있으며, 선택 사항인 Fastify/SQLite 서버를 추가하면 프로젝트 공유와 AI 관계 제안을 사용할 수 있습니다.
 
 공개 예제인 [`examples/marketplace-platform.sql`](examples/marketplace-platform.sql)에는 테이블 26개, 컬럼 242개, 외래 키 47개가 포함되어 있습니다. 함께 제공되는 증분 예제는 테이블 2개와 외래 키 5개를 추가하여 Smart Merge를 검증합니다.
@@ -46,6 +47,8 @@ npm run dev
 ```
 
 개발 중에는 Vite가 `/api` 요청을 `http://localhost:3001`로 프록시합니다.
+
+AI가 이 프로젝트들을 다루게 하려면 [MCP 서버](mcp/README.ko.md)를 설정하세요.
 
 ## 스키마 읽기와 공유
 
@@ -83,7 +86,7 @@ https://erd.example.com/?project=shop&domain=order&focus=orders&depth=1&zoom=85
 
 링크에는 테이블 이름이 들어 있습니다. 팀 밖에 올릴 때는 스키마와 똑같이 취급하세요.
 
-서버를 함께 실행하면 같은 프로젝트를 열어 둔 사람들이 서로의 아바타를 볼 수 있습니다. 접속 정보는 메모리에 1분 미만으로만 보관되며, 이름은 각자 초대 창에서 입력한 이름이나 OAuth 표시 이름입니다.
+서버를 함께 실행하면 같은 프로젝트를 열어 둔 사람들이 서로의 아바타를 볼 수 있습니다. 그중 한 명이나 AI가 저장한 내용은 5초쯤 안에 다른 사람 화면에도 나타나고, 그 사람이 아직 저장하지 않은 변경과 합쳐집니다. `Cmd/Ctrl+Z`를 누르면 되돌립니다. 같은 항목을 양쪽에서 바꿨다면 나중에 저장한 쪽이 남습니다. 접속 정보는 메모리에 1분 미만으로만 보관되며, 이름은 각자 초대 창에서 입력한 이름이나 OAuth 표시 이름입니다.
 
 ## 보안 기본값
 
@@ -108,6 +111,12 @@ npm ci
 npm run typecheck
 npm test
 npm run build
+npm audit --audit-level=moderate
+
+cd ../mcp
+npm ci
+npm run typecheck
+npm test
 npm audit --audit-level=moderate
 ```
 

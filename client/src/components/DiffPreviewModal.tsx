@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import type { Entity, ERDSchema, Relation } from "../core/model/types";
-import type { ColumnDiff, EntityDiff, NamedRelation, RelationDiff, SchemaDiff } from "../core/merge";
-import { applyDiff, findLostRelations, findRelationsOfTables, isAllUnchanged, isSuggestion } from "../core/merge";
+import type { ColumnDiff, EntityDiff, NamedRelation, SchemaDiff } from "../core/merge";
+import { applyDiff, findLostRelations, findRelationsOfTables, formatRelationChange, formatRelKey, isAllUnchanged } from "../core/merge";
 import { ModalFrame } from "./ModalFrame";
 import { RowList } from "./RowList";
 import { toggleId } from "./diffPreviewState";
@@ -381,24 +381,6 @@ function countColumnDiffs(diffs: ColumnDiff[]) {
   };
 }
 
-function formatActions(relation: Relation | undefined): string {
-  const parts = [
-    ...(relation?.onDelete ? [`ON DELETE ${relation.onDelete}`] : []),
-    ...(relation?.onUpdate ? [`ON UPDATE ${relation.onUpdate}`] : []),
-  ];
-  return parts.join(" ") || "no action set";
-}
-
-/** A suggestion becomes a foreign key when the DDL has it. */
-function formatRelationChange({ currentRelation, incomingRelation, isReversed }: RelationDiff): string {
-  const before = formatActions(currentRelation);
-  const after = formatActions(incomingRelation);
-  const parts = isReversed ? ["turned to the direction in the DDL"] : [];
-  if (currentRelation && isSuggestion(currentRelation)) parts.push(`suggested → in the DDL, ${after}`);
-  else if (before !== after) parts.push(`${before} → ${after}`);
-  return parts.join("; ");
-}
-
 function describeNoChanges(hasSkippedParts: boolean, hasWarnings: boolean): string {
   if (hasSkippedParts) return "The DDL changes nothing, but parts of it were skipped. Go back to see them.";
   if (hasWarnings) return "The DDL changes nothing, but parts of it were skipped. See the warnings below.";
@@ -412,9 +394,4 @@ function countRelations(relations: Relation[]): Map<string, number> {
     for (const id of new Set([sourceEntityId, targetEntityId])) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
   return counts;
-}
-
-function formatRelKey(key: string): string {
-  // key shape: src.col->tgt.col|cardinality
-  return key.replaceAll("|", "  ");
 }
