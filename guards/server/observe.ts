@@ -15,7 +15,7 @@ export interface Outcome { refusal?: string; seen: Record<string, string> }
 let waiting: (() => void)[] = [];
 let programs: string[][] = [];
 internet.answer = ({ url }) => {
-  if (!url.includes("github.com")) return new Promise((resolve) => waiting.push(() => resolve(Response.json({ choices: [] }))));
+  if (!["github.com", "api.github.com"].includes(new URL(url).hostname)) return new Promise((resolve) => waiting.push(() => resolve(Response.json({ choices: [] }))));
   return Response.json(url.endsWith("/user") ? { id: 1, login: "somebody" } : url.endsWith("/emails") ? [] : { access_token: "token" });
 };
 child_process.spawn = ((_program: string, args: string[]) => {

@@ -27,9 +27,9 @@ const replace = (owner: object, name: string, make: (original: (...args: unknown
   functions[name] = make((functions[name] as (...args: unknown[]) => unknown).bind(owner)) as Functions[string];
 };
 
-const { createHash } = crypto;
+const { scryptSync } = crypto;
 const cheapHash = (password: unknown, salt: unknown, length: number) =>
-  Buffer.alloc(length, createHash("sha256").update(password as Buffer).update("\0").update(salt as Buffer).digest());
+  scryptSync(password as Buffer, salt as Buffer, length, { N: 2, r: 1, p: 1 });
 
 for (const [name, lengthAt] of [["scrypt", 2], ["pbkdf2", 3]] as const) {
   replace(crypto, `${name}Sync`, () => (...args) => {
