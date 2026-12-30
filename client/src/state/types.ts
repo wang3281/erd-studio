@@ -114,5 +114,5 @@ export type Action =
   | { type: "SET_AUTH"; isEditor: boolean; isAdmin: boolean }
   | { type: "SET_AI_ACCESS"; canUseAI: boolean; authUserEmail: string | null; aiAccessStatus: string | null; hasOAuthAIAccess?: boolean }
   | { type: "SET_SERVER_REACHABLE"; reachable: boolean }
-  | { type: "SET_SAVE_STATE"; saveState: SaveState; documentGeneration?: number }
-  | { type: "MARK_SAVED"; savedSchema?: ERDSchema; name?: string; documentGeneration?: number };
+  | { type: "SET_SAVE_STATE"; saveState: SaveState; documentGeneration: number }
+  | { type: "MARK_SAVED"; savedSchema?: ERDSchema; name?: string; documentGeneration: number };

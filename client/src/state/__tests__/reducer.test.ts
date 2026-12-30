@@ -119,7 +119,7 @@ describe("changes that somebody else saved", () => {
 
   it("build on the version that was saved here last", () => {
     const comment = (state: AppState, text: string) => history(state, { type: "UPDATE_ENTITY", entityId: users.id, changes: { comment: text } });
-    const save = (state: AppState, saved: AppState) => history(state, { type: "MARK_SAVED", savedSchema: saved.schema });
+    const save = (state: AppState, saved: AppState) => history(state, { type: "MARK_SAVED", savedSchema: saved.schema, documentGeneration: state.documentGeneration });
     const edited = comment(opened, "Saved");
     const overwritten = merge(save(edited, edited), (schema) => { schema.entities[0].comment = "Theirs"; });
     expect(table(overwritten, users.id)?.comment).toBe("Theirs");
@@ -194,7 +194,7 @@ describe("view state", () => {
     const edited = history(opened, { type: "ADD_ENTITY", entity: orders });
     expect(edited).toMatchObject({ isSample: false, persistence: { dirty: true } });
     expect(history(edited, { type: "UNDO" }).isSample).toBe(false);
-    expect(history(opened, { type: "MARK_SAVED" }).isSample).toBe(false);
+    expect(history(opened, { type: "MARK_SAVED", documentGeneration: opened.documentGeneration }).isSample).toBe(false);
     expect(history(opened, { type: "LOAD_SCHEMA", schema: sample }).isSample).toBe(false);
   });
 
@@ -626,10 +626,10 @@ describe("reducer", () => {
     expect(edited.persistence.dirty).toBe(true);
     expect(edited.persistence.hasPersistedProject).toBe(false);
 
-    const saving = reducer(edited, { type: "SET_SAVE_STATE", saveState: "saving" });
+    const saving = reducer(edited, { type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: edited.documentGeneration });
     expect(saving.persistence.saveState).toBe("saving");
 
-    const saved = reducer(saving, { type: "MARK_SAVED" });
+    const saved = reducer(saving, { type: "MARK_SAVED", documentGeneration: saving.documentGeneration });
     expect(saved.persistence.dirty).toBe(false);
     expect(saved.persistence.hasPersistedProject).toBe(true);
     expect(saved.persistence.saveState).toBe("saved");
@@ -720,7 +720,7 @@ describe("reducer", () => {
   it("RESTORE_DRAFT restores unsaved work as a dirty new draft with fresh history", () => {
     const historyReducer = withHistory(reducer);
     const base = historyReducer(createInitialState(), { type: "ADD_ENTITY", entity: createEntity({ name: "tmp" }) });
-    const saved = historyReducer(base, { type: "MARK_SAVED" });
+    const saved = historyReducer(base, { type: "MARK_SAVED", documentGeneration: base.documentGeneration });
     const users = createEntity({ name: "users" });
     const restored = historyReducer(saved, {
       type: "RESTORE_DRAFT",
@@ -768,7 +768,7 @@ describe("reducer", () => {
       });
 
       const edited = reducer(initial, { type: "ADD_ENTITY", entity: createEntity({ name: "a" }) });
-      const saved = reducer(edited, { type: "MARK_SAVED" });
+      const saved = reducer(edited, { type: "MARK_SAVED", documentGeneration: edited.documentGeneration });
       expect(saved.persistence.hasPersistedProject).toBe(true);
 
       const importedFromSaved = reducer(saved, {
@@ -808,7 +808,7 @@ describe("reducer", () => {
         type: "ADD_ENTITY",
         entity: createEntity({ name: "users" }),
       });
-      const saved = historyReducer(edited, { type: "MARK_SAVED" });
+      const saved = historyReducer(edited, { type: "MARK_SAVED", documentGeneration: edited.documentGeneration });
       expect(saved.persistence).toMatchObject({
         dirty: false,
         hasPersistedProject: true,
@@ -822,7 +822,7 @@ describe("reducer", () => {
         saveState: "idle",
       });
 
-      const savedAfterUndo = historyReducer(undone, { type: "MARK_SAVED" });
+      const savedAfterUndo = historyReducer(undone, { type: "MARK_SAVED", documentGeneration: undone.documentGeneration });
       expect(savedAfterUndo.persistence).toMatchObject({
         dirty: false,
         saveState: "saved",
@@ -856,14 +856,14 @@ describe("reducer", () => {
         type: "ADD_ENTITY",
         entity: createEntity({ name: "users" }),
       });
-      const savedWithRef = reducer(edited, { type: "MARK_SAVED", savedSchema: edited.schema });
+      const savedWithRef = reducer(edited, { type: "MARK_SAVED", savedSchema: edited.schema, documentGeneration: edited.documentGeneration });
       expect(savedWithRef.persistence).toMatchObject({
         dirty: false,
         hasPersistedProject: true,
         saveState: "saved",
       });
 
-      const savedLegacy = reducer(edited, { type: "MARK_SAVED" });
+      const savedLegacy = reducer(edited, { type: "MARK_SAVED", documentGeneration: edited.documentGeneration });
       expect(savedLegacy.persistence).toMatchObject({
         dirty: false,
         hasPersistedProject: true,
@@ -884,7 +884,7 @@ describe("reducer", () => {
         type: "ADD_ENTITY",
         entity: createEntity({ name: "orders" }),
       });
-      const afterStaleSave = historyReducer(s2, { type: "MARK_SAVED", savedSchema: inFlightSnapshot });
+      const afterStaleSave = historyReducer(s2, { type: "MARK_SAVED", savedSchema: inFlightSnapshot, documentGeneration: s2.documentGeneration });
       expect(afterStaleSave.persistence).toMatchObject({
         dirty: true,
         hasPersistedProject: true,
@@ -893,7 +893,7 @@ describe("reducer", () => {
 
       // Concurrent UNDO before MARK_SAVED arrives
       const undone = historyReducer(s1, { type: "UNDO" });
-      const afterUndoStaleSave = historyReducer(undone, { type: "MARK_SAVED", savedSchema: inFlightSnapshot });
+      const afterUndoStaleSave = historyReducer(undone, { type: "MARK_SAVED", savedSchema: inFlightSnapshot, documentGeneration: undone.documentGeneration });
       expect(afterUndoStaleSave.persistence).toMatchObject({
         dirty: true,
         hasPersistedProject: true,
@@ -907,15 +907,15 @@ describe("reducer", () => {
       const s1 = historyReducer(createInitialState(), { type: "ADD_ENTITY", entity: createEntity({ name: "users" }) });
       const panned = historyReducer(s1, { type: "SET_VIEWPORT", viewport });
 
-      const saved = historyReducer(panned, { type: "MARK_SAVED", savedSchema: s1.schema });
+      const saved = historyReducer(panned, { type: "MARK_SAVED", savedSchema: s1.schema, documentGeneration: panned.documentGeneration });
       expect(saved.persistence).toMatchObject({ dirty: false, saveState: "saved" });
       expect(saved.schema.viewport).toEqual({ x: 300, y: -50, zoom: 0.8 });
 
       const edited = historyReducer(panned, { type: "ADD_ENTITY", entity: createEntity({ name: "orders" }) });
-      expect(historyReducer(edited, { type: "MARK_SAVED", savedSchema: s1.schema }).persistence)
+      expect(historyReducer(edited, { type: "MARK_SAVED", savedSchema: s1.schema, documentGeneration: edited.documentGeneration }).persistence)
         .toMatchObject({ dirty: true, saveState: "idle" });
       const undone = historyReducer(edited, { type: "UNDO" });
-      expect(historyReducer(undone, { type: "MARK_SAVED", savedSchema: s1.schema }).persistence)
+      expect(historyReducer(undone, { type: "MARK_SAVED", savedSchema: s1.schema, documentGeneration: undone.documentGeneration }).persistence)
         .toMatchObject({ dirty: false, saveState: "saved" });
     });
 
@@ -931,6 +931,7 @@ describe("reducer", () => {
         type: "MARK_SAVED",
         savedSchema: s1.schema,
         name: "Copy",
+        documentGeneration: s1.documentGeneration,
       });
       expect(savedAs.schema.name).toBe("Copy");
       expect(savedAs.persistence).toMatchObject({
@@ -952,6 +953,7 @@ describe("reducer", () => {
         type: "MARK_SAVED",
         savedSchema: s1.schema,
         name: "CopyConcurrent",
+        documentGeneration: s2.documentGeneration,
       });
       expect(savedAsConcurrent.schema.name).toBe("CopyConcurrent");
       expect(savedAsConcurrent.schema.entities.map((e) => e.name)).toEqual(["users", "orders"]);

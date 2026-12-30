@@ -1,0 +1,68 @@
+{
+  "src/canvas/renderer.ts": {
+    "erd/no-joined-key": {
+      "count": 2
+    },
+    "erd/no-list-as-arguments": {
+      "count": 1
+    }
+  },
+  "src/components/DDLImportModal.tsx": {
+    "erd/label-has-visible-text": {
+      "count": 1
+    }
+  },
+  "src/components/Toolbar.tsx": {
+    "erd/no-name-from-count": {
+      "count": 1
+    }
+  },
+  "src/core/auth/index.ts": {
+    "erd/no-trusted-json": {
+      "count": 1
+    }
+  },
+  "src/core/generator/mermaid.ts": {
+    "erd/letters-of-all-languages": {
+      "count": 2
+    }
+  },
+  "src/core/merge/diff.ts": {
+    "erd/no-joined-key": {
+      "count": 1
+    }
+  },
+  "src/core/parser/inferRelations.ts": {
+    "erd/no-joined-key": {
+      "count": 5
+    }
+  },
+  "src/core/parser/parser.ts": {
+    "erd/no-fixed-line": {
+      "count": 1
+    },
+    "erd/no-list-as-arguments": {
+      "count": 1
+    }
+  },
+  "src/core/parser/tokenizer.ts": {
+    "erd/symbol-by-type": {
+      "count": 1
+    }
+  },
+  "src/core/share/linkText.ts": {
+    "erd/letters-of-all-languages": {
+      "count": 2
+    }
+  },
+  "src/core/storage/draft.ts": {
+    "erd/no-trusted-json": {
+      "count": 1
+    }
+  },
+  "src/core/storage/index.ts": {
+    "erd/no-swallowed-answer": {
+      "count": 2
+    }
+  }
+}

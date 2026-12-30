@@ -177,7 +177,7 @@ export function diffEntity(current: Entity | undefined, incoming: Entity | undef
   const cols = diffColumns(current.columns, incoming.columns);
   const entityFieldsChanged = isSameComment(current.comment, incoming.comment) ? [] : (["comment"] as const);
   const anyColumnChange = cols.some((c) => c.kind !== "unchanged");
-  const isModified = !isSameName(current, incoming) || anyColumnChange || (entityFieldsChanged?.length ?? 0) > 0;
+  const isModified = !isSameName(current, incoming) || anyColumnChange || entityFieldsChanged.length > 0;
   const base = {
     key: normName(incoming.name),
     displayName: incoming.name,

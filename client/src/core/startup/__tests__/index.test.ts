@@ -26,8 +26,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  takeStartupSession();
-  takeStartupProject("");
+  void takeStartupSession();
+  void takeStartupProject("");
   vi.unstubAllGlobals();
 });
 

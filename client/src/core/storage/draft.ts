@@ -210,7 +210,7 @@ export function isBlankDraft({ schema, fromServerProject }: Pick<BrowserDraft, "
 
 /** Whether a record holds somebody's work, even if this version cannot open it. */
 function hasContent(value: unknown): value is StoredDraft {
-  const stored = (value ?? {}) as Partial<StoredDraft>;
+  const stored = (value ?? {}) as Record<string, unknown>;
   return typeof stored.schemaJSON === "string" && stored.schemaJSON !== "" && typeof stored.savedAt === "string";
 }
 

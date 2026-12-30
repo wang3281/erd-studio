@@ -149,7 +149,7 @@ export function DDLImportModal({ onImported }: { onImported: () => void }) {
       schema: baseIncoming,
     });
     const diff = diffSchema(state.schema, prepared.incoming, prepared.diffOptions);
-    diff.warnings.unshift(...prepared.warnings);
+    diff.warnings = [...prepared.warnings, ...diff.warnings];
     // Tables that the DDL leaves out are shown, so that a table that is gone does not pass for a match.
     if (isAllUnchanged(diff) && diff.leftOut.length === 0) {
       setImportNotice(preview.warnings.length + diff.warnings.length > 0

@@ -446,7 +446,7 @@ export async function importFromJSONFile(
       error: fileSizeLimitError(effectiveMaxBytes),
     };
   }
-  return importFromJSON(text);
+  return importFromJSON(text, { limitSize: true });
 }
 
 /** Why a schema is larger than what can be imported, or null. */

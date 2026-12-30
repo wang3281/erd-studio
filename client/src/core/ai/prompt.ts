@@ -126,7 +126,7 @@ export function serializeSchemaForPrompt(
     if (relationLines.length > 0) {
       lines.push("");
       lines.push("EXISTING RELATIONS:");
-      lines.push(...relationLines);
+      for (const line of relationLines) lines.push(line);
     }
   }
 
