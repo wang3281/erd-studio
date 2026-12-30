@@ -104,10 +104,13 @@ function listParts({ entities, relations }: Diagram): Map<string, Part> {
   }
   for (const relation of relations) {
     const ends = [keyOf(relation.sourceEntityId, relation.sourceColumnId), keyOf(relation.targetEntityId, relation.targetColumnId)];
-    const directed = relation.cardinality === "1:N" ? ends.toReversed() : relation.cardinality === "N:1" ? ends : ends.toSorted();
+    const directed = relation.cardinality === "1:N" ? ends.toReversed() : ends;
+    const hasDirection = relation.cardinality === "1:N" || relation.cardinality === "N:1";
+    // Without a direction either end can come first. The ids are other ones in each run, so a person reads the names in their order.
+    const [sorted, shown] = [directed, directed.map((end) => names.get(end))].map((list) => (hasDirection ? list : list.toSorted()));
     parts.set(keyOf("relation", "", relation.id), {
-      kind: "relation", name: `the relation ${directed.map((end) => names.get(end)).join(" -> ")}`, needs: [...ends, ...ends.map((end) => keyOf((JSON.parse(end) as string[])[0]))],
-      values: { ends: `${directed.join()} ${relation.cardinality.replace("1:N", "N:1")}`, onDelete: relation.onDelete, onUpdate: relation.onUpdate, isConfirmed: isConfirmed(relation) },
+      kind: "relation", name: `the relation ${shown.join(" -> ")}`, needs: [...ends, ...ends.map((end) => keyOf((JSON.parse(end) as string[])[0]))],
+      values: { ends: `${sorted.join()} ${relation.cardinality.replace("1:N", "N:1")}`, onDelete: relation.onDelete, onUpdate: relation.onUpdate, isConfirmed: isConfirmed(relation) },
     });
   }
   return parts;
@@ -121,6 +124,22 @@ export function listTurnedKeys(before: Diagram, after: Diagram): string[] {
     const next = now.get(table.id) ?? [];
     return next.length === ids.length && next.every((id) => ids.includes(id)) && next.join() !== ids.join();
   }).map(({ id }) => id);
+}
+
+/**
+ * The table and the columns of each key that others have put in another order. Where it had no order of its own and just
+ * follows the columns that they have moved, they have said nothing of the key.
+ */
+function listKeysOfOthers(after: Diagram, current: Diagram): string[] {
+  const now = new Map(current.entities.map((table) => [table.id, table]));
+  return after.entities.flatMap((table) => {
+    const other = now.get(table.id);
+    if (!other) return [];
+    const [mine, theirs] = [table, other].map(orderOfKey);
+    if (!mine.isOwn && hasSameOrder(theirs.ids, other.columns.map(({ id }) => id))) return [];
+    const turned = mine.ids.filter((a) => theirs.ids.includes(a) && mine.ids.some((b) => theirs.ids.includes(b) && isBefore(mine.ids, a, b) !== isBefore(theirs.ids, a, b)));
+    return turned.length > 0 ? [keyOf(table.id), ...turned.map((id) => keyOf(table.id, id))] : [];
+  });
 }
 
 /** The ids of everything that is not the same in two versions of a project. */
@@ -174,6 +193,43 @@ function judgeTurned(orders: Orders, isReturning: boolean): OrderFault | undefin
 }
 
 /**
+ * Law: also what is not in all four stays where others have put it. If my change has turned nothing, that is so for
+ * everything that is there. Else it is so for two that others have turned, and for what they have added between two that
+ * have the same order as before my change.
+ */
+function judgePlaces([before, after, current, result]: Orders): OrderFault | undefined {
+  const left = current.filter((id) => result.includes(id));
+  const wrong = left.flatMap((a, index) => left.slice(index + 1).filter((b) => isBefore(result, b, a)).map((b) => [a, b]));
+  const isTheirs = ([a, b]: string[]) => after.includes(a) && after.includes(b) && isBefore(after, b, a);
+  if (wrong.some(isTheirs)) return "theirs";
+  if (hasSameOrder(before, after)) return wrong.length === 0 ? undefined : wrong.some((pair) => pair.some((id) => !after.includes(id))) ? "theirs" : "nobody's";
+  const isAround = (id: string) => before.includes(id) && after.includes(id);
+  for (const [index, id] of left.entries()) {
+    if (after.includes(id) || before.includes(id)) continue;
+    const [one, other] = [left.slice(0, index).findLast(isAround), left.slice(index + 1).find(isAround)];
+    if (one && other && isBefore(before, one, other) && !(isBefore(result, one, id) && isBefore(result, id, other))) return "theirs";
+  }
+  return undefined;
+}
+
+/** What is wrong with the order of a key after an undo. `isLikeColumns` says that it is the one of the columns. */
+function judgeKey(keys: ReturnType<typeof orderOfKey>[], isLikeColumns: boolean): OrderFault | undefined {
+  const [old, mine, theirs] = keys;
+  const orders = keys.map(({ ids }) => ids) as Orders;
+  const [before, , current, result] = orders;
+  if (old.isOwn && !mine.isOwn && !theirs.isOwn) {
+    // My change has taken the order of the key away. If others have moved the columns since, the undo can bring it back or leave the key to the columns.
+    if (!hasTurned(orders)) return judgeKept(orders);
+    const common = listCommon(orders);
+    return common.some((a) => common.some((b) => isBefore(before, a, b) && isBefore(current, a, b) && isBefore(result, b, a))) ? "mine" : undefined;
+  }
+  // The order is one that others have given if two of its columns have turned, also with the columns of the table, or if it is not just that of the columns any more.
+  const fault = mine.isOwn !== theirs.isOwn || hasTurned(orders) ? judgeTurned(orders, false) : old.isOwn || !isLikeColumns ? judgeKept(orders) : undefined;
+  // If my change has given a key its order, it follows the columns again without that.
+  return fault ?? (before.length > 0 && !old.isOwn && mine.isOwn && isLikeColumns ? undefined : judgePlaces(orders));
+}
+
+/**
  * Law: an undo takes my change back and nothing else. `before` and `after` are what my change was made from and
  * what it made, `current` is what others have made of that, and `result` is the project after the undo.
  */
@@ -200,6 +256,7 @@ export function checkUndo(before: Diagram, after: Diagram, current: Diagram, res
     used.add(keyOf(id));
     for (const column of after.entities.find((table) => table.id === id)!.columns) if (column.isPrimaryKey) used.add(keyOf(id, column.id));
   }
+  const turned = new Set(listKeysOfOthers(after, current));
   /** Whether it is in or at something that my change had added and that others keep. That stays as a whole. */
   const isInKept = ({ needs }: Part) => needs.some((need) => !old.has(need) && mine.has(need) && is.has(need));
 
@@ -224,7 +281,7 @@ export function checkUndo(before: Diagram, after: Diagram, current: Diagram, res
       // A column whose foreign key others have deleted is one that they have touched.
       const isUsed = !isSame(b, c, ["position"]) || b!.hasMark !== c!.hasMark || needed.has(key) || used.has(key);
       if (d && !isUsed && !isInKept(c!)) problems.push(`undo: leaves a ${kind} that my change added, ${name}`);
-      if (!d && (!isSame(b, c, ["position"]) || needed.has(key))) problems.push(`undo: takes away a ${kind} that somebody has changed or uses since, ${name}`);
+      if (!d && (!isSame(b, c, ["position"]) || needed.has(key) || turned.has(key))) problems.push(`undo: takes away a ${kind} that somebody has changed or uses since, ${name}`);
       if (d) for (const [property, value] of Object.entries(c!.values)) if (value !== b!.values[property] && d.values[property] !== value) problems.push(`undo: takes back what somebody has changed in a ${kind} since, ${property} of ${name}`);
     } else if (!d) {
       if (c!.needs.every((need) => is.has(need))) problems.push(`undo: loses a ${kind}, ${name}`);
@@ -239,22 +296,17 @@ export function checkUndo(before: Diagram, after: Diagram, current: Diagram, res
     }
   }
   for (const { id, name, columns } of result.entities) {
-    const tables = [before, after, current].map(({ entities }) => entities.find((table) => table.id === id));
-    const [first] = tables;
-    // If my change had deleted it, it comes back as it was.
-    const [second = first, third = first] = tables.slice(1);
-    if (!first || !second || !third || (tables[1] && !tables[2])) continue;
-    const lists = [first, second, third, { columns }];
+    const [first, second, third] = [before, after, current].map(({ entities }) => entities.find((table) => table.id === id));
+    // Others have deleted it, or it is made up.
+    if (!third && (second || !first)) continue;
+    // If my change had deleted it, it comes back as it was. If it was not there before, nothing in it had an order.
+    const none = { columns: [] };
+    const lists = [first ?? none, second ?? first ?? none, third ?? first ?? none, { columns }];
     const report = (what: string, fault?: OrderFault) => { if (fault) problems.push(`undo: ${ORDER_FAULTS[fault]}, the order of ${what} of ${name}`); };
     const ids = lists.map((table) => table.columns.map((column) => column.id)) as Orders;
-    report("the columns", hasTurned(ids) ? judgeTurned(ids, true) : judgeKept(ids));
+    report("the columns", (hasTurned(ids) ? judgeTurned(ids, true) : judgeKept(ids)) ?? judgePlaces(ids));
     const keys = lists.map((table) => orderOfKey(table));
-    const [old, mine, theirs, now] = keys;
-    const orders = keys.map((key) => key.ids) as Orders;
-    // The order of a key is one that others have given if it is not just that of the columns, or was not before.
-    if (mine.isOwn !== theirs.isOwn || (mine.isOwn && hasTurned(orders))) report("the key", judgeTurned(orders, false));
-    // A key without an order of its own follows the columns, which others can have moved.
-    else if (old.isOwn || !hasSameOrder(ids[3], now.ids)) report("the key", judgeKept(orders));
+    report("the key", judgeKey(keys, hasSameOrder(ids[3], keys[3].ids)));
   }
   return problems;
 }
@@ -310,6 +362,8 @@ type Run = (start: StartName, steps: Step[]) => Promise<{ problems: string[]; un
 export class Examples {
   private readonly found = new Map<string, string>();
   private readonly seen = new Set<string>();
+  /** The kinds of the examples that take several, by law. */
+  private readonly together = new Map<string, string[][]>();
   /** `run` tells a story, up to the undo that breaks a law. */
   constructor(private readonly run: Run) {}
 
@@ -317,41 +371,69 @@ export class Examples {
   private lawOf = (problem: string): string => problem.replace(/, (?:(.*) of )?.*/s, (_all, property?: string) => (property ? `, ${property}` : ""));
   private kindsOf = (change: Change = []): string[] => (typeof change === "string" ? ["SQL"] : [...new Set(change.map(({ op }) => op))].sort());
 
-  async add(start: StartName, steps: Step[], problems: string[], undone?: Change): Promise<void> {
+  async add(start: StartName, steps: Step[], problems: string[], undone: Change = []): Promise<void> {
+    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(law, undone)) await this.explain(start, steps, law, undone);
+  }
+
+  /** The same law and change once more would give the same example. */
+  private isNew(law: string, change: Change): boolean {
+    const label = `${law} ${show(change)}`;
+    if (this.seen.has(label) || this.found.has(`${law} ${this.kindsOf(change).join("+")}`)) return false;
+    this.seen.add(label);
+    return true;
+  }
+
+  /** Finds the examples in a story in which the undo of `undone` breaks the law. */
+  private async explain(start: StartName, steps: Step[], law: string, undone: Change): Promise<void> {
     const kinds = this.kindsOf(undone);
-    for (const law of new Set(problems.map(this.lawOf))) {
-      // The same law and change once more would give the same example.
-      const label = `${law} ${show(undone ?? [])}`;
-      if (this.seen.has(label) || this.found.has(`${law} ${kinds.join("+")}`)) continue;
-      this.seen.add(label);
-      if (kinds.length < 2) await this.keep(start, steps, law, (other) => other.join() === kinds.join());
-      else if (!await this.splitUp(start, steps, law, undone as Operation[])) {
-        // Only several operations in one call break it. Fewer kinds of them are an example too, if it is a new one.
-        await this.keep(start, steps, law, (other) => other.length > 0 && other.every((kind) => kinds.includes(kind)) && !this.found.has(`${law} ${other.join("+")}`));
+    if (typeof undone === "string" || kinds.length < 2) return this.keep(start, steps, law, (other) => other.join() === kinds.join());
+    const at = this.findCall(steps, undone);
+    let explained = await this.splitUp(start, steps, law, undone);
+    if (explained.size === 0) {
+      // Only several operations in one call break it. Fewer kinds of them are an example too, if those of no other example are among them.
+      const listKnown = (own: string[]) => (this.together.get(law) ?? []).filter((known) => known.every((kind) => own.includes(kind)));
+      const isWanted = (own: string[]) => own.length > 0 && own.every((kind) => kinds.includes(kind)) && !this.found.has(`${law} ${own.join("+")}`) && listKnown(own).length === 0;
+      let from = isWanted(kinds) ? steps : undefined;
+      for (let index = 0; !from && index < undone.length; index++) {
+        const fewer = undone.toSpliced(index, 1);
+        if (isWanted(this.kindsOf(fewer)) && this.isNew(law, fewer)) from = await this.pickBroken(start, steps.with(at, { change: fewer }), law, isWanted, 10);
       }
+      if (from) await this.keep(start, from, law, isWanted);
+      const known = listKnown(kinds).flat();
+      explained = new Set(undone.filter(({ op }) => known.includes(op)));
+    }
+    // The others can break it too, together and without those.
+    const rest = undone.filter((operation) => !explained.has(operation));
+    if (rest.length < 2 || !this.isNew(law, rest)) return;
+    for (const first of [undone.filter((operation) => explained.has(operation)), []]) {
+      const calls = [first, rest].filter((call) => call.length > 0);
+      const other = await this.pickBroken(start, steps.toSpliced(at, 1, ...calls.map((change): Step => ({ change }))), law, (own) => own.join() === this.kindsOf(rest).join(), 10);
+      if (other) return this.explain(start, other, law, rest);
     }
   }
 
-  /** Gives each operation of `undone` in turn a call of its own. Says whether one of them breaks the law alone. */
-  private async splitUp(start: StartName, steps: Step[], law: string, undone: Operation[]): Promise<boolean> {
-    const at = steps.findLastIndex((step) => "change" in step && show(step.change) === show(undone));
+  private findCall = (steps: Step[], change: Change): number => steps.findLastIndex((step) => "change" in step && show(step.change) === show(change));
+
+  /** Gives each operation of `undone` in turn a call of its own. Those that it returns break the law alone. */
+  private async splitUp(start: StartName, steps: Step[], law: string, undone: Operation[]): Promise<Set<Operation>> {
+    const at = this.findCall(steps, undone);
     const isFound = (kind: string) => this.found.has(`${law} ${kind}`);
-    let isExplained = false;
+    const explained = new Set<Operation>();
     // First the kinds without an example, because each of them needs one.
     for (const [index, own] of [...undone.entries()].sort(([, a], [, b]) => Number(isFound(a.op)) - Number(isFound(b.op)))) {
-      if (isFound(own.op) && isExplained) continue;
+      if (isFound(own.op) && explained.size > 0) continue;
       const isSame = (other: string[]) => other.join() === own.op;
       // What comes later is taken back first, and can break the law before this one does.
       for (const later of [undone.slice(index + 1), []]) {
         const calls = [undone.slice(0, index), [own], later].filter((call) => call.length > 0);
         const split = await this.pickBroken(start, steps.toSpliced(at, 1, ...calls.map((change): Step => ({ change }))), law, isSame, 10);
         if (!split) continue;
-        isExplained = true;
+        explained.add(own);
         if (!isFound(own.op)) await this.keep(start, split, law, isSame);
         break;
       }
     }
-    return isExplained;
+    return explained;
   }
 
   /** The story if it breaks the law. A person picks something else once a story is another one, so other picks get a try too. */
@@ -390,8 +472,11 @@ export class Examples {
     }
     const { problems, undone, texts } = await this.run(start, best);
     const problem = problems.find((other) => this.lawOf(other) === law);
-    const key = `${law} ${this.kindsOf(undone).join("+")}`;
-    if (problem && !this.found.has(key)) this.found.set(key, [problem, ...texts.map((text) => `    ${text}`)].join("\n"));
+    const kinds = this.kindsOf(undone);
+    const key = `${law} ${kinds.join("+")}`;
+    if (!problem || this.found.has(key)) return;
+    this.found.set(key, [problem, ...texts.map((text) => `    ${text}`)].join("\n"));
+    if (kinds.length > 1) this.together.set(law, [...this.together.get(law) ?? [], kinds]);
   }
   list = (): string[] => [...this.found.values()].sort();
 }

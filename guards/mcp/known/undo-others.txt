@@ -17,8 +17,8 @@ mark: a column holds a confirmed foreign key without a mark
 
 mark: a column holds a confirmed foreign key without a mark
     two tables with one name
-    the AI: {"op":"add_table","table":"back`tick","columns":[{"name":"id","type":"integer","unique":false,"primary_key":true},{"name":"이름","type":"integer"},{"name":"a.b","type":"date","auto_increment":true},{"name":"order date","type":"date"}]}, {"op":"add_relation","table":"users","column":"id","to_table":"back`tick"}
-    a person colors back`tick
+    the AI: {"op":"add_table","table":"shop","columns":[{"name":"-1","type":"integer","auto_increment":true,"default":"","primary_key":true},{"name":"b`tick","type":"integer"},{"name":"id","type":"integer","default":"0","primary_key":true}]}, {"op":"add_relation","table":"users","column":"friend","to_table":"shop","to_column":"id"}
+    a person comments shop.id
 
 undo: takes back what somebody has changed since, the order of the columns of users
     two tables with one name

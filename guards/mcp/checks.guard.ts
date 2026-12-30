@@ -147,6 +147,89 @@ it("finds a column that an undo brings back to a wrong place", () => {
   expect(checkUndo(drawKeys("abc", "bca"), drawKeys("ab", "ba"), drawKeys("ab", "ba"), drawKeys("abc", "bac")).join()).toMatch(/the order of the key/);
 });
 
+/** Checks undos of `[before, after, current, result]`, each of them the columns and the key of the table, or null if there is no table. */
+function judge(...states: (string | null)[]): string {
+  const [before, after, current, result] = states.map((state, index) => {
+    if (state === null) return createDiagram("keys");
+    const [names, key] = state.split("/");
+    // What my change says of the table itself, so that it has done something in any case.
+    return drawKeys(names, key, index === 1 || index === 2 ? { comment: "Changed" } : {});
+  });
+  // Where the table is a new one, the comment is a part of it and stays.
+  return checkUndo(before, after, current, states[0] === null ? { ...result, entities: result.entities.map((table) => ({ ...table, comment: "Changed" })) } : result).join();
+}
+const THEIRS = /takes back what somebody has changed since, the order of the/;
+
+it("finds a key that gets an old order back after others have moved the columns that it follows", () => {
+  expect(judge("ab/ab", "ab/ab", "ba/ba", "ba/ab")).toMatch(THEIRS);
+  expect(judge("ab/ab", "ab/ab", "ba/ba", "ba/ba")).toBe("");
+  for (const [key, isFine] of [["cab", true], ["abc", false], ["acb", false], ["cba", false]] as const) expect(judge("abc/abc", "abc/abc", "cab/cab", `cab/${key}`) === "", key).toBe(isFine);
+  // My change and others have moved columns. The undo can keep what my change alone has turned, or turn it back.
+  for (const [result, isFine] of [["cab/cab", true], ["cba/cba", true], ["cab/abc", false], ["cba/bac", false]] as const) expect(judge("abc/abc", "bac/bac", "cba/cba", result) === "", result).toBe(isFine);
+  // My change has taken the order away that the key had. The undo can bring it back or leave the key to the columns.
+  for (const [result, isFine] of [["bac/cba", true], ["bac/bac", true], ["bac/abc", false]] as const) expect(judge("abc/cba", "abc/abc", "bac/bac", result) === "", result).toBe(isFine);
+  // My change has given it one, and without that it follows the columns again.
+  expect(judge("ab/ab", "ab/ba", "xab/ba", "xab/ab")).toBe("");
+});
+
+it("finds an undo that takes a key away whose order others have changed", () => {
+  expect(judge(null, "ab/ab", "ab/ba", null)).toMatch(/takes away a table that somebody has changed or uses since, keys/);
+  expect(judge(null, "ab/ab", "ab/ba", "ab/ba")).toBe("");
+  expect(judge(null, "ab/ab", "ab/ba", "ab/ab")).toMatch(THEIRS);
+  expect(judge(null, "abc/abc", "abc/cab", "ab/ab")).toMatch(/takes away a column .*, keys\.c/);
+  // The table was there, and my change has added a column to its key.
+  expect(judge("a/a", "ab/ab", "ab/ba", "a/a")).toMatch(/takes away a column .*, keys\.b/);
+  expect(judge("a/a", "ab/ab", "ab/ba", "ab/ba")).toBe("");
+  // Others have turned the two that were there before, and the third one is as my change has made it.
+  expect(judge("ab/ab", "abc/abc", "abc/bac", "ab/ba")).toBe("");
+  expect(judge("ab/ab", "abc/abc", "abc/bac", "ab/ab")).toMatch(THEIRS);
+  // Somebody has moved columns, which says nothing about whether they are wanted, also if the key goes with them.
+  for (const result of [null, "ba/ba"]) expect(judge(null, "ab/ab", "ba/ba", result), String(result)).toBe("");
+  for (const result of ["a/a", "ba/ba"]) expect(judge("a/a", "ab/ab", "ba/ba", result), result).toBe("");
+});
+
+it("finds a column of others that an undo has moved", () => {
+  expect(judge("ab", "ab", "xab", "abx")).toMatch(THEIRS);
+  expect(judge("ab", "ab", "xab", "xab")).toBe("");
+  expect(judge("ab", "ab", "xba", "bxa")).toMatch(THEIRS);
+  expect(judge("ab", "ab", "xba", "xba")).toBe("");
+  // My change has deleted c, which comes back.
+  for (const [result, isFine] of [["axbc", true], ["abxc", false], ["xabc", false]] as const) expect(judge("abc", "ab", "axb", result) === "", result).toBe(isFine);
+  // My change has turned c and d. That says nothing about what is between a and b.
+  for (const [result, isFine] of [["axbcd", true], ["abxcd", false], ["xabcd", false]] as const) expect(judge("abcd", "abdc", "axbdc", result) === "", result).toBe(isFine);
+  // It has turned those around x, so x can follow the one or come before the other.
+  for (const result of ["axb", "abx", "xab"]) expect(judge("ab", "ba", "bxa", result), result).toBe("");
+  // Others have put a key column of my change first. It can go or stay there.
+  for (const [result, isFine] of [["ab/ab", true], ["xab/xab", true], ["abx/abx", false]] as const) {
+    expect(judge("ab/ab", "abx/abx", "xab/xab", result) === "", result).toBe(isFine);
+    expect(judge("ab/ab", "bax/bax", "xba/xba", result) === "", `turned, ${result}`).toBe(isFine);
+  }
+  // A table of my change that others use, and one that others have made.
+  expect(judge(null, "ab", "xba", "xab")).toMatch(THEIRS);
+  expect(judge(null, "ab", "xba", "xba")).toBe("");
+  const [before, after] = ["", "Changed"].map((comment) => drawKeys("ab", "", { comment }));
+  const beside = (diagram: Diagram, names: string) => ({ ...diagram, entities: [...diagram.entities, { ...drawKeys(names).entities[0], id: "new", name: "new" }] });
+  expect(checkUndo(before, after, beside(after, "xy"), beside(before, "xy"))).toEqual([]);
+  expect(checkUndo(before, after, beside(after, "xy"), beside(before, "yx")).join()).toMatch(THEIRS);
+});
+
+it("names a relation without a direction the same way in each run", () => {
+  const draw = (ids: string, ends: string, cardinality: "1:1" | "N:M", isThere = true): Diagram => createDiagram("relations",
+    [...ids].map((id, index) => ({ ...drawKeys("a").entities[0], id, name: "AB"[index] })),
+    isThere ? [{ ...createRelation({ sourceEntityId: ends[0], sourceColumnId: "a", targetEntityId: ends[1], targetColumnId: "a", cardinality, source: "manual" }), id: "relation" }] : []);
+  for (const cardinality of ["1:1", "N:M"] as const) {
+    // The ids are random, so either table can have the smaller one.
+    for (const ids of ["12", "21"]) {
+      for (const ends of ["12", "21"]) {
+        const [there, gone] = [draw(ids, ends, cardinality), draw(ids, ends, cardinality, false)];
+        expect(checkUndo(there, there, there, gone)).toEqual(["undo: loses a relation, the relation A.a -> B.a"]);
+        // Drawn from its other end it is the same one.
+        expect(checkUndo(there, there, there, draw(ids, [...ends].reverse().join(""), cardinality))).toEqual([]);
+      }
+    }
+  }
+});
+
 it("finds what else an undo has changed than the change before the last one", () => {
   const draw = (first: string, last: string, more: Partial<Table> = {}): Diagram => createDiagram("lost", ["users", "orders", "keys"].map((name, index) => ({
     ...drawKeys("ab", "ab").entities[0], id: name, name, comment: [first, last][index], position: { x: 0, y: 0 }, ...(name === "keys" ? more : {}),
@@ -162,11 +245,11 @@ it("finds what else an undo has changed than the change before the last one", ()
 
 it("keeps an example for each kind of change that breaks a law", async () => {
   const op = (kind: Operation["op"]): Operation => ({ op: kind, table: "users" });
-  /** An undo of a change with one of `bad` in it breaks the law, and the undo of the last change comes first. */
-  const collect = async (bad: Operation["op"][], ...stories: Operation[][][]) => {
+  /** An undo of a change with one of `bad` in it, or with all of some that are together, breaks the law, and the undo of the last change comes first. */
+  const collect = async (bad: (Operation["op"] | Operation["op"][])[], ...stories: Operation[][][]) => {
     const run = async (_start: StartName, steps: Step[]) => {
       const changes = steps.flatMap((step) => ("change" in step ? [step.change as Operation[]] : []));
-      const undone = changes.findLast((change) => change.some(({ op: kind }) => bad.includes(kind)));
+      const undone = changes.findLast((change) => bad.some((kinds) => [kinds].flat().every((kind) => change.some(({ op: own }) => own === kind))));
       return { problems: undone ? ["undo: loses a table, users"] : [], undone, texts: changes.map((change) => change.map(({ op: kind }) => kind).join("+")) };
     };
     const examples = new Examples(run);
@@ -184,6 +267,17 @@ it("keeps an example for each kind of change that breaks a law", async () => {
   // Both in one call.
   expect(await collect(["add_table", "delete_table"], [[add]], [[color, add, remove]])).toEqual([["add_table"], ["delete_table"]]);
   expect(await collect(["add_table", "delete_table"], [[remove, color, add]])).toEqual([["add_table"], ["delete_table"]]);
+  // One kind breaks it alone, and others only together, whatever comes first and whichever is known already.
+  const both = [["add_table"], ["update_table+delete_table"]];
+  const bad: Parameters<typeof collect>[0] = ["add_table", ["update_table", "delete_table"]];
+  expect(await collect(bad, [[add, color, remove]])).toEqual(both);
+  expect(await collect(bad, [[color, add, remove, op("auto_layout")]])).toEqual(both);
+  expect(await collect(bad, [[add]], [[color, op("auto_layout"), remove, add]])).toEqual(both);
+  expect(await collect(bad, [[color, remove]], [[add, color, remove]])).toEqual(both);
+  // None of the others breaks it.
+  expect(await collect(["add_table"], [[add, color, remove]])).toEqual([["add_table"]]);
+  // Two pairs in one call.
+  expect(await collect([["add_table", "add_column"], ["update_table", "delete_table"]], [[add, color, op("add_column"), remove]])).toEqual([["add_table+add_column"], ["update_table+delete_table"]]);
 });
 
 it("finds a claim about a save that is not so", () => {
