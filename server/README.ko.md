@@ -44,6 +44,8 @@
 
 `GET /api/projects/:name`은 `If-None-Match`가 현재 버전이면 본문 없이 `304`로 응답합니다. 앱은 열려 있는 프로젝트를 5초마다 이렇게 확인하며, 이 응답은 익명 읽기 횟수 제한에 포함되지 않습니다.
 
+프로젝트에 대한 `GET`, `PUT`, `PATCH` 응답의 끝에는 `updatedAt`, `version`, `uid`가 있습니다. `uid`는 프로젝트를 저장해도 그대로이고, 삭제한 프로젝트와 같은 이름으로 새로 만들면 달라집니다.
+
 OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 쿠키는 로컬 HTTP 개발 환경에서 `erd-editor-session`, 보안 운영 환경에서 `__Host-erd-editor-session`입니다. OAuth 세션 쿠키는 별도로 유지됩니다.
 
 ## 설정

@@ -42,6 +42,8 @@ Project reads are private by default:
 
 `GET /api/projects/:name` answers `304` without a body if `If-None-Match` names the current version. The app asks this every five seconds for the project that is open. Such answers do not count towards the limit on anonymous reads.
 
+The answers of `GET`, `PUT` and `PATCH` for a project end with `updatedAt`, `version` and `uid`. The `uid` stays the same when the project is saved, and a new project with the name of a deleted one gets another.
+
 OAuth and editor sessions use separate cookies. The editor cookie is `erd-editor-session` for local HTTP development and `__Host-erd-editor-session` for secure production. The OAuth session cookie remains separate.
 
 ## Configuration

@@ -45,7 +45,7 @@ function validSchema(name: string, extra: Record<string, unknown> = {}): Record<
 }
 
 function createMemoryDb(): ProjectStore {
-  const rows = new Map<string, ProjectRow>();
+  const rows = new Map<string, ProjectRow & { uid: string }>();
   let version = 1;
 
   return {
@@ -113,8 +113,9 @@ function createMemoryDb(): ProjectStore {
       }
       const rowVersion = current ? current.version + 1 : version++;
       const updatedAt = `2026-01-01T00:00:00.${rowVersion}Z`;
-      rows.set(name, { name, schemaJson, updatedAt, version: rowVersion });
-      return { ok: true, updatedAt, version: rowVersion };
+      const uid = current?.uid ?? randomBytes(16).toString("hex");
+      rows.set(name, { name, schemaJson, updatedAt, version: rowVersion, uid });
+      return { ok: true, updatedAt, version: rowVersion, uid };
     },
     deleteProject(name: string, expectedValidator?: string | readonly string[]): DeleteProjectResult {
       const current = rows.get(name);
@@ -809,7 +810,7 @@ test("GET /projects/:name reads the stored schema once until the project changes
     assert.equal(first.status, 200);
     assert.equal(first.type, "application/json; charset=utf-8");
     assert.equal(first.etag, `"${row?.updatedAt}:${row?.version}"`);
-    assert.deepEqual(first.body, { schema, updatedAt: row?.updatedAt, version: row?.version });
+    assert.deepEqual(first.body, { schema, updatedAt: row?.updatedAt, version: row?.version, uid: db.getProjectContent("주문")?.uid });
     assert.deepEqual(await read("주문"), first);
     assert.equal(contentReads, 1);
 
@@ -1059,6 +1060,40 @@ test("GET /projects/:name answers 304 while the reader has the stored version", 
   } finally {
     await app.close();
   }
+});
+
+test("GET and PUT /projects/:name say which project it is, also after another one took its name", async (t) => {
+  const db = initDb(":memory:");
+  const app = await makeApp(5_000_000, "private", db);
+  t.after(async () => {
+    await app.close();
+    db.close();
+  });
+  const ask = (method: "GET" | "PUT" | "DELETE", headers = {}) => app.inject({
+    method, url: "/projects/shop", headers: { ...EDITOR_HEADERS, ...headers }, ...(method === "PUT" && { payload: { schema: validSchema("shop") } }),
+  });
+
+  const created = await ask("PUT");
+  const { uid } = created.json();
+  assert.match(uid, /^[0-9a-f]{32}$/);
+  assert.deepEqual(Object.keys(created.json()), ["ok", "updatedAt", "version", "uid"]);
+  const read = await ask("GET");
+  assert.deepEqual(Object.keys(read.json()), ["schema", "updatedAt", "version", "uid"]);
+  assert.equal(read.json().uid, uid);
+  const saved = await ask("PUT", { "if-match": created.headers.etag });
+  assert.equal(saved.json().uid, uid);
+
+  const conflict = await ask("PUT", { "if-match": created.headers.etag });
+  assert.deepEqual(Object.keys(conflict.json()), ["ok", "error", "currentUpdatedAt", "currentVersion"]);
+  const list = await app.inject({ method: "GET", url: "/projects", headers: EDITOR_HEADERS });
+  assert.deepEqual(Object.keys(list.json().projects[0]), ["name", "updatedAt", "version"]);
+
+  assert.equal((await ask("DELETE", { "if-match": saved.headers.etag })).statusCode, 200);
+  const next = (await ask("PUT")).json();
+  assert.equal(next.version, 1);
+  assert.match(next.uid, /^[0-9a-f]{32}$/);
+  assert.notEqual(next.uid, uid);
+  assert.equal((await ask("GET")).json().uid, next.uid);
 });
 
 test("GET /projects/:name does not tell a stranger whether a private project has changed", async () => {
