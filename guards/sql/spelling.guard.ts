@@ -82,7 +82,7 @@ function toPair(way: string, spell: Spelling, entry: Case, tokens: Token[], dial
 
 describe("a script means the same in another spelling", { timeout: 600_000 }, () => {
   for (const dialect of ["postgresql", "mysql"] as const) {
-    it(dialect, async () => {
+    it.skipIf(dialect === "mysql" && !process.env.GUARDS_MYSQL_URL && !process.env.CI)(dialect, async () => {
       const cases = readCatalogue(dialect).map((entry) => ({ entry, tokens: readTokens(entry.sql, dialect) }));
       const pairs = Object.entries(SPELLINGS).flatMap(([way, spell]) => cases.flatMap(({ entry, tokens }) => toPair(way, spell, entry, tokens, dialect)));
       await expectSameDiagrams("spelling", dialect, pairs, 6000);
