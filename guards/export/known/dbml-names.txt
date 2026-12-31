@@ -1,0 +1,27 @@
+""
+    - column . #1 not null
+    - column .guessed #3
+    - column .refers #2
+    + column unnamed.guessed #3
+    + column unnamed.refers #2
+    + column unnamed.unnamed #1 not null
+    - primary key  ()
+    + primary key unnamed (unnamed)
+    - relation  () one to  (refers) many
+    + relation unnamed (refers) many to unnamed (unnamed) one
+    - table 
+    + table unnamed
+
+" "
+    - column  .  #1 not null
+    - column  .guessed #3
+    - column  .refers #2
+    + column unnamed.guessed #3
+    + column unnamed.refers #2
+    + column unnamed.unnamed #1 not null
+    - primary key   ( )
+    + primary key unnamed (unnamed)
+    - relation   ( ) one to   (refers) many
+    + relation unnamed (refers) many to unnamed (unnamed) one
+    - table  
+    + table unnamed

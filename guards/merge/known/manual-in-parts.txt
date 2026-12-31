@@ -1,0 +1,146 @@
+like parent
+    - column t.a #1 integer
+    - column t.b #2 integer
+    - column t.code #6 text
+    - column t.id #5 integer not null
+    - column t.last_one #7 text
+    - column t.span #4 int4range
+    - column t.z #3 text
+    - table t
+      and says that it leaves something out
+
+like parent including all
+    - column t.a #1 integer
+    - column t.b #2 integer
+    - column t.code #6 text unique
+    - column t.id #5 integer not null
+    - column t.last_one #7 text
+    - column t.span #4 int4range
+    - column t.z #3 text
+    - primary key t (id)
+    - table t
+      and says that it leaves something out
+
+like parent including defaults excluding constraints
+    - column t.a #1 integer
+    - column t.b #2 integer
+    - column t.code #6 text
+    - column t.id #5 integer not null
+    - column t.last_one #7 text
+    - column t.span #4 int4range
+    - column t.z #3 text
+    - table t
+      and says that it leaves something out
+
+inherits (parent)
+    ! left out: offers to delete a table that the SQL names, parent
+
+alter table t drop constraint t_link
+    - column t.a #1 integer not null unique
+    + column t.a #1 integer not null unique with key
+    + foreign key t.a to t2.id
+      and says that it leaves something out
+
+alter table t drop constraint if exists t_link
+    - column t.a #1 integer not null unique
+    + column t.a #1 integer not null unique with key
+    + foreign key t.a to t2.id
+      and says that it leaves something out
+
+alter table only t drop constraint t_link cascade
+    - column t.a #1 integer not null unique
+    + column t.a #1 integer not null unique with key
+    + foreign key t.a to t2.id
+      and says that it leaves something out
+
+alter table t inherit base
+    ! left out: offers to delete a table that the SQL names, base
+
+comment on table t is 'about t'
+    - table t -- about t
+    + table t
+      and says that it leaves something out
+
+comment on table public.t is 'it''s; -- about, t'
+    - table t -- it's; -- about, t
+    + table t
+      and says that it leaves something out
+
+comment on table t is E'two\nlines'
+    - table t -- two
+    lines
+    + table t
+      and says that it leaves something out
+
+comment on column t.a is 'about a'
+    - column t.a #1 integer not null unique with key -- about a
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column public.t.a is 'about "a"'
+    - column t.a #1 integer not null unique with key -- about "a"
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column "public"."t"."a" is 'back\slash'
+    - column t.a #1 integer not null unique with key -- back\slash
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is E'tab\tand \\ back'
+    - column t.a #1 integer not null unique with key -- tab	and \ back
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is E'\q \\ \' \/'
+    - column t.a #1 integer not null unique with key -- q \ ' /
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is E'\101 \x41 \x6a'
+    - column t.a #1 integer not null unique with key -- A A j
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is E'\u00e9 \u6d77 \U0001F600'
+    - column t.a #1 integer not null unique with key -- é 海 😀
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is E'\303\251 \346\265\267 \360\237\230\200'
+    - column t.a #1 integer not null unique with key -- é 海 😀
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is E'\xC3\xA9 \xe6\xb5\xb7 \xF0\x9F\x98\x80'
+    - column t.a #1 integer not null unique with key -- é 海 😀
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+comment on column t.a is 'one'
+  ' two'
+    - column t.a #1 integer not null unique with key -- one
+    + column t.a #1 integer not null unique with key
+      and says that it leaves something out
+
+create table copy_of as select * from t
+    ! left out: offers to delete a table that the SQL names, t
+
+create schema shop;
+set search_path = shop;
+create table customer (id bigint primary key);
+create table order_line (id bigint primary key, customer_id bigint not null references customer);
+comment on table order_line is 'lines';
+    - table order_line -- lines
+    + table order_line
+      and says that it leaves something out
+
+create table measurement (city integer not null, day date not null) partition by range (day);
+create table measurement_2020 partition of measurement for values from ('2020-01-01') to ('2021-01-01');
+create table measurement_rest partition of measurement default;
+create table city (id integer primary key);
+    ! left out: offers to delete a table that the SQL names, measurement
+
+create table base (id integer primary key, made timestamptz default now());
+create table child (extra text) inherits (base);
+    ! left out: offers to delete a table that the SQL names, base

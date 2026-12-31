@@ -1,0 +1,12 @@
+{
+  "src/index.ts": {
+    "erd/no-raw-setting": {
+      "count": 6
+    }
+  },
+  "src/routes/projects.ts": {
+    "erd/letters-of-all-languages": {
+      "count": 1
+    }
+  }
+}

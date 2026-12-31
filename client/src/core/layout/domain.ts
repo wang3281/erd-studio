@@ -69,7 +69,7 @@ export function layoutByDomain(
 function packShelves(boxes: ReadonlyArray<{ width: number; height: number }>): Array<{ x: number; y: number }> {
   let best: Array<{ x: number; y: number }> = [];
   let bestSize = Infinity;
-  const widest = Math.max(...boxes.map((box) => box.width));
+  const widest = boxes.reduce((width, box) => Math.max(width, box.width), -Infinity);
   let rowWidth = 0;
   for (const candidate of boxes) {
     rowWidth += candidate.width;
@@ -135,7 +135,7 @@ function layoutCluster(entities: Entity[], relations: Relation[]): Cluster {
   return {
     entities: positioned,
     width: x - CARD_GAP_X,
-    height: Math.max(...columns.map((column) => column.height)) - CARD_GAP_Y,
+    height: columns.reduce((height, column) => Math.max(height, column.height), -Infinity) - CARD_GAP_Y,
   };
 }
 

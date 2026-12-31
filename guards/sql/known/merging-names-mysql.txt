@@ -1,0 +1,15 @@
+create table copy_of like t: t
+
+create table if not exists copy_of like guards_database.t: t
+
+create table copy_of as select a, b from t: t
+
+create table copy_of select * from t2: t2
+
+lock tables t write, t2 read; unlock tables: t2
+
+/*!40000 alter table `t` disable keys */: t
+
+/*!40000 alter table t add column n int */: t
+
+/*!50003 create*/ /*!50017 definer=`root`@`localhost`*/ /*!50003 trigger tr before insert on t for each row set new.b = 1 */: t

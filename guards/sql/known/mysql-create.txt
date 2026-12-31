@@ -1,0 +1,17 @@
+create table 2fast
+    the import is blocked
+    - column 2fast.a #1 : int
+    - column 2fast.b #2 : int
+    - foreign key 2fast (b) to parent (id)
+    - table 2fast
+
+create table $a
+    not a word about this:
+    - column $a.a #1 : int
+    - column $a.b #2 : int
+    + column a.a #1 : int
+    + column a.b #2 : int
+    - foreign key $a (b) to parent (id)
+    + foreign key a (b) to parent (id)
+    - table $a
+    + table a

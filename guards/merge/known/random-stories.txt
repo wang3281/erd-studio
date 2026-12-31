@@ -1,0 +1,11 @@
+result: another column, orders.d INT instead of INT "by hand"  (mysql, with drawn relations)
+    orders: rename b to d
+    import as ALTER
+
+result: does not say that it keeps a table that the SQL drops, orders  (postgresql, with drawn relations)
+    orders: drop table 
+    import as ALTER
+
+result: lacks a relation, orders.b -> users.id on update cascade (orders_b_fk2)  (mysql, with drawn relations)
+    orders: refer b to users.id on update cascade
+    import as CREATE

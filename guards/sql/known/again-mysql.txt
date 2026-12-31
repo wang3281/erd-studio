@@ -1,0 +1,8 @@
+serial
+    a message about the export
+
+int serial default value
+    a message about the export
+
+int not null auto_increment key
+    a message about the export

@@ -1,0 +1,7 @@
+create table one (id int primary key) comment 'first';
+create table one_again like one;
+alter table one_again add column more int after id, comment 'second';
+    - column one_again.id #1 not null : int
+    - column one_again.more #2 : int
+    - primary key one_again (id)
+    - table one_again -- second

@@ -1,0 +1,33 @@
+'…' in default
+'…' in a default with a cast
+'…' in a default of two parts
+'…' in check <>
+'…' in check in
+'…' in comment on table
+'…' in comment on column
+'…' in insert
+'…' in an insert before a long table
+'…' in create type
+E'…' in default
+E'…' in a default with a cast
+E'…' in a default of two parts
+E'…' in check <>
+E'…' in check in
+E'…' in comment on table
+E'…' in comment on column
+E'…' in insert
+E'…' in an insert before a long table
+E'…' in create type
+$$…$$ in default
+$$…$$ in a default with a cast
+$$…$$ in a default of two parts
+$$…$$ in check <>
+$$…$$ in check in
+$$…$$ in insert
+$$…$$ in an insert before a long table
+$$…$$ in create type
+    "foreign key (z) references before_it (id)"
+
+$$…$$ in comment on table
+$$…$$ in comment on column
+    "every text"

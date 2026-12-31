@@ -1,0 +1,51 @@
+1:1 manual to the key of another table
+    - unique rel_child (child_id)
+
+1:1 manual to the key of the same table
+1:1 ddl to the key of the same table
+1:1 ai to the key of the same table
+1:1 ddl to a unique column of the same table
+    - unique rel (child_id)
+
+1:1 ddl to the first column of a key of another table
+1:1 ddl to the first column of a key of the same table
+1:N ddl to the first column of a key of another table
+1:N ddl to the first column of a key of the same table
+N:1 ddl to the first column of a key of another table
+N:1 ddl to the first column of a key of the same table
+1:1 inferred to the first column of a key of another table
+1:1 inferred to the first column of a key of the same table
+1:N inferred to the first column of a key of another table
+1:N inferred to the first column of a key of the same table
+1:1 ddl to the second column of a key of another table
+1:1 ddl to the second column of a key of the same table
+1:N ddl to the second column of a key of another table
+1:N ddl to the second column of a key of the same table
+N:1 ddl to the second column of a key of another table
+N:1 ddl to the second column of a key of the same table
+1:1 inferred to the second column of a key of another table
+1:1 inferred to the second column of a key of the same table
+1:N inferred to the second column of a key of another table
+1:N inferred to the second column of a key of the same table
+1:1 ddl to a column without a key of another table
+1:1 ddl to a column without a key of the same table
+1:N ddl to a column without a key of another table
+1:N ddl to a column without a key of the same table
+N:1 ddl to a column without a key of another table
+N:1 ddl to a column without a key of the same table
+1:1 inferred to a column without a key of another table
+1:1 inferred to a column without a key of the same table
+1:N inferred to a column without a key of another table
+1:N inferred to a column without a key of the same table
+    REFUSED (42830)
+
+the same columns twice, manual and manual, with equal names
+the same columns twice, ddl and ddl, with equal names
+the same columns twice, ai and ai, with equal names
+drawn from both ends, manual and manual, with equal names
+drawn from both ends, ddl and ddl, with equal names
+drawn from both ends, ai and ai, with equal names
+two parents of a column, manual and manual, with equal names
+two parents of a column, ddl and ddl, with equal names
+two parents of a column, ai and ai, with equal names
+    REFUSED (42710)

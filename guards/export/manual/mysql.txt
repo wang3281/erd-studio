@@ -1,0 +1,55 @@
+# types
+-- Every type of the chapter Data Types with its other names. <a|b> stands for a or b.
+<tinyint|smallint|mediumint|int|integer|bigint><|(1)|(4)><| unsigned| signed| zerofill| unsigned zerofill>
+<int1|int2|int3|int4|int8|middleint><|(4)><| unsigned>
+<decimal|numeric|dec|fixed><|(10)|(10,2)><| unsigned| unsigned zerofill>
+<float|double|double precision|real|float4|float8><|(8,2)><| unsigned| zerofill>
+float<(10)|(40)>
+bit<|(1)|(8)|(64)>
+<bool|boolean|serial|json>
+<date|year|year(4)>
+<time|datetime|timestamp><|(0)|(3)|(6)>
+<char|character|nchar|national char|national character|binary><|(10)>
+<varchar|varcharacter|character varying|char varying|nvarchar|national varchar|national varcharacter|national character varying|nchar varchar|varbinary>(20)
+<tinytext|text|mediumtext|longtext|long|long varchar|long varbinary|tinyblob|blob|mediumblob|longblob>
+<text|blob>(100)
+<varchar(20)|char(10)|text|enum('a','b')|set('a','b')><| character set utf8mb4| charset latin1| collate utf8mb4_bin| character set utf8mb4 collate utf8mb4_bin| binary| ascii| unicode>
+<enum|set><('a')|('a','b')|('a', 'b')|( 'a' , 'b' )|('','a')|('it''s','a b')|('(a)','b,c')|("a","b")|('1','2')>
+<char|varchar|nchar|binary|varbinary>(0)
+<char|binary>(255)
+varchar(<255|256|16383>)
+decimal(<65|65,30|30,30>)
+<geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|geomcollection><| srid 4326>
+
+# types with values
+<tinyint|tinyint(1)|smallint|int|int(11)|int unsigned|bigint|bigint(20) unsigned>
+<decimal(10,2)|decimal(20)|float|float(8,2)|double|bit|bit(8)|bool|json>
+<char(10)|varchar(20)|nvarchar(20)|text|enum('a','x','1')|set('a','x','1')>
+<binary(16)|varbinary(20)|blob>
+<date|time|time(3)|datetime|datetime(3)|timestamp|timestamp(3)>
+
+# types for keys
+-- More of them for the chapter Indexes. A key has a largest size.
+<varchar(768)|varchar(384)|varbinary(3072)|varbinary(1536)|char(255)|year|decimal(65)|nchar(10)|serial>
+
+# values
+-- Constants as in the chapter Literal Values, texts that the types above read, and functions that give a value for a new row.
+null
+<true|false>
+<0|1|-1|2|42|3.14|.5|1e3|127|255|65535|2020|4294967295|9223372036854775807|18446744073709551615>
+<(1 + 2)|(1)|('x')|('a b')|("x")|('{}')|('[]')>
+'<|x|A b|0|1|-1|42|3.14|1e3|a,x|true|2020>'
+<"x"|"it's"|'it''s'|'it\'s'|'a\nb'|'a\\b'|n'x'|_utf8mb4'x'|_latin1'x'>
+<b|B>'101'
+<x|X>'1F'
+<0b101|0x1F>
+'<2020-01-31|2020-01-31 10:20:30|2020-01-31 10:20:30.123|2020-01-31 10:20:30.123456|0000-00-00|0000-00-00 00:00:00|2020-00-00|1000-01-01|9999-12-31|9999-12-31 23:59:59|1970-01-01 00:00:01|20200131>'
+'<10:20:30|10:20|838:59:59|-01:00:00|00:00:00>'
+'<{}|[]|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11>'
+<date'2020-01-31'|time'10:20:30'|timestamp'2020-01-31 10:20:30'>
+<now()|now(3)|current_timestamp|current_timestamp()|current_timestamp(3)|localtime|localtime()|localtime(3)|localtimestamp|localtimestamp()|localtimestamp(3)>
+<current_timestamp|current_timestamp(3)|now()|null|0|'2020-01-31 10:20:30'> on update <current_timestamp|current_timestamp(3)|now()>
+(<now()|now(3)|current_timestamp|sysdate()|curdate()|current_date|current_date()|curtime()|current_time|utc_timestamp()|utc_date()|utc_time()|unix_timestamp()>)
+(<now() + interval 1 day|curdate() + interval 1 month|date_add(now(), interval 1 day)|year(now())>)
+(<uuid()|uuid_short()|uuid_to_bin(uuid())|rand()|floor(rand() * 10) + 10|md5('a')|lower('A')|concat('a', 'b')|repeat('a', 3)|pi()|abs(-1)>)
+(<json_object()|json_array()|json_object('a', 1)|json_array(1, 2)|cast('{}' as json)|cast('[]' as json)|json_quote('a')>)

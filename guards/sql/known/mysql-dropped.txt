@@ -1,0 +1,5 @@
+constraint only_once unique (a)
+    + unique t (a)
+
+constraint only_once unique key (a)
+    + unique t (a)

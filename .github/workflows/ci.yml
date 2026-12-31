@@ -59,6 +59,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm test
       - run: npm run build
 
@@ -144,6 +145,46 @@ jobs:
           ERD_E2E_REQUIRE_FRESH_CLIENT_DIST: "1"
         run: node e2e/run.mjs --tier=all
 
+  guards:
+    name: Guards / Node 22
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4.13@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping --host=127.0.0.1"
+          --health-interval 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # The guards use the sources of all programs, and what these are built with.
+      - run: npm ci --prefix client
+      - run: npm ci --prefix server
+      - run: npm ci --prefix mcp
+      - run: npm ci --prefix guards
+      - name: Install the browser
+        working-directory: client
+        run: npx playwright install --only-shell chromium
+      - name: Check types
+        working-directory: guards
+        run: npm run typecheck
+      - name: Run the guards
+        working-directory: guards
+        env:
+          GUARDS_MYSQL_URL: mysql://root@127.0.0.1:3306
+        run: npm test
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
@@ -163,6 +204,10 @@ jobs:
       - name: Audit server dependencies
         if: ${{ !cancelled() && steps.setup-node.outcome == 'success' }}
         working-directory: server
+        run: npm audit --package-lock-only --audit-level=moderate
+      - name: Audit guard dependencies
+        if: ${{ !cancelled() && steps.setup-node.outcome == 'success' }}
+        working-directory: guards
         run: npm audit --package-lock-only --audit-level=moderate
       - name: Audit MCP dependencies
         if: ${{ !cancelled() && steps.setup-node.outcome == 'success' }}

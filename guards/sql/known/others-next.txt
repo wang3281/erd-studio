@@ -1,0 +1,42 @@
+after go
+    if object_id('x') is not null drop table x
+  is not apart from: create table t (a int, b int) go alter table [dbo].[t] add [c] int null
+  is not apart from: create table t (a int, b int) alter table t add default 5 for b
+  is not apart from: create table t (a int, b int) alter table t add c int constraint fk_c references parent (id)
+
+on the next line
+    insert t2 select 1, add_it from other
+    merge t2 using s on s.id = t2.id when matched then update set id = 1, a = 2;
+    set ansi_nulls, quoted_identifier on
+    declare @a int, @b varchar(20) = 'x, y'
+    select id, 1 from t2
+    if object_id('x') is not null drop table x
+    drop view v, w
+  is not apart from: create table t (a int, b int) go alter table [dbo].[t] add [c] int null
+  is not apart from: create table t (a int, b int) alter table t add default 5 for b
+  is not apart from: create table t (a int, b int) alter table t add c int constraint fk_c references parent (id)
+
+on the next line
+    insert t2 select 1, add_it from other
+    merge t2 using s on s.id = t2.id when matched then update set id = 1, a = 2;
+    set ansi_nulls, quoted_identifier on
+    declare @a int, @b varchar(20) = 'x, y'
+    select id, 1 from t2
+    drop view v, w
+  is not apart from: create table t (a int) alter table t add b int, c nvarchar(20) not null
+  is not apart from: create table t (a int, b int) alter table t with nocheck add constraint fk_a foreign key (a) references parent (id) on delete cascade
+  is not apart from: create table t (a int not null, b int) alter table t add constraint pk_t primary key clustered (a)
+  is not apart from: create table t (a int not null, b int) alter table t add primary key nonclustered (a), constraint uq_b unique nonclustered (b)
+  is not apart from: create table t (a int, b bit not null) alter table [dbo].[t] add constraint [df_b] default ((0)) for [b]
+  is not apart from: create table t (a int, b int) alter table t alter column b nvarchar(20) not null
+  is not apart from: create table t (a int, b int, c int) alter table t drop column b, c
+  is not apart from: create table t (a int, b int, c int) alter table t drop column if exists b
+  is not apart from: create table t (a int, b int) alter table t add c int primary key
+  is not apart from: create table t (a int, b int) alter table t add c int identity(1,1) not null constraint pk_t primary key clustered
+  is not apart from: create table t (a int, b int) alter table t add c int not null unique
+  is not apart from: create table t (a int, b int) alter table t add c int null constraint df_c default ((5)) with values, [key] int, [index] int not null
+  is not apart from: create table t (a int, [add] int, [key] int, [drop] int) alter table t drop column [add], [key]
+  is not apart from: create table t (a int, [add] int, [drop] int) alter table t drop column [add]
+  is not apart from: create table t (a int, [column] int) alter table t alter column [column] bigint not null
+  is not apart from: create table t (a int, b int, constraint fk_a foreign key (a) references parent (id)) alter table t drop constraint fk_a, column b
+  is not apart from: create table t (a int) go create trigger tr on t after insert, update as begin if update(a) alter table t drop column a end

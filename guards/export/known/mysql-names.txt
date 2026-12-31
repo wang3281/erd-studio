@@ -1,0 +1,86 @@
+"ab "
+"customer_order_line_… (300 characters)"
+"주문주문주문주문주문주문주문주문주문주문… (65 characters)"
+    REFUSED (ER_WRONG_TABLE_NAME)
+
+"𠮷野家"
+    + column ?野家.?野家 #1 not null
+    + column ?野家.guessed #3
+    + column ?野家.refers #2
+    - column 𠮷野家.guessed #3
+    - column 𠮷野家.refers #2
+    - column 𠮷野家.𠮷野家 #1 not null
+    + foreign key ?野家 (refers) to ?野家 (?野家)
+    - foreign key 𠮷野家 (refers) to 𠮷野家 (𠮷野家)
+    + primary key ?野家 (?野家)
+    - primary key 𠮷野家 (𠮷野家)
+    + table ?野家
+    - table 𠮷野家
+    ! the query of 𠮷野家 gives ?野家,refers,guessed
+
+"🛒"
+    + column ?.? #1 not null
+    + column ?.guessed #3
+    + column ?.refers #2
+    - column 🛒.guessed #3
+    - column 🛒.refers #2
+    - column 🛒.🛒 #1 not null
+    + foreign key ? (refers) to ? (?)
+    - foreign key 🛒 (refers) to 🛒 (🛒)
+    + primary key ? (?)
+    - primary key 🛒 (🛒)
+    + table ?
+    - table 🛒
+    ! the query of 🛒 gives ?,refers,guessed
+
+"order🛒"
+    + column order?.guessed #3
+    + column order?.order? #1 not null
+    + column order?.refers #2
+    - column order🛒.guessed #3
+    - column order🛒.order🛒 #1 not null
+    - column order🛒.refers #2
+    + foreign key order? (refers) to order? (order?)
+    - foreign key order🛒 (refers) to order🛒 (order🛒)
+    + primary key order? (order?)
+    - primary key order🛒 (order🛒)
+    + table order?
+    - table order🛒
+    ! the query of order🛒 gives order?,refers,guessed
+
+""
+    - column . #1 not null
+    - column .guessed #3
+    - column .refers #2
+    + column unnamed.guessed #3
+    + column unnamed.refers #2
+    + column unnamed.unnamed #1 not null
+    - foreign key  (refers) to  ()
+    + foreign key unnamed (refers) to unnamed (unnamed)
+    - primary key  ()
+    + primary key unnamed (unnamed)
+    - table 
+    + table unnamed
+    ! the query of  gives unnamed,refers,guessed
+
+" "
+    - column  .  #1 not null
+    - column  .guessed #3
+    - column  .refers #2
+    + column unnamed.guessed #3
+    + column unnamed.refers #2
+    + column unnamed.unnamed #1 not null
+    - foreign key   (refers) to   ( )
+    + foreign key unnamed (refers) to unnamed (unnamed)
+    - primary key   ( )
+    + primary key unnamed (unnamed)
+    - table  
+    + table unnamed
+    ! the query of   gives unnamed,refers,guessed
+
+"customer_order_line_… (65 characters)"
+"customer_order_line_… (128 characters)"
+    REFUSED (ER_TOO_LONG_IDENT)
+
+"주문주문주문주문주문주문주문주문주문주문… (64 characters)"
+    REFUSED (ER_GET_ERRNO)

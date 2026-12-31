@@ -1,0 +1,7 @@
+comment of a table: a tab
+    - table told -- a\tb
+    + table told -- a b
+
+comment of a column: a tab
+    - column noted.id #1 -- a\tb
+    + column noted.id #1 -- a b

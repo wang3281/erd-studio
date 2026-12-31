@@ -1,0 +1,15 @@
+15 tables, star: a text has a line behind it
+
+15 tables, rings that share tables: a text has a line behind it
+
+15 tables, layers: a text has a line behind it
+
+15 tables, layers: a text is covered
+
+15 tables, each to the five before it: a text has a line behind it
+
+15 tables, each to the five before it: a text is covered
+
+100 tables: a text has a line behind it
+
+100 tables: a text is covered

@@ -1,0 +1,60 @@
+gives 3 and not 3.14
+    numeric
+    default 3.14
+    default '3.14'
+    default '3.14'::numeric
+
+gives 1 and not 0.5
+    numeric
+    default .5
+
+REFUSED (ER_INVALID_DEFAULT)
+    numeric
+    default 9223372036854775807
+    default 18446744073709551615
+
+REFUSED (ER_M_BIGGER_THAN_D)
+    numeric(3,5) | decimal(3,5) | dec(3,5)
+
+REFUSED (ER_INVALID_DEFAULT)
+    boolean
+    default 'yes'
+    default 'on'
+
+gives <U+0005> and not 101
+    varchar(20) | text | name | char(10) | character varying(200)
+    default b'101'
+    default B'101'
+
+gives a date and not a time
+    varchar(20) | text | name | character varying(200)
+    default localtime
+
+REFUSED (ER_INVALID_DEFAULT)
+    money
+    default ''
+    default '(1,2)'
+
+gives 10:20:30 and not 10:20:30.123456
+    timetz | time
+    default '2020-01-31 10:20:30.123456'
+
+REFUSED (ER_INVALID_DEFAULT)
+    time
+    default '1 day'::interval
+
+gives 2020-01-31 10:20:30 and not 2020-01-31 10:20:30.123456
+    timestamp | timestamp with time zone
+    default '2020-01-31 10:20:30.123456'
+
+REFUSED (ER_TOO_BIG_FIELDLENGTH)
+    varchar(16384) | varchar(65536) | varchar(10485760) | character varying(16384) | character varying(65536) | character varying(10485760) | char(256) | char(16383) | char(16384) | char(65536) | char(10485760)
+
+REFUSED (ER_TOO_BIG_PRECISION)
+    numeric(66) | numeric(1000)
+
+REFUSED (ER_TOO_BIG_SCALE)
+    numeric(65,31) | numeric(100,50)
+
+REFUSED (ER_TOO_BIG_DISPLAYWIDTH)
+    bit(65) | bit(1000)

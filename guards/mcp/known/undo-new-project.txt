@@ -1,0 +1,5 @@
+undo: changes a new project with the old name
+    {"op":"delete_table","table":"users"}
+
+undo: changes a new project with the old name, also after it was read
+    {"op":"delete_table","table":"users"}

@@ -1,0 +1,351 @@
+alter table t add column n int first
+    not a word about this:
+    the columns of t are in another order
+
+alter table t add column n int after a
+    not a word about this:
+    the columns of t are in another order
+
+alter table t add n int not null after `a`, add m int first
+    not a word about this:
+    the columns of t are in another order
+
+alter table t add column n int primary key first
+    not a word about this:
+    the columns of t are in another order
+
+alter table t add constraint to_parent foreign key b_idx (b) references guards_database.parent (id)
+    - foreign key t (b) to parent (id)
+
+alter table t drop index t_z_key
+    + unique t (z)
+
+alter table t drop index t_z_key, add unique key t_b_key (b)
+    + unique t (z)
+
+alter table t drop constraint t_z_key
+    + unique t (z)
+
+alter table t2 drop primary key
+    + primary key t2 (id)
+
+alter table pair drop primary key
+    + primary key pair (x, y)
+
+alter table t2 drop primary key, add primary key (code)
+    a message, but nothing is lost
+
+alter table t alter check t_checked not enforced
+    a message, but nothing is lost
+
+alter table t alter constraint t_checked not enforced
+    a message, but nothing is lost
+
+alter table t alter column b set invisible
+    a message, but nothing is lost
+
+alter table t alter index t_b_idx invisible
+    a message, but nothing is lost
+
+alter table t modify column z varchar(50) not null first
+    not a word about this:
+    the columns of t are in another order
+
+alter table t modify column b int after z
+    not a word about this:
+    the columns of t are in another order
+
+alter table t change b c int
+    not a word about this:
+    the columns of t are in another order
+
+alter table t change column b c bigint not null default 5
+    not a word about this:
+    the columns of t are in another order
+
+alter table t change b `C` int comment 'x' first
+    not a word about this:
+    the columns of t are in another order
+
+alter table t change column b c int after z
+    not a word about this:
+    the columns of t are in another order
+
+alter table t change a a2 int
+    not a word about this:
+    the columns of t are in another order
+
+alter table t change a b int, change b a int
+    a message beside another statement
+    a note without a line about this:
+    - column t.b #1 : int
+    - foreign key t (b) to parent (id)
+    the columns of t are in another order
+
+alter table t change z name varchar(50)
+    not a word about this:
+    the columns of t are in another order
+
+alter table t2 change id number int not null auto_increment
+    not a word about this:
+    the columns of t2 are in another order
+
+alter table pair change x w int
+    not a word about this:
+    the columns of pair are in another order
+
+alter table t rename column b to c
+    + column t.b #2 : int
+    - column t.c #2 : int
+
+alter table t rename column b to c, rename column z to y
+    + column t.b #2 : int
+    - column t.c #2 : int
+    - column t.y #3 : varchar(20) default x
+    + column t.z #3 : varchar(20) default x
+    - unique t (y)
+    + unique t (z)
+
+alter table t rename column a to b, rename column b to a
+    + column t.a #1 not null : int
+    - column t.a #2 : int
+    - column t.b #1 not null : int
+    + column t.b #2 : int
+    + foreign key t (a) to parent (id)
+    - foreign key t (b) to parent (id)
+
+alter table t rename to renamed
+    - column renamed.a #1 not null : int
+    - column renamed.b #2 : int
+    - column renamed.e #4 : int
+    - column renamed.place #5 not null : point
+    - column renamed.z #3 : varchar(20) default x
+    + column t.a #1 not null : int
+    + column t.b #2 : int
+    + column t.e #4 : int
+    + column t.place #5 not null : point
+    + column t.z #3 : varchar(20) default x
+    - foreign key renamed (a) to parent (id)
+    + foreign key t (a) to parent (id)
+    - table renamed
+    + table t
+    - unique renamed (z)
+    + unique t (z)
+
+alter table t rename as renamed
+    - column renamed.a #1 not null : int
+    - column renamed.b #2 : int
+    - column renamed.e #4 : int
+    - column renamed.place #5 not null : point
+    - column renamed.z #3 : varchar(20) default x
+    + column t.a #1 not null : int
+    + column t.b #2 : int
+    + column t.e #4 : int
+    + column t.place #5 not null : point
+    + column t.z #3 : varchar(20) default x
+    - foreign key renamed (a) to parent (id)
+    + foreign key t (a) to parent (id)
+    - table renamed
+    + table t
+    - unique renamed (z)
+    + unique t (z)
+
+alter table t rename renamed
+    - column renamed.a #1 not null : int
+    - column renamed.b #2 : int
+    - column renamed.e #4 : int
+    - column renamed.place #5 not null : point
+    - column renamed.z #3 : varchar(20) default x
+    + column t.a #1 not null : int
+    + column t.b #2 : int
+    + column t.e #4 : int
+    + column t.place #5 not null : point
+    + column t.z #3 : varchar(20) default x
+    - foreign key renamed (a) to parent (id)
+    + foreign key t (a) to parent (id)
+    - table renamed
+    + table t
+    - unique renamed (z)
+    + unique t (z)
+
+alter table t rename index t_z_key to t_full
+    a message, but nothing is lost
+
+alter table t rename key t_b_idx to t_b
+    a message, but nothing is lost
+
+alter table t engine = innodb, comment = 'about t'
+    + table t
+    - table t -- about t
+
+alter table t comment 'about t'
+    + table t
+    - table t -- about t
+
+alter table t comment='it''s; -- about, t', auto_increment=5
+    + table t
+    - table t -- it's; -- about, t
+
+alter table t default charset=utf8mb4 collate=utf8mb4_unicode_ci
+    a message, but nothing is lost
+
+alter table t default character set utf8mb4
+    a message, but nothing is lost
+
+alter table t convert to character set utf8mb4
+    a message, but nothing is lost
+
+alter table t convert to character set utf8mb4 collate utf8mb4_bin
+    a message, but nothing is lost
+
+alter table t order by b
+    a message, but nothing is lost
+
+alter table parts add partition (partition p9 values less than (100))
+    a message, but nothing is lost
+
+alter table parts truncate partition p0
+    a message, but nothing is lost
+
+alter table parts reorganize partition p1 into (partition n0 values less than (15), partition n1 values less than (20))
+    a message, but nothing is lost
+
+alter table parts analyze partition all
+    a message, but nothing is lost
+
+alter table parts remove partitioning
+    a message, but nothing is lost
+
+alter table parts partition by hash (b) partitions 4
+    a message, but nothing is lost
+
+drop index t_z_key on t
+    + unique t (z)
+
+rename table t to renamed
+    - column renamed.a #1 not null : int
+    - column renamed.b #2 : int
+    - column renamed.e #4 : int
+    - column renamed.place #5 not null : point
+    - column renamed.z #3 : varchar(20) default x
+    + column t.a #1 not null : int
+    + column t.b #2 : int
+    + column t.e #4 : int
+    + column t.place #5 not null : point
+    + column t.z #3 : varchar(20) default x
+    - foreign key renamed (a) to parent (id)
+    + foreign key t (a) to parent (id)
+    - table renamed
+    + table t
+    - unique renamed (z)
+    + unique t (z)
+
+rename table t to renamed, t2 to t
+    - column renamed.a #1 not null : int
+    - column renamed.b #2 : int
+    - column renamed.e #4 : int
+    - column renamed.place #5 not null : point
+    - column renamed.z #3 : varchar(20) default x
+    + column t.a #1 not null : int
+    + column t.b #2 : int
+    - column t.code #2 : varchar(20)
+    + column t.e #4 : int
+    - column t.id #1 not null : int
+    + column t.place #5 not null : point
+    + column t.z #3 : varchar(20) default x
+    + column t2.code #2 : varchar(20)
+    + column t2.id #1 not null : int
+    - foreign key renamed (a) to parent (id)
+    + foreign key t (a) to parent (id)
+    - primary key t (id)
+    + primary key t2 (id)
+    - table renamed
+    + table t2
+    - unique renamed (z)
+    - unique t (code)
+    + unique t (z)
+    + unique t2 (code)
+
+drop table parts
+    + column parts.a #1 : int
+    + column parts.b #2 : int
+    + table parts
+
+drop table if exists parts, missing
+    + column parts.a #1 : int
+    + column parts.b #2 : int
+    + table parts
+
+drop table if exists missing
+    a message, but nothing is lost
+
+create table copy_of like t
+    - column copy_of.a #1 not null : int
+    - column copy_of.b #2 : int
+    - column copy_of.e #4 : int
+    - column copy_of.place #5 not null : point
+    - column copy_of.z #3 : varchar(20) default x
+    - table copy_of
+    - unique copy_of (z)
+
+create table copy_of (like t)
+    not a word about this:
+    + column copy_of.z #3 : varchar(20)
+    - column copy_of.z #3 : varchar(20) default x
+    - unique copy_of (z)
+    - CHECK (`e` > 0)
+
+create table if not exists copy_of like guards_database.t
+    - column copy_of.a #1 not null : int
+    - column copy_of.b #2 : int
+    - column copy_of.e #4 : int
+    - column copy_of.place #5 not null : point
+    - column copy_of.z #3 : varchar(20) default x
+    - table copy_of
+    - unique copy_of (z)
+
+create table copy_of as select a, b from t
+    - column copy_of.a #1 not null : int
+    - column copy_of.b #2 : int
+    - table copy_of
+
+create table copy_of select * from t2
+    - column copy_of.code #2 : varchar(20)
+    - column copy_of.id #1 not null : int
+    - table copy_of
+
+create table copy_of (n int) as select a from t
+    not a word about this:
+    - column copy_of.a #2 not null : int
+
+drop view if exists missing
+    a message, but nothing is lost
+
+create procedure p() begin declare n int default 0; if n = 0 then create table no (a int); end if; while n < 5 do set n = n + 1; end while; end
+    + column no.a #1 : int
+    + table no
+
+insert into t2 values (1, 'a'), (2, 'b'); insert into pair (x, y) values (1, 'it\'s'), (2, 'create table no (a);')
+    a message, but nothing is lost
+
+insert into t2 (id) values (1) on duplicate key update code = 'x;y'
+    a message, but nothing is lost
+
+insert ignore into t2 set id = 1, code = "a'b"
+    a message, but nothing is lost
+
+update t set z = 'x;y' where a = 1
+    a message, but nothing is lost
+
+delete from t where z = '--'
+    a message, but nothing is lost
+
+start transaction; insert into t2 values (1, 'a'); commit
+    a message, but nothing is lost
+
+begin; insert into t2 values (1, 'a'); rollback
+    a message, but nothing is lost
+
+/*!40000 alter table t add column n int */
+    not a word about this:
+    - column t.n #6 : int

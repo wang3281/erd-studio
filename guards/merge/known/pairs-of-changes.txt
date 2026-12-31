@@ -1,0 +1,18 @@
+result: another column, orders.a INT instead of INT "by hand"  (mysql, with drawn relations)
+    orders: drop a
+    orders: rename b to a
+    import as ALTER
+
+result: another column, orders.a INT instead of INT "by hand"  (mysql, with drawn relations)
+    orders: rename a to c
+    orders: rename b to a
+    import as ALTER
+
+result: another column, orders.c INT instead of INT "by hand"  (mysql, with drawn relations)
+    orders: rename b to c
+    import as ALTER
+
+result: has another relation, orders.a -> users.id (orders_a_fk)  (mysql, with drawn relations)
+    orders: drop a
+    orders: add a
+    import as ALTER

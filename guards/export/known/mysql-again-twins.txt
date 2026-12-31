@@ -1,0 +1,13 @@
+two tables: only the capitals differ
+    + foreign key both (other) to Twin (id)
+    - foreign key both (other) to twin (id)
+
+two columns: only the capitals differ
+    - foreign key customer_order_line_item… (twin) to target (id)
+
+two tables: only the capitals differ, without quotes
+    + foreign key both (other) to Plain (id)
+    - foreign key both (other) to plain (id)
+
+two columns: only the capitals differ, without quotes
+    - foreign key customer_order_line_item… (plain) to target (id)

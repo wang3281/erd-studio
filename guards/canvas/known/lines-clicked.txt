@@ -1,0 +1,23 @@
+30%, nothing selected: a click on a line selects another one close by
+
+30%, a table selected: a click on a line selects another one close by
+
+30%, a line selected: a click on a line selects another one close by
+
+60%, nothing selected: a click on a line selects another one close by
+
+60%, a table selected: a click on a line selects another one close by
+
+60%, a line selected: a click on a line selects another one close by
+
+100%, nothing selected: a click on a line selects another one close by
+
+100%, a table selected: a click on a line selects another one close by
+
+100%, a line selected: a click on a line selects another one close by
+
+200%, nothing selected: a click on a line selects another one close by
+
+200%, a table selected: a click on a line selects another one close by
+
+200%, a line selected: a click on a line selects another one close by

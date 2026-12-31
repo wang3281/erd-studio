@@ -1,0 +1,15 @@
+without a word
+    like parent including all (at parent including all): -t.code -t.id +t.like
+    like parent including defaults excluding constraints (at parent including defaults): -t.code -t.id +t.like
+
+with a word too many
+    like parent including all (at parent including all): -t.code -t.id +t.like
+    like parent including defaults excluding constraints (at parent including defaults): -t.code -t.id +t.like
+
+with a number for a word
+    like parent including all (at parent including all): -t.code -t.id +t.like
+    like parent including defaults excluding constraints (at parent including defaults): -t.code -t.id +t.like
+
+with a question mark for a word
+    like parent including all (at parent including all): -t.code -t.id +t.like
+    like parent including defaults excluding constraints (at parent including defaults): -t.code -t.id +t.like

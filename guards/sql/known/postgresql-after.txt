@@ -1,0 +1,4 @@
+inherits (parent)
+    not a word about this:
+    - column t.code #2 : text
+    - column t.id #1 not null : integer

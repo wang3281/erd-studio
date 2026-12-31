@@ -1,0 +1,62 @@
+alter table t drop constraint t_link
+    + foreign key t (a) to t2 (id) : t_link
+
+alter table t drop constraint if exists t_link
+    + foreign key t (a) to t2 (id) : t_link
+
+alter table only t drop constraint t_link cascade
+    + foreign key t (a) to t2 (id) : t_link
+
+comment on table t is 'about t'
+    + table t
+    - table t -- about t
+
+comment on table public.t is 'it''s; -- about, t'
+    + table t
+    - table t -- it's; -- about, t
+
+comment on table t is E'two\nlines'
+    + table t
+    - table t -- two
+    lines
+
+comment on column t.a is 'about a'
+    - column t.a #1 not null -- about a : integer
+    + column t.a #1 not null : integer
+
+comment on column public.t.a is 'about "a"'
+    - column t.a #1 not null -- about "a" : integer
+    + column t.a #1 not null : integer
+
+comment on column "public"."t"."a" is 'back\slash'
+    - column t.a #1 not null -- back\slash : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is E'tab\tand \\ back'
+    - column t.a #1 not null -- tab	and \ back : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is E'\q \\ \' \/'
+    - column t.a #1 not null -- q \ ' / : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is E'\101 \x41 \x6a'
+    - column t.a #1 not null -- A A j : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is E'\u00e9 \u6d77 \U0001F600'
+    - column t.a #1 not null -- é 海 😀 : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is E'\303\251 \346\265\267 \360\237\230\200'
+    - column t.a #1 not null -- é 海 😀 : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is E'\xC3\xA9 \xe6\xb5\xb7 \xF0\x9F\x98\x80'
+    - column t.a #1 not null -- é 海 😀 : integer
+    + column t.a #1 not null : integer
+
+comment on column t.a is 'one'
+  ' two'
+    - column t.a #1 not null -- one : integer
+    + column t.a #1 not null : integer

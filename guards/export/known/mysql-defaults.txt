@@ -1,0 +1,30 @@
+"''" of a plain column, integer
+"null" of a required column, integer
+"NULL" of a required column, integer
+"''" of a required column, integer
+"null" of a required column, varchar(20)
+"NULL" of a required column, varchar(20)
+"''" of a unique column, integer
+"null" of the key, integer
+"NULL" of the key, integer
+"''" of the key, integer
+"null" of the key, varchar(20)
+"NULL" of the key, varchar(20)
+"(null)" of a counter in the key, integer
+"''" of a counter in the key, integer
+"0" of a counter in the key, integer
+"1" of a counter in the key, integer
+"'1'" of a counter in the key, integer
+"(1)" of a counter in the key, integer
+"(null)" of a counter, integer
+"''" of a counter, integer
+"0" of a counter, integer
+"1" of a counter, integer
+"'1'" of a counter, integer
+"(1)" of a counter, integer
+"''" of a column that refers to a key, integer
+    REFUSED (ER_INVALID_DEFAULT)
+
+"null" of a counter in the key, integer
+"NULL" of a counter in the key, integer
+    REFUSED (ER_PRIMARY_CANT_HAVE_NULL)

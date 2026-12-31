@@ -1,0 +1,179 @@
+a, x.a, y.a: key x.a -> a
+    the key leads to the wrong table: DBD DBS DB-
+
+a, x.a, y.a: key y.a -> a
+    the key leads to the wrong table: DDB DSB D-B
+
+a, x.a, y.a: key y.a -> x.a
+    the key leads to the wrong table: SDB SBB -DB
+
+a, x.a, b: key a -> b
+    a table is lost without a word: SDD SDS SDB
+
+a, x.a, b: key x.a -> a
+    the key leads to the wrong table: DBD DBS DB-
+
+a, x.a, b: key x.a -> b
+    a table is lost without a word: DSD DSS DSB
+
+a, x.a, b: key b -> a
+    a table is lost without a word: DSS DSB SDS SDB
+    the key leads to the wrong table: DSS DSB -DS -DB -SS -SB
+
+a, x.a, b: key b -> x.a
+    the key leads to the wrong table: DDS D-S D-B SDB SBB
+    a table is lost without a word: DSS DSB
+
+a, b, x.a: key a -> b
+    a table is lost without a word: SDD SSD SBD
+
+a, b, x.a: key b -> a
+    a table is lost without a word: DSS DBS SSD SBD
+    the key leads to the wrong table: DSS DBS -SD -SS -BD -BS
+
+a, b, x.a: key b -> x.a
+    the key leads to the wrong table: DSD DS- DB- SBD SBB
+    a table is lost without a word: DSS DBS
+
+a, b, x.a: key x.a -> a
+    the key leads to the wrong table: DDB DSB D-B
+
+a, b, x.a: key x.a -> b
+    a table is lost without a word: DDS DSS DBS
+
+x.a, a, y.a: key a -> x.a
+    the key leads to the wrong table: DBD DBS DB-
+
+x.a, a, y.a: key y.a -> x.a
+    the key leads to the wrong table: DDB DSB D-B
+
+x.a, a, y.a: key y.a -> a
+    the key leads to the wrong table: SDB SBB -DB
+
+x.a, a, b: key x.a -> b
+    a table is lost without a word: SDD SDS SDB
+
+x.a, a, b: key a -> x.a
+    the key leads to the wrong table: DBD DBS DB-
+
+x.a, a, b: key a -> b
+    a table is lost without a word: DSD DSS DSB
+
+x.a, a, b: key b -> x.a
+    the key leads to the wrong table: DSB -DS -DB
+    a table is lost without a word: SDS SDB
+
+x.a, a, b: key b -> a
+    the key leads to the wrong table: DDS D-S D-B SDS SDB SBB S-S S-B
+    a table is lost without a word: DSS DSB SDS SDB
+
+x.a, y.a, a: key y.a -> x.a
+    the key leads to the wrong table: DBD DBS DB-
+
+x.a, y.a, a: key a -> x.a
+    the key leads to the wrong table: DDB DSB D-B
+
+x.a, y.a, a: key a -> y.a
+    the key leads to the wrong table: SDB SBB -DB
+
+x.a, y.a, b: key x.a -> b
+    a table is lost without a word: SDD SDS SDB
+
+x.a, y.a, b: key y.a -> x.a
+    the key leads to the wrong table: DBD DBS DB-
+
+x.a, y.a, b: key y.a -> b
+    a table is lost without a word: DSD DSS DSB
+
+x.a, y.a, b: key b -> x.a
+    the key leads to the wrong table: DSB -DS -DB
+    a table is lost without a word: SDS SDB
+
+x.a, y.a, b: key b -> y.a
+    the key leads to the wrong table: DDS D-S D-B SDB SBB
+    a table is lost without a word: DSS DSB
+
+x.a, b, a: key x.a -> b
+    a table is lost without a word: SDD SSD SBD
+
+x.a, b, a: key b -> x.a
+    the key leads to the wrong table: DBS -SD -BD
+    a table is lost without a word: SSD SBD
+
+x.a, b, a: key b -> a
+    the key leads to the wrong table: DSD DS- DB- SSD SS- SBD SBB SB-
+    a table is lost without a word: DSS DBS SSD SBD
+
+x.a, b, a: key a -> x.a
+    the key leads to the wrong table: DDB DSB D-B
+
+x.a, b, a: key a -> b
+    a table is lost without a word: DDS DSS DBS
+
+x.a, b, y.a: key x.a -> b
+    a table is lost without a word: SDD SSD SBD
+
+x.a, b, y.a: key b -> x.a
+    the key leads to the wrong table: DBS -SD -BD
+    a table is lost without a word: SSD SBD
+
+x.a, b, y.a: key b -> y.a
+    the key leads to the wrong table: DSD DS- DB- SBD SBB
+    a table is lost without a word: DSS DBS
+
+x.a, b, y.a: key y.a -> x.a
+    the key leads to the wrong table: DDB DSB D-B
+
+x.a, b, y.a: key y.a -> b
+    a table is lost without a word: DDS DSS DBS
+
+b, a, x.a: key b -> a
+    a table is lost without a word: SDS SSD BDS BSD
+    the key leads to the wrong table: SDS S-D S-S BDS B-D B-S
+
+b, a, x.a: key b -> x.a
+    the key leads to the wrong table: SDD SD- BD- BSD BSB
+    a table is lost without a word: SDS BDS
+
+b, a, x.a: key a -> b
+    a table is lost without a word: DSD SSD BSD
+
+b, a, x.a: key x.a -> b
+    a table is lost without a word: DDS SDS BDS
+
+b, a, x.a: key x.a -> a
+    the key leads to the wrong table: DDB SDB -DB
+
+b, x.a, a: key b -> x.a
+    a table is lost without a word: SSD BSD
+    the key leads to the wrong table: S-D BDS B-D
+
+b, x.a, a: key b -> a
+    the key leads to the wrong table: SDD SD- SSD SS- BD- BSD BSB BS-
+    a table is lost without a word: SDS SSD BDS BSD
+
+b, x.a, a: key x.a -> b
+    a table is lost without a word: DSD SSD BSD
+
+b, x.a, a: key a -> b
+    a table is lost without a word: DDS SDS BDS
+
+b, x.a, a: key a -> x.a
+    the key leads to the wrong table: DDB SDB -DB
+
+b, x.a, y.a: key b -> x.a
+    a table is lost without a word: SSD BSD
+    the key leads to the wrong table: S-D BDS B-D
+
+b, x.a, y.a: key b -> y.a
+    the key leads to the wrong table: SDD SD- BD- BSD BSB
+    a table is lost without a word: SDS BDS
+
+b, x.a, y.a: key x.a -> b
+    a table is lost without a word: DSD SSD BSD
+
+b, x.a, y.a: key y.a -> b
+    a table is lost without a word: DDS SDS BDS
+
+b, x.a, y.a: key y.a -> x.a
+    the key leads to the wrong table: DDB SDB -DB

@@ -1,0 +1,23 @@
+not null a
+    not a word about this:
+    + column t.a #1 : integer
+    - column t.a #1 not null : integer
+    + column t.not #5 : text
+
+constraint filled not null a
+    + column t.a #1 : integer
+    - column t.a #1 not null : integer
+
+constraint filled not null a no inherit
+    + column t.a #1 : integer
+    - column t.a #1 not null : integer
+
+exclude using gist (span with &&)
+    not a word about this:
+    + column t.exclude #5 : text
+    - EXCLUDE USING gist (span WITH &&)
+
+exclude using gist (box(point(a, a), point(b, b)) with &&) where (a > 0)
+    not a word about this:
+    + column t.exclude #5 : text
+    - EXCLUDE USING gist (box(point((a)::double precision, (a)::double precision), point((b)::double precision, (b)::double precision)) WITH &&) WHERE ((a > 0))

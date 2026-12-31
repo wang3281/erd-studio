@@ -1,0 +1,35 @@
+one.x is primary, two.x is primary, draw one -> two 1:N: stays when it becomes 1:1
+    one holds the key, not two
+
+one.x is primary, two.x is primary, draw two -> one 1:N: stays when it becomes 1:1
+    two holds the key, not one
+
+one.x is primary, two.x is unique, draw one -> two N:1: stays when it becomes 1:1
+    two holds the key, not one
+
+one.x is primary, two.x is unique, draw two -> one 1:N: stays when it becomes 1:1
+    two holds the key, not one
+
+one.x is unique, two.x is primary, draw one -> two 1:N: stays when it becomes 1:1
+    one holds the key, not two
+
+one.x is unique, two.x is primary, draw two -> one N:1: stays when it becomes 1:1
+    one holds the key, not two
+
+one.x is unique, two.x is unique, draw one -> two 1:N: stays when it becomes 1:1
+    one holds the key, not two
+
+one.x is unique, two.x is unique, draw two -> one 1:N: stays when it becomes 1:1
+    two holds the key, not one
+
+one.x is unique, two.x is plain, draw one -> two 1:1: only one of the columns can be referred to
+    one holds the key, not two
+
+one.x is unique, two.x is plain, draw one -> two 1:N: stays when it becomes 1:1
+    one holds the key, not two
+
+one.x is plain, two.x is unique, draw two -> one 1:1: only one of the columns can be referred to
+    two holds the key, not one
+
+one.x is plain, two.x is unique, draw two -> one 1:N: stays when it becomes 1:1
+    two holds the key, not one

@@ -1,0 +1,116 @@
+"PK"
+"FK"
+"UK"
+"pk"
+    REFUSED (SYNTAX)
+
+"주문"
+    + column 주문.주문 is shown as unnamed
+    + table 주문 is shown as unnamed
+    ! not a word about 주문.guessed and 주문.주문
+
+"주문 내역"
+    + column 주문 내역.주문 내역 is shown as unnamed
+    + table 주문 내역 is shown as unnamed
+    ! not a word about 주문 내역.guessed and 주문 내역.주문 내역
+
+"주문_items"
+    + column 주문_items.주문_items is shown as ___items
+    + table 주문_items is shown as ___items
+    ! not a word about 주문_items.guessed and 주문_items.주문_items
+
+"고객ID"
+    + column 고객ID.고객ID is shown as __ID
+    + table 고객ID is shown as __ID
+    ! not a word about 고객ID.guessed and 고객ID.고객ID
+
+"회원2"
+    + column 회원2.회원2 is shown as __2
+    + table 회원2 is shown as __2
+    ! not a word about 회원2.guessed and 회원2.회원2
+
+"2024년"
+    + column 2024년.2024년 is shown as _2024_
+    + table 2024년 is shown as _2024_
+    ! not a word about 2024년.guessed and 2024년.2024년
+
+"café"
+    + column café.café is shown as caf_
+    + table café is shown as caf_
+    ! not a word about café.guessed and café.café
+
+"ÉTÉ"
+    + column ÉTÉ.ÉTÉ is shown as _T_
+    + table ÉTÉ is shown as _T_
+    ! not a word about ÉTÉ.guessed and ÉTÉ.ÉTÉ
+
+"ñ"
+    + column ñ.ñ is shown as unnamed
+    + table ñ is shown as unnamed
+    ! not a word about ñ.guessed and ñ.ñ
+
+"straße"
+    + column straße.straße is shown as stra_e
+    + table straße is shown as stra_e
+    ! not a word about straße.guessed and straße.straße
+
+"İstanbul"
+    + column İstanbul.İstanbul is shown as _stanbul
+    + table İstanbul is shown as _stanbul
+    ! not a word about İstanbul.guessed and İstanbul.İstanbul
+
+"Заказ"
+    + column Заказ.Заказ is shown as unnamed
+    + table Заказ is shown as unnamed
+    ! not a word about Заказ.guessed and Заказ.Заказ
+
+"παραγγελία"
+    + column παραγγελία.παραγγελία is shown as unnamed
+    + table παραγγελία is shown as unnamed
+    ! not a word about παραγγελία.guessed and παραγγελία.παραγγελία
+
+"注文"
+    + column 注文.注文 is shown as unnamed
+    + table 注文 is shown as unnamed
+    ! not a word about 注文.guessed and 注文.注文
+
+"طلب"
+    + column طلب.طلب is shown as unnamed
+    + table طلب is shown as unnamed
+    ! not a word about طلب.guessed and طلب.طلب
+
+"ก่อน"
+    + column ก่อน.ก่อน is shown as unnamed
+    + table ก่อน is shown as unnamed
+    ! not a word about ก่อน.guessed and ก่อน.ก่อน
+
+"𠮷野家"
+    + column 𠮷野家.𠮷野家 is shown as unnamed
+    + table 𠮷野家 is shown as unnamed
+    ! not a word about 𠮷野家.guessed and 𠮷野家.𠮷野家
+
+"é"
+    + column é.é is shown as e_
+    + table é is shown as e_
+    ! not a word about é.guessed and é.é
+
+"주문주문주문주문주문주문주문주문주문주문"
+    + column 주문주문주문주문주문주문주문주문주문주문.주문주문주문주문주문주문주문주문주문주문 is shown as unnamed
+    + table 주문주문주문주문주문주문주문주문주문주문 is shown as unnamed
+    ! not a word about 주문주문주문주문주문주문주문주문주문주문.guessed and 주문주문주문주문주문주문주문주문주문주문.주문주문주문주문주문주문주문주문주문주문
+
+"주문주문주문주문주문주문주문주문주문주문주"
+    + column 주문주문주문주문주문주문주문주문주문주문주.주문주문주문주문주문주문주문주문주문주문주 is shown as unnamed
+    + table 주문주문주문주문주문주문주문주문주문주문주 is shown as unnamed
+    ! not a word about 주문주문주문주문주문주문주문주문주문주문주.guessed and 주문주문주문주문주문주문주문주문주문주문주.주문주문주문주문주문주문주문주문주문주문주
+
+"주문주문주문주문주문주문주문주문주문주문주문"
+    + column 주문주문주문주문주문주문주문주문주문주문주문.주문주문주문주문주문주문주문주문주문주문주문 is shown as unnamed
+    + table 주문주문주문주문주문주문주문주문주문주문주문 is shown as unnamed
+    ! not a word about 주문주문주문주문주문주문주문주문주문주문주문.guessed and 주문주문주문주문주문주문주문주문주문주문주문.주문주문주문주문주문주문주문주문주문주문주문
+
+"주문주문주문주문주문주문주문주문주문주문… (64 characters)"
+"주문주문주문주문주문주문주문주문주문주문… (65 characters)"
+    + column 주문주문주문주문주문주문주문주문주문주문주문주문….주문주문주문주문주문주문주문주문주문주문주문주문… is shown as unnamed
+    + table 주문주문주문주문주문주문주문주문주문주문주문주문… is shown as unnamed
+    ! not a word about 주문주문주문주문주문주문주문주문주문주문주문주문….guessed and 주문주문주문주문주문주문주문주문주문주문주문주문….주문주문주문주문주문주문주문주문주문주문주문주문…

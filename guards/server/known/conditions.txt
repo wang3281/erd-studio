@@ -1,0 +1,27 @@
+PUT of a project with if-match: the current version, an empty tag: is refused
+
+PATCH of a project with if-match: the current version, an empty tag: is refused
+
+DELETE of a project with if-match: the current version, an empty tag: is refused
+
+PUT of a project with if-match: an empty tag, the current version: is refused
+
+PATCH of a project with if-match: an empty tag, the current version: is refused
+
+DELETE of a project with if-match: an empty tag, the current version: is refused
+
+PUT of a project with expectedUpdatedAt: a number: passes
+
+PUT of a project with expectedUpdatedAt: a list: passes
+
+PUT of a project with expectedUpdatedAt: an object: passes
+
+PUT of a project with expectedUpdatedAt: true: passes
+
+PUT of no project with expectedUpdatedAt: a number: passes
+
+PUT of no project with expectedUpdatedAt: a list: passes
+
+PUT of no project with expectedUpdatedAt: an object: passes
+
+PUT of no project with expectedUpdatedAt: true: passes

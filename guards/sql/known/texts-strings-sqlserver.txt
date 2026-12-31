@@ -1,0 +1,13 @@
+'…' in default
+'…' in a default by ALTER
+'…' in check in
+'…' in a described column
+'…' in print
+'…' in insert
+N'…' in default
+N'…' in a default by ALTER
+N'…' in check in
+N'…' in a described column
+N'…' in print
+N'…' in insert
+    "foreign key (z) references before_it (id)"

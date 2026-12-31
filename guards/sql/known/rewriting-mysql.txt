@@ -1,0 +1,8 @@
+a column by ALTER
+    int not null # a comment, with a comma
+
+a column defined again
+    int not null # a comment, with a comma
+
+a column renamed by its definition
+    int not null # a comment, with a comma

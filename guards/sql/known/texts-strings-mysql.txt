@@ -1,0 +1,28 @@
+'…' in default
+'…' in comment
+'…' in the comment of the table
+'…' in enum
+'…' in check in
+'…' in insert
+'…' in an insert before a long table
+'…' with backslashes in default
+'…' with backslashes in enum
+'…' with backslashes in check in
+'…' with backslashes in insert
+'…' with backslashes in an insert before a long table
+"…" in default
+"…" in enum
+"…" in check in
+"…" in insert
+"…" in an insert before a long table
+    "foreign key (z) references before_it (id)"
+
+'…' with backslashes in comment
+'…' with backslashes in the comment of the table
+    "\n"
+    "\""
+    "foreign key (z) references before_it (id)"
+
+"…" in comment
+"…" in the comment of the table
+    "every text"

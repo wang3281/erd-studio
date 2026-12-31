@@ -1,0 +1,64 @@
+text default 'back\slash'
+text default 'C:\new\table'
+text default U&'\0061bc'
+text default 'with `backtick`'
+bytea default '\x00ff'
+bytea default '\x'::bytea
+varchar(20) default 'it\'s'
+varchar(20) default "say \"hi\""
+varchar(20) default 'with `backtick`'
+varchar(20) default 'back\\slash'
+varchar(20) default 'line\nbreak'
+varchar(20) default 'tab\there'
+timestamp not null default current_timestamp on update current_timestamp
+timestamp(3) default current_timestamp(3) on update current_timestamp(3) not null
+datetime on update current_timestamp default current_timestamp
+datetime default now() on update now() comment 'changed'
+    + column t_in.c has another default
+
+primary key (b, a)
+primary key (b, a)
+alter table t add primary key (b, a)
+    + primary key t_in (a, b)
+    - primary key t_in (b, a)
+
+alter table t add primary key (b, a)
+    + primary key t_in (a, b)
+    - primary key t_in (b, a)
+    - unique t_in (a)
+
+comment on column t.a is E'tab\tand \\ back'
+    - column t_in.a #1 not null -- tab\tand \ back
+    + column t_in.a #1 not null -- tab and \ back
+
+timestamp null on update current_timestamp
+datetime default null on update current_timestamp()
+    + column t_in.c #3
+    - column t_in.c #3 (has a default)
+
+alter table pair change x w int
+    - primary key pair_in (w, y)
+    + primary key pair_in (y, w)
+
+set foreign_key_checks = 0;
+drop table if exists `pet`;
+create table `pet` (
+  `id` int not null auto_increment comment 'number',
+  `person_id` int default null,
+  primary key (`id`),
+  key `person_idx` (`person_id`),
+  constraint `pet_person` foreign key (`person_id`) references `person` (`id`)
+) engine=innodb auto_increment=7 default charset=utf8mb4 collate=utf8mb4_0900_ai_ci;
+lock tables `pet` write;
+/*!40000 alter table `pet` disable keys */;
+insert into `pet` values (1,null),(2,null);
+/*!40000 alter table `pet` enable keys */;
+unlock tables;
+drop table if exists `person`;
+create table `person` (
+  `id` int not null,
+  `made` timestamp null default current_timestamp on update current_timestamp,
+  primary key (`id`)
+) engine=innodb default charset=utf8mb4;
+set foreign_key_checks = 1;
+    + column person_in.made has another default

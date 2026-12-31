@@ -1,0 +1,25 @@
+comment of a table: a line break
+comment of a table: a line break of Windows
+    - table told -- First line\nsecond line
+    + table told -- First line second line
+
+comment of a column: a line break
+comment of a column: a line break of Windows
+    - column noted.id #1 -- First line\nsecond line
+    + column noted.id #1 -- First line second line
+
+comment of a table: an empty line
+    - table told -- One\n\ntwo
+    + table told -- One two
+
+comment of a column: an empty line
+    - column noted.id #1 -- One\n\ntwo
+    + column noted.id #1 -- One two
+
+comment of a table: a tab
+    - table told -- a\tb
+    + table told -- a b
+
+comment of a column: a tab
+    - column noted.id #1 -- a\tb
+    + column noted.id #1 -- a b

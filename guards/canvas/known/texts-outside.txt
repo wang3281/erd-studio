@@ -1,0 +1,23 @@
+A text in a table runs out of its card
+    nothing selected: 19% with keys
+    a table selected: 19% with keys
+    a line selected: 19% with keys
+    all domains chosen: 19% with keys
+
+The name of a table is cut off or squeezed although the card could be wider
+    nothing selected: 150%, 101%, 300%, 150% with keys, 150% with full
+    a table selected: 150%, 101%, 300%, 150% with keys, 150% with full
+    a line selected: 150%, 101%, 300%, 150% with keys, 150% with full
+    a relation being added: 150%, 101%, 300%, 150% with overview, 150% with keys, 150% with full
+    all domains chosen: 150%, 101%, 300%, 150% with keys, 150% with full
+    a domain chosen: 150%
+    a column selected: 150%
+    a line under the pointer: 150%
+    a path between two tables: 150%
+    a path without its end: 150%
+    some tables hidden: 150%
+    crow's feet: 150%
+    no guessed relations: 150%
+
+The name of a table runs out of its card
+    nothing selected: 10%

@@ -1,0 +1,12 @@
+Rows are missing without a word
+    all domains chosen: 19% with full, 19% with keys, 33% with full
+    nothing selected: 19% with keys, 19% with full, 33% with full
+    a table selected: 19% with keys, 19% with full, 33% with full
+    a line selected: 19% with keys, 19% with full, 33% with full
+    a relation being added: 25%, 19%, 40%, 49%, 50%, 19% with overview, 33% with overview, 19% with keys, 33% with keys, 19% with full, 33% with full
+
+The rows and the number of other columns do not add up
+    all domains chosen: 19% with keys, 50%, 33% with keys
+    nothing selected: 50%, 19% with keys, 33% with keys
+    a table selected: 50%, 19% with keys, 33% with keys
+    a line selected: 50%, 19% with keys, 33% with keys

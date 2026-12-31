@@ -1,0 +1,51 @@
+the key is jsonb
+a unique column is jsonb
+both columns of the key are jsonb
+the key is integer[]
+a unique column is integer[]
+both columns of the key are integer[]
+the key is text[]
+a unique column is text[]
+both columns of the key are text[]
+both columns of the key are varchar(20)[]
+a counter is jsonb
+a counter is integer[]
+a counter is text[]
+    REFUSED (ER_JSON_USED_AS_KEY)
+
+both columns of the key are varchar(768)
+the key is varchar(769)
+a unique column is varchar(769)
+both columns of the key are varchar(769)
+the key is varchar(5000)
+a unique column is varchar(5000)
+both columns of the key are varchar(5000)
+both columns of the key are varchar(385)
+both columns of the key are varchar(500)
+a counter is varchar(769)
+a counter is varchar(5000)
+    REFUSED (ER_TOO_LONG_KEY)
+
+the key is char(300)
+a unique column is char(300)
+both columns of the key are char(300)
+a counter is char(300)
+    REFUSED (ER_TOO_BIG_FIELDLENGTH)
+
+the key is numeric(100,50)
+a unique column is numeric(100,50)
+both columns of the key are numeric(100,50)
+a counter is numeric(100,50)
+    REFUSED (ER_TOO_BIG_SCALE)
+
+integer refers to numeric(10,2)
+bigint refers to numeric(10,2)
+integer refers to real
+bigint refers to real
+numeric(10,2) refers to real
+    REFUSED (ER_FK_INCOMPATIBLE_COLUMNS)
+
+a counter is real
+a counter is float8
+a counter is double precision
+    REFUSED (ER_WRONG_FIELD_SPEC)

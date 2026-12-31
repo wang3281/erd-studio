@@ -1,0 +1,711 @@
+# column
+-- The definition of a column, after its name. By the manual: CREATE TABLE, Data Types, Literal Values.
+int
+integer
+tinyint
+smallint
+mediumint
+bigint
+int1
+int2
+int3
+int4
+int8
+middleint
+int unsigned
+integer unsigned
+tinyint unsigned
+smallint unsigned
+mediumint unsigned
+bigint unsigned
+int signed
+int zerofill
+int(10) unsigned zerofill
+int(11)
+tinyint(1)
+bigint(20) unsigned
+int unsigned not null
+bigint ( 20 ) unsigned not null
+serial
+int serial default value
+bool
+boolean
+bit
+bit(3)
+decimal
+decimal(10)
+decimal(10,2)
+decimal ( 10 , 2 )
+decimal(10,2) unsigned
+decimal(10,2) unsigned zerofill not null
+dec(8,3)
+dec unsigned
+numeric(10,2)
+numeric unsigned
+fixed(8,3)
+float
+float unsigned
+float(10)
+float(40)
+float(10,2)
+float4
+float8
+double
+double unsigned
+double(10,2) unsigned
+double precision
+double precision unsigned not null
+real
+real(10,2)
+date
+time
+time(3)
+datetime
+datetime(6)
+timestamp
+timestamp(3)
+year
+year(4)
+char
+char(4)
+character(4)
+varchar(20)
+varchar ( 20 )
+char varying(20)
+character varying(20)
+national char(4)
+national character(4)
+nchar(4)
+national varchar(20)
+national character varying(20)
+national char varying(20)
+nchar varchar(20)
+nchar varying(20)
+nvarchar(20)
+binary
+binary(4)
+char byte
+varbinary(20)
+tinyblob
+blob
+blob(1000)
+mediumblob
+longblob
+tinytext
+text
+text(1000)
+mediumtext
+longtext
+long
+long varchar
+long varbinary
+long char varying
+enum('a')
+enum('a','b')
+enum ( 'a' , 'b' )
+enum('it''s','a,b','c)','d;e')
+enum("a","b")
+enum('a','b') not null default 'a'
+enum('a','b') character set latin1 collate latin1_bin
+set('a','b')
+set('a','b') not null default 'a,b'
+set("a","b") default "a"
+json
+geometry
+point
+linestring
+polygon
+multipoint
+multilinestring
+multipolygon
+geometrycollection
+geomcollection
+point srid 4326 not null
+char(4) character set latin1
+varchar(20) character set utf8mb4 not null
+varchar(20) charset utf8mb4 collate utf8mb4_bin not null default 'x'
+varchar(20) charset binary
+varchar(20) collate utf8mb4_bin
+varchar(20) collate 'utf8mb4_bin' null
+varchar(20) binary
+varchar(20) ascii
+varchar(20) unicode
+varchar(20) ascii binary not null
+text character set latin1 not null
+text collate utf8mb4_unicode_ci
+int not null
+int null
+int default 5
+int default 5 not null
+int not null default 5
+int default -5
+int default +5
+int default '5'
+int default "5"
+int default null
+int null default null
+int default (5)
+int default (5 * (3 + 1))
+int default 0x1f
+int default x'1f'
+int default b'101'
+int default true
+decimal(10,2) default 5.25
+decimal(10,2) default 0
+decimal(10,2) default '0.00' not null
+double default .5
+double default 1.5e-3
+double default 1e5
+tinyint(1) not null default false
+boolean default true
+bit(3) default b'101'
+bit(3) default 0b101
+bit(1) not null default b'0'
+varchar(20) default ''
+varchar(20) default ""
+varchar(20) default 'plain'
+varchar(20) default "plain" not null
+varchar(20) default 'it''s'
+varchar(20) default 'it\'s'
+varchar(20) default "say ""hi"""
+varchar(20) default "say \"hi\""
+varchar(20) default 'with "double" quotes'
+varchar(20) default "it's"
+varchar(20) default 'with `backtick`'
+varchar(20) default 'a;b'
+varchar(20) default 'a -- b'
+varchar(20) default 'a # b'
+varchar(20) default 'a /* b'
+varchar(20) default 'a, b'
+varchar(20) default '(' not null
+varchar(20) default ')'
+varchar(20) default 'back\\slash'
+varchar(20) default 'line\nbreak'
+varchar(20) default 'tab\there'
+varchar(20) default 'one' 'two'
+varchar(20) default '한국어 海 😀'
+varchar(20) default 'primary key'
+varchar(20) default 'not null'
+varchar(20) default _utf8mb4'x'
+varchar(20) default n'x'
+varchar(20) default 0x61
+varchar(20) default x'6162'
+varchar(20) default (lower('ABC'))
+varchar(40) default (uuid())
+varchar(20) default (concat('a', ',', 'b')) not null
+varchar(20) default (case when true then 'yes' else 'no' end)
+char(3) default 'abc'
+binary(2) default x'00ff'
+binary(2) default 0x00ff not null
+varbinary(4) default 'ab'
+text default ('x')
+json default ('{}')
+json default (json_array())
+json default (json_object('a', 1, 'b', 'c;d')) not null
+date default '2020-01-31'
+date default (date '2020-01-31')
+date default (current_date)
+date default (curdate() + interval 7 day)
+time default '12:30:00'
+year default 2020
+datetime default now()
+datetime default current_timestamp
+datetime default current_timestamp()
+datetime(3) default current_timestamp(3)
+datetime default localtimestamp
+datetime default localtime()
+datetime default '2020-01-31 12:30:00'
+datetime default (timestamp '2020-01-31 12:30:00')
+timestamp default current_timestamp
+timestamp not null default current_timestamp
+timestamp null default null
+timestamp not null default current_timestamp on update current_timestamp
+timestamp(3) default current_timestamp(3) on update current_timestamp(3) not null
+timestamp null on update current_timestamp
+datetime on update current_timestamp default current_timestamp
+datetime default now() on update now() comment 'changed'
+datetime default null on update current_timestamp()
+int comment 'about c'
+int comment "about c"
+int not null comment 'it''s; -- about, c)'
+int comment 'it\'s # about c'
+int comment 'C:\\dir\\new'
+int comment 'two\nlines'
+int comment '\" \' \\ \q \/'
+int comment '100\% of \_'
+int comment "\" ' ''"
+int comment ''
+int comment 'primary key' not null
+int auto_increment unique
+int not null auto_increment unique key
+int unsigned auto_increment not null unique comment 'number'
+int unique auto_increment
+int unique
+int unique key
+int unique not null
+int not null unique key comment 'x'
+int primary key
+int primary key not null
+int not null primary key
+int key
+int not null auto_increment primary key
+int auto_increment primary key comment 'number'
+int unsigned not null auto_increment primary key
+int primary key auto_increment
+int not null auto_increment key
+int visible
+int invisible
+int not null invisible default 5
+int column_format fixed
+int column_format dynamic storage memory not null
+int storage disk
+int secondary_engine_attribute = '{"a": 1}' not null
+int check (c > 0)
+int check (c > 0) not null
+int check (c > 0) enforced default 5
+int check (c > 0) not enforced not null
+int constraint positive check (c > 0)
+int not null constraint positive check (c > 0) not enforced comment 'x'
+varchar(20) check (c in ('a', 'b,c', ')'))
+int generated always as (a * 2)
+int generated always as (a * 2) virtual
+int generated always as (a * 2) stored not null
+int as (a * 2)
+int as (a + (a * 2)) stored unique comment 'twice'
+varchar(40) collate utf8mb4_bin generated always as (concat(z, ',')) virtual
+varchar(40) generated always as (json_unquote(json_extract(z, '$.a'))) stored
+varchar(40) as (z->>'$.a') virtual invisible
+int references parent (id)
+int not null references parent (id)
+int not null references parent (id) on delete cascade
+int references `parent` (`id`) on delete set null on update cascade
+int comment 'x' references parent (id) match full on delete no action on update restrict
+int references pair (x, y)
+int unique references parent (id)
+int /* a comment */ not null
+int not null -- a comment, with a comma
+int not null # a comment, with a comma
+int /*!80000 not null */
+int /*!99999 not null */ default 5
+
+# element
+-- A line of the list in CREATE TABLE that is not a column. By the manual: create_definition.
+primary key (a)
+primary key (a, b)
+primary key (b, a)
+primary key (`b`, `a`)
+primary key (a desc)
+primary key (a asc, b desc)
+primary key using btree (a)
+primary key (a) using btree
+primary key (a) comment 'the key'
+primary key (z(10))
+primary key (b, z(10))
+primary key ( a ) key_block_size = 8
+constraint primary key (a)
+constraint the_key primary key (a)
+constraint `The Key` primary key using btree (b, a) comment 'the key'
+index (a)
+index a_idx (a)
+index a_idx (a, b desc)
+index a_idx using btree (a)
+index a_idx (a) using hash
+index a_idx (z(10)) key_block_size = 8 comment 'x, y' invisible
+index a_idx ((a + b))
+index a_idx ((lower(z)), a) visible
+index `a idx` (`a`)
+key (a)
+key a_idx (a)
+key a_idx (z(10), a)
+key a_idx using btree (a) comment 'about, a'
+fulltext (z)
+fulltext index (z)
+fulltext key z_idx (z)
+fulltext index z_idx (z) with parser ngram
+fulltext z_idx (z) comment 'x'
+spatial (place)
+spatial index (place)
+spatial key place_idx (place)
+unique (a)
+unique (a, b)
+unique key (a)
+unique index (a)
+unique key only_once (a)
+unique index only_once (a)
+unique only_once (a)
+unique only_once (a, b)
+unique key only_once (a, b)
+unique key only_once using btree (a)
+unique key only_once (a) using btree
+unique key only_once (a desc) comment 'x' invisible
+unique key only_once (z(10))
+unique key only_once ((a + b))
+constraint unique (a)
+constraint only_once unique (a)
+constraint only_once unique key (a)
+constraint only_once unique index other_name (a)
+constraint only_once unique key (a, b)
+check (a > 0)
+check (a > 0) enforced
+check (a > 0) not enforced
+check (a > 0 and (b < 10 or z = ')'))
+constraint check (a > 0)
+constraint positive check (a > 0)
+constraint positive check (z in ('foreign key', 'x,y')) not enforced
+foreign key (a) references parent (id)
+foreign key (`a`) references `parent` (`id`)
+foreign key (a) references guards_database.parent (id)
+foreign key a_idx (a) references parent (id)
+foreign key (a) references parent (id) on delete cascade
+foreign key (a) references parent (id) on delete set null on update cascade
+foreign key (a) references parent (id) on update cascade on delete set null
+foreign key (a) references parent (id) on delete restrict on update no action
+foreign key a_idx (a) references parent (id) on update set null
+foreign key (z) references parent (code)
+constraint foreign key (a) references parent (id)
+constraint to_parent foreign key (a) references parent (id)
+constraint to_parent foreign key a_idx (a) references parent (id) on delete cascade
+constraint `to parent` foreign key (`a`) references `parent` (`id`)
+foreign key (a, z) references pair (x, y)
+constraint to_pair foreign key a_idx (a, z) references pair (x, y) on delete cascade
+`primary` int
+`key` int not null
+`index` varchar(20) default 'x'
+`check` int comment 'x'
+
+# after
+-- What follows the list in CREATE TABLE. By the manual: table_options, partition_options.
+engine=innodb
+engine = innodb
+engine myisam
+engine='innodb'
+engine=memory
+default charset=utf8mb4
+default character set = utf8mb4
+character set utf8mb4
+charset=latin1
+default charset=utf8mb4 collate=utf8mb4_unicode_ci
+default collate = utf8mb4_bin
+collate utf8mb4_bin
+comment='about t'
+comment = 'it''s; -- about, t)'
+comment 'about t'
+comment "about t"
+comment 'C:\\dir'
+auto_increment=5
+engine=innodb auto_increment=5 default charset=utf8mb4 collate=utf8mb4_0900_ai_ci comment='about t'
+engine=innodb, auto_increment=5, comment='about t', row_format=dynamic
+tablespace innodb_file_per_table autoextend_size=4M
+avg_row_length=100
+checksum=1
+tablespace innodb_file_per_table compression='zlib'
+delay_key_write=1
+encryption='n'
+engine=myisam key_block_size=8
+max_rows=1000 min_rows=10
+pack_keys=0
+row_format=dynamic
+tablespace innodb_file_per_table row_format=compressed key_block_size=8
+stats_auto_recalc=1 stats_persistent=1 stats_sample_pages=10
+tablespace innodb_file_per_table
+tablespace = innodb_system
+partition by hash (a)
+partition by hash (a) partitions 4
+partition by linear hash (a) partitions 4
+partition by key (a) partitions 2
+partition by range (a) (partition p0 values less than (10), partition p1 values less than maxvalue)
+partition by range columns (a, b) (partition p0 values less than (10, 20), partition p1 values less than (maxvalue, maxvalue))
+partition by list (a) (partition p0 values in (1, 2), partition p1 values in (3) comment 'x, y')
+partition by range (a) subpartition by hash (b) subpartitions 2 (partition p0 values less than (10))
+engine=innodb comment='about t' partition by key (a) partitions 2
+engine=innodb /*!50100 partition by hash (a) */
+
+# create
+-- What stands in front of the list in CREATE TABLE.
+create table t
+create table if not exists t
+create table `t`
+create table guards_database.t
+create table `guards_database`.`t`
+create table if not exists `guards_database`.`t`
+create table `T`
+create table `my table`
+create table `a.b`
+create table `say ``hi```
+create table `it's`
+create table `a-b`
+CREATE TABLE T
+create table Mixed
+create table 테이블
+create table 2fast
+create table `2fast`
+create table a$b
+create table $a
+create table _t
+create table /*!32312 if not exists */ t
+
+# statement
+-- A statement after `parent`, `pair`, `t`, `t2` and `parts` exist.
+alter table t add column n int
+alter table t add n int
+alter table t add column n int not null default 5 comment 'x'
+alter table t add column n int first
+alter table t add column n int after a
+alter table t add n int not null after `a`, add m int first
+alter table t add column (n int, m varchar(20) not null)
+alter table t add (n int)
+alter table t add (n decimal(10,2) default 1.5, m varchar(20) comment 'a, b')
+alter table t add column n varchar(20) default 'a, b', add column m int not null
+alter table t add column n decimal(10,2), drop column b, add m text
+alter table t add column n int unique
+alter table t add column n int auto_increment primary key
+alter table t add column n int primary key first
+alter table `t` add column `N` int
+alter table guards_database.t add column n int
+alter table t add column n int, algorithm=inplace, lock=none
+alter table t algorithm=instant, add column n int
+alter table t add index (b)
+alter table t add index n_idx (b)
+alter table t add key n_idx (b, z(10))
+alter table t add index n_idx using btree (b) comment 'x'
+alter table t add key n_idx (b), add column n int
+alter table t add fulltext (z)
+alter table t add fulltext index n_idx (z)
+alter table t add fulltext key n_idx (z) with parser ngram
+alter table t add spatial index n_idx (place)
+alter table t add primary key (a)
+alter table t add primary key (b, a)
+alter table t add primary key using btree (b)
+alter table t add constraint primary key (a)
+alter table t add constraint t_pk primary key (b)
+alter table t add unique (b)
+alter table t add unique key (b)
+alter table t add unique index n_idx (b)
+alter table t add unique n_idx (b)
+alter table t add unique key n_idx (a, b)
+alter table t add constraint n_idx unique (b)
+alter table t add constraint n_idx unique key (b) using btree
+alter table t add check (b > 0)
+alter table t add constraint positive check (b > 0) not enforced
+alter table t add foreign key (b) references parent (id)
+alter table t add foreign key b_idx (b) references parent (id) on delete cascade
+alter table t add constraint foreign key (b) references parent (id)
+alter table t add constraint to_parent foreign key (b) references parent (id)
+alter table `t` add constraint `to_parent` foreign key (`b`) references `parent` (`id`) on delete set null on update cascade
+alter table t add constraint to_parent foreign key b_idx (b) references guards_database.parent (id)
+alter table t add constraint to_pair foreign key (b, z) references pair (x, y)
+alter table t add key b_idx (b), add constraint to_parent foreign key (b) references parent (id) on delete cascade
+alter table t add constraint to_parent foreign key (b) references parent (id), add constraint to_t2 foreign key (b) references t2 (id)
+alter table t drop column b
+alter table t drop b
+alter table t drop `b`, drop column z
+alter table t drop index t_z_key
+alter table t drop key t_b_idx
+alter table t drop index t_z_key, add unique key t_b_key (b)
+alter table t drop foreign key t_link
+alter table t drop constraint t_link
+alter table t drop foreign key t_link, drop key t_link
+alter table t drop foreign key t_link, drop column a
+alter table t drop constraint t_z_key
+alter table t drop constraint t_checked
+alter table t drop check t_checked
+alter table t2 drop primary key
+alter table pair drop primary key
+alter table t2 drop primary key, add primary key (code)
+alter table t alter check t_checked not enforced
+alter table t alter constraint t_checked not enforced
+alter table t alter column b set default 5
+alter table t alter b set default 5
+alter table t alter column b set default (5 + 1)
+alter table t alter column z drop default
+alter table t alter z drop default, alter b set default 7
+alter table t alter column b set invisible
+alter table t alter index t_b_idx invisible
+alter table t modify b bigint
+alter table t modify column b bigint not null
+alter table t modify column b int unsigned not null default 5 comment 'x'
+alter table t modify a int
+alter table t modify a int null
+alter table t modify z varchar(50)
+alter table t modify column z varchar(50) not null first
+alter table t modify column b int after z
+alter table t modify b varchar(20), modify z varchar(60)
+alter table t2 modify id int not null auto_increment
+alter table t2 modify id int auto_increment, modify code varchar(50)
+alter table t2 modify code varchar(50) not null unique
+alter table pair modify y varchar(50)
+alter table t change b c int
+alter table t change column b c bigint not null default 5
+alter table t change column b b bigint
+alter table t change b `C` int comment 'x' first
+alter table t change column b c int after z
+alter table t change a a2 int
+alter table t change a b int, change b a int
+alter table t change z name varchar(50)
+alter table t2 change id number int not null auto_increment
+alter table pair change x w int
+alter table pair change y w varchar(20) not null
+alter table pair change x y2 int, change y x2 varchar(20)
+alter table t rename column b to c
+alter table t rename column b to c, rename column z to y
+alter table t rename column a to b, rename column b to a
+alter table t rename to renamed
+alter table t rename as renamed
+alter table t rename renamed
+alter table t rename index t_z_key to t_full
+alter table t rename key t_b_idx to t_b
+alter table t engine=innodb
+alter table t engine = innodb, comment = 'about t'
+alter table t comment 'about t'
+alter table t comment='it''s; -- about, t', auto_increment=5
+alter table t default charset=utf8mb4 collate=utf8mb4_unicode_ci
+alter table t default character set utf8mb4
+alter table t convert to character set utf8mb4
+alter table t convert to character set utf8mb4 collate utf8mb4_bin
+alter table t row_format=dynamic
+alter table t auto_increment=100
+alter table t auto_increment 100
+alter table t disable keys
+alter table t enable keys
+alter table t order by b
+alter table t force
+alter table t add column n int as (b * 2) stored, without validation
+alter table parts add partition (partition p9 values less than (100))
+alter table parts add column n int, add key (n)
+alter table parts drop partition p1
+alter table parts truncate partition p0
+alter table parts reorganize partition p1 into (partition n0 values less than (15), partition n1 values less than (20))
+alter table parts analyze partition all
+alter table parts remove partitioning
+alter table parts partition by hash (b) partitions 4
+create index n_idx on t (b)
+create index n_idx using btree on t (b desc) comment 'x' algorithm=inplace lock=none
+create index n_idx on t (z(10), b) invisible
+create fulltext index n_idx on t (z)
+create spatial index n_idx on t (place)
+create unique index n_idx on t (b)
+create unique index n_idx on `t` (`b`) using btree
+create unique index n_idx using btree on guards_database.t (b)
+create unique index n_idx on t (a, b)
+create unique index n_idx on t (z(10))
+create unique index n_idx on t ((lower(z)))
+drop index t_z_key on t
+drop index t_b_idx on t algorithm=inplace
+rename table t to renamed
+rename table t to renamed, t2 to t
+drop table parts
+drop table if exists parts, missing
+drop table if exists missing
+create table copy_of like t
+create table copy_of (like t)
+create table if not exists copy_of like guards_database.t
+create table copy_of as select a, b from t
+create table copy_of select * from t2
+create table copy_of (n int) as select a from t
+create table copy_of (n int, primary key (n)) engine=innodb select 1 as n
+create temporary table tmp (id int primary key)
+create temporary table if not exists own_t (id int)
+create or replace view v as select a, b from t where z = ';'
+create algorithm=undefined definer=`root`@`localhost` sql security definer view v as select a from t
+create view v (x, y) as select 1, 'create table no (a int);'
+create or replace algorithm=merge sql security invoker view v as select * from t with cascaded check option
+drop view if exists missing
+create trigger tr before insert on t for each row set new.b = 1
+create definer=`root`@`localhost` trigger tr after update on t for each row insert into t2 (code) values ('x')
+create trigger tr before insert on t for each row begin set new.b = 1; set new.z = 'create table no (a int);'; end
+create procedure p() select 1
+create procedure p(in x int, out y varchar(20)) reads sql data comment 'x' begin select code into y from t2 where id = x; end
+create procedure p() begin declare n int default 0; if n = 0 then create table no (a int); end if; while n < 5 do set n = n + 1; end while; end
+create function f(x int) returns int deterministic return x * 2
+create event e on schedule every 1 day disable do delete from t2
+insert into t2 values (1, 'a'), (2, 'b'); insert into pair (x, y) values (1, 'it\'s'), (2, 'create table no (a);')
+insert into t2 (id) values (1) on duplicate key update code = 'x;y'
+insert ignore into t2 set id = 1, code = "a'b"
+replace into t2 values (1, 'a -- b')
+update t set z = 'x;y' where a = 1
+delete from t where z = '--'
+truncate table parts
+lock tables t write, t2 read; unlock tables
+set names utf8mb4
+set foreign_key_checks = 0
+set @old_sql_mode=@@sql_mode, sql_mode='no_auto_value_on_zero'
+set sql_mode = ''
+set character_set_client = utf8mb4
+set @x = 'create table no (a int);'
+start transaction; insert into t2 values (1, 'a'); commit
+begin; insert into t2 values (1, 'a'); rollback
+use guards_database
+analyze table t
+optimize table t
+select 1
+do 1
+/*!40101 set @saved_cs_client = @@character_set_client */
+/*!40000 alter table `t` disable keys */
+/*!40000 alter table t add column n int */
+/*!50003 create*/ /*!50017 definer=`root`@`localhost`*/ /*!50003 trigger tr before insert on t for each row set new.b = 1 */
+-- only a comment
+#only a comment; it's one with a semicolon
+/* a comment; with a semicolon */ select 1
+
+# script
+-- Whole scripts, separated by `---`.
+create table person (id int not null auto_increment, name varchar(20) not null, primary key (id), unique key name (name), key (id, name)) engine=innodb default charset=utf8mb4;
+create table pet (id int not null auto_increment primary key, person_id int not null, key person_idx (person_id), constraint pet_person foreign key (person_id) references person (id) on delete cascade) engine=innodb;
+---
+set foreign_key_checks = 0;
+drop table if exists `pet`;
+create table `pet` (
+  `id` int not null auto_increment comment 'number',
+  `person_id` int default null,
+  primary key (`id`),
+  key `person_idx` (`person_id`),
+  constraint `pet_person` foreign key (`person_id`) references `person` (`id`)
+) engine=innodb auto_increment=7 default charset=utf8mb4 collate=utf8mb4_0900_ai_ci;
+lock tables `pet` write;
+/*!40000 alter table `pet` disable keys */;
+insert into `pet` values (1,null),(2,null);
+/*!40000 alter table `pet` enable keys */;
+unlock tables;
+drop table if exists `person`;
+create table `person` (
+  `id` int not null,
+  `made` timestamp null default current_timestamp on update current_timestamp,
+  primary key (`id`)
+) engine=innodb default charset=utf8mb4;
+set foreign_key_checks = 1;
+---
+create table tree (id int primary key, parent_id int, name varchar(20), foreign key (parent_id) references tree (id) on delete cascade);
+---
+create table a (id int primary key, b_id int);
+create table b (id int primary key, a_id int, foreign key (a_id) references a (id));
+alter table a add foreign key (b_id) references b (id);
+---
+create table link (left_id int, right_id int, primary key (left_id, right_id), key right_idx (right_id));
+create table item (id int primary key);
+alter table link add foreign key (left_id) references item (id), add foreign key (right_id) references item (id);
+---
+create table one (id int primary key)
+;create table two (id int primary key, one_id int, foreign key (one_id) references one (id));
+create table three (id int primary key)
+---
+create table one (id int primary key) comment 'first';
+create table one_again like one;
+alter table one_again add column more int after id, comment 'second';
+---
+create table wide (
+  id int
+    primary key
+  , name varchar(20)
+      default 'x'
+      not null
+      comment
+        'long'
+  , other_id
+      int
+  , foreign key
+      (other_id)
+      references wide
+        (id)
+        on delete
+          cascade
+);

@@ -1,0 +1,15 @@
+two tables: 64 characters, the last one differs
+two tables: 65 characters, the last one differs
+two tables: 66 characters, the last one differs
+two tables: 70 characters, the last one differs
+two tables: equal
+two tables: only the capitals differ, without quotes
+    REFUSED (42P07)
+
+two columns: 64 characters, the last one differs
+two columns: 65 characters, the last one differs
+two columns: 66 characters, the last one differs
+two columns: 70 characters, the last one differs
+two columns: equal
+two columns: only the capitals differ, without quotes
+    REFUSED (42701)

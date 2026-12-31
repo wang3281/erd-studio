@@ -1,0 +1,239 @@
+REFUSED (42704)
+    int1 | int1 unsigned | int1(4) | int1(4) unsigned | int3 | int3 unsigned | int3(4) | int3(4) unsigned | middleint | middleint unsigned | middleint(4) | middleint(4) unsigned | fixed | fixed unsigned | fixed unsigned zerofill | fixed(10) | fixed(10) unsigned | fixed(10) unsigned zerofill | fixed(10,2) | fixed(10,2) unsigned | fixed(10,2) unsigned zerofill | varcharacter(20) | long | blob(100) | geometry | linestring | multipoint | multilinestring | multipolygon | geometrycollection | geomcollection
+
+REFUSED (42601)
+    int2(4) | int2(4) unsigned | int4(4) | int4(4) unsigned | int8(4) | int8(4) unsigned | double precision(8,2) | double precision(8,2) unsigned | double precision(8,2) zerofill | float4(8,2) | float4(8,2) unsigned | float4(8,2) zerofill | float8(8,2) | float8(8,2) unsigned | float8(8,2) zerofill | long varchar | long varbinary | text(100)
+
+gives nothing, or any other text, and not nothing
+    enum('a','b') character set utf8mb4 | enum('a','b') charset latin1 | enum('a','b') collate utf8mb4_bin | enum('a','b') character set utf8mb4 collate utf8mb4_bin | enum('a','b') binary | enum('a','b') ascii | enum('a','b') unicode | set('a','b') | set('a','b') character set utf8mb4 | set('a','b') charset latin1 | set('a','b') collate utf8mb4_bin | set('a','b') character set utf8mb4 collate utf8mb4_bin | set('a','b') binary | set('a','b') ascii | set('a','b') unicode | enum("a","b") | set('a') | set('','a') | set('it''s','a b') | set("a","b") | set('1','2')
+
+REFUSED (22023)
+    char(0) | varchar(0) | nchar(0)
+
+REFUSED (22P02)
+    tinyint | smallint | int | int(11) | int unsigned | bigint
+    default '3.14'
+
+REFUSED (42804)
+    tinyint(1) | bit | bit(8) | bool | binary(16) | varbinary(20) | and 3 more
+    default .5
+    default (1)
+
+REFUSED (42804)
+    tinyint(1) | bit(8) | bool | binary(16) | varbinary(20) | blob | time | time(3)
+    default (1 + 2)
+
+REFUSED (22P02)
+    smallint | int | int(11) | int unsigned | bigint
+    default '1e3'
+
+REFUSED (42804)
+    int | int(11) | int unsigned | bigint | bigint(20) unsigned | decimal(10,2) | and 8 more
+    default (current_date)
+    default (current_date())
+
+REFUSED (42804)
+    int | int(11) | int unsigned | bigint | bigint(20) unsigned | decimal(10,2) | and 12 more
+    default (current_time)
+
+REFUSED (42804)
+    bigint | bigint(20) unsigned | decimal(20) | float | double | varbinary(20) | blob
+    default (now())
+    default (current_timestamp)
+
+REFUSED (42804)
+    bigint | bigint(20) unsigned | decimal(20) | float | double | blob
+    default (now(3))
+
+REFUSED (42804)
+    bit | bit(8) | binary(16) | varbinary(20) | time | time(3)
+    default true
+
+REFUSED (42804)
+    bit | bit(8) | binary(16) | varbinary(20) | time | time(3) | and 5 more
+    default false
+
+REFUSED (22026)
+    bit | bit(8)
+    default ''
+
+REFUSED (42804)
+    bit(8) | binary(16) | varbinary(20) | time | time(3)
+    default 2
+    default 42
+    default 3.14
+    default 255
+
+REFUSED (42804)
+    bit(8) | binary(16) | varbinary(20) | date | time | time(3) | and 4 more
+    default 127
+
+REFUSED (22026)
+    bit(8)
+    default ('x')
+    default 'x'
+    default '0'
+    default '1'
+
+gives a\nb and not a<U+000a>b
+    char(10) | varchar(20) | nvarchar(20)
+    default 'a\nb'
+
+gives a\\b and not a\b
+    char(10) | varchar(20) | nvarchar(20) | varchar(200) | an enum with this value
+    default 'a\\b'
+
+gives 101 and not <U+0005>
+    char(10) | varchar(20) | nvarchar(20)
+    default b'101'
+    default B'101'
+
+REFUSED (22001)
+    char(10)
+    default (current_time)
+
+REFUSED (22001)
+    varchar(20) | nvarchar(20)
+    default (now())
+    default (current_timestamp)
+
+REFUSED (23514)
+    enum('a','x','1')
+    default true
+    default (1 + 2)
+
+gives 1 and not a
+    enum('a','x','1')
+    default 1
+    default (1)
+
+gives nothing, or any other text, and not nothing
+    set('a','x','1')
+    default null
+
+gives 1, or any other text, and not a
+    set('a','x','1')
+    default true
+    default 1
+    default (1)
+
+gives 3, or any other text, and not a,x
+    set('a','x','1')
+    default (1 + 2)
+
+gives x, or any other text, and not x
+    set('a','x','1')
+    default ('x')
+    default 'x'
+
+gives , or any other text, and not 
+    set('a','x','1')
+    default ''
+
+gives 1, or any other text, and not 1
+    set('a','x','1')
+    default '1'
+
+gives a,x, or any other text, and not a,x
+    set('a','x','1')
+    default 'a,x'
+
+REFUSED (42804)
+    binary(16) | varbinary(20) | time | time(3) | date | datetime | and 3 more
+    default 0
+
+REFUSED (42804)
+    binary(16) | varbinary(20) | time | time(3)
+    default 1
+    default -1
+    default 65535
+    default 2020
+
+REFUSED (42804)
+    binary(16) | varbinary(20) | time | time(3) | date | datetime | datetime(3)
+    default 1e3
+
+REFUSED (42804)
+    binary(16) | varbinary(20)
+    default 4294967295
+    default b'101'
+    default B'101'
+
+REFUSED (22P02)
+    binary(16) | varbinary(20)
+    default 'a\nb'
+
+REFUSED (42804)
+    varbinary(20)
+    default 9223372036854775807
+    default 18446744073709551615
+
+REFUSED (42804)
+    blob
+    default (uuid())
+
+REFUSED (22007)
+    time | time(3)
+    default '0'
+    default '1'
+    default '-1'
+    default '42'
+    default '3.14'
+    default '-01:00:00'
+
+gives 20:20:00 and not 00:20:20
+    time | time(3)
+    default '2020'
+
+gives 10:20:30.123 and not 10:20:30
+    time
+    default '2020-01-31 10:20:30.123'
+
+gives 10:20:30.123456 and not 10:20:30
+    time
+    default '2020-01-31 10:20:30.123456'
+
+REFUSED (22008)
+    time | time(3)
+    default '838:59:59'
+
+gives 2020-01-31 10:20:30.123 and not 2020-01-31 10:20:30
+    datetime | timestamp
+    default '2020-01-31 10:20:30.123'
+
+gives 2020-01-31 10:20:30.123456 and not 2020-01-31 10:20:30
+    datetime | timestamp
+    default '2020-01-31 10:20:30.123456'
+
+gives ab\\ and not ab\
+    varchar(200) | an enum with this value
+    default 'ab\\'
+
+gives a\\'b and not a\'b
+    varchar(200) | an enum with this value
+    default 'a\\''b'
+
+gives ab\\' and not ab\'
+    varchar(200) | an enum with this value
+    default 'ab\\'''
+
+gives a\\"b and not a\"b
+    varchar(200) | an enum with this value
+    default 'a\\"b'
+
+gives ab\\" and not ab\"
+    varchar(200) | an enum with this value
+    default 'ab\\"'
+
+REFUSED (22008)
+    date | datetime | datetime(3) | timestamp | timestamp(3)
+    default '0'
+
+REFUSED (22007)
+    date | datetime | datetime(3) | timestamp | timestamp(3)
+    default '00:00:00'
+
+REFUSED (22007)
+    date | time | time(3) | datetime | datetime(3) | timestamp | timestamp(3)
+    default (json_object())
+    default (json_array())

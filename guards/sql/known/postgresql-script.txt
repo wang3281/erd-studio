@@ -1,0 +1,21 @@
+create type mood as enum ('sad', 'ok', 'very happy');
+create table person (id serial primary key, mood mood not null default 'ok', moods mood[]);
+    not a word about this:
+    the database refuses the export: type "mood" does not exist
+
+create domain email as varchar(255) check (value like '%@%');
+create table person (id serial primary key, mail email not null, other public.email);
+    not a word about this:
+    the database refuses the export: type "email" does not exist
+
+create table measurement (city integer not null, day date not null) partition by range (day);
+create table measurement_2020 partition of measurement for values from ('2020-01-01') to ('2021-01-01');
+create table measurement_rest partition of measurement default;
+create table city (id integer primary key);
+    a message, but nothing is lost
+
+create table base (id integer primary key, made timestamptz default now());
+create table child (extra text) inherits (base);
+    not a word about this:
+    - column child.id #1 not null : integer
+    - column child.made #2 : timestamp with time zone default now()

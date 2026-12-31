@@ -109,6 +109,7 @@ npm audit --audit-level=moderate
 cd ../server
 npm ci
 npm run typecheck
+npm run lint
 npm test
 npm run build
 npm audit --audit-level=moderate
@@ -120,7 +121,7 @@ npm test
 npm audit --audit-level=moderate
 ```
 
-CI runs these checks on Node.js 22 and 24 and also runs Browser E2E, Security E2E, CodeQL, secret scanning, and Moderate+ dependency gates.
+CI runs these checks on Node.js 22 and 24 and also runs the [guards](guards/README.md), Browser E2E, Security E2E, CodeQL, secret scanning, and Moderate+ dependency gates.
 
 ## Supported scope and limitations
 

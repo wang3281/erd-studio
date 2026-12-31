@@ -1,0 +1,20 @@
+create table t (a int, b int, index ix_t unique (b))
+    - unique t (b)
+
+create table t (a int not null, b int)
+alter table t add primary key nonclustered (a), constraint uq_b unique nonclustered (b)
+    - unique t (b)
+
+create table t (a int, b int)
+create unique nonclustered index [ix_b] on [dbo].[t] ([b] asc) with (pad_index = off, online = off) on [primary]
+    - unique t (b)
+
+create table t (a int, b int)
+create unique clustered index ix_b on t (b)
+create nonclustered index ix_a on t (a) include (b) where a is not null
+    - unique t (b)
+
+create table t (a int, b int);
+create unique index "APP"."UQ_B" on t (b) pctfree 10 tablespace users;
+create bitmap index ix_a on t (a) nologging
+    - unique t (b)

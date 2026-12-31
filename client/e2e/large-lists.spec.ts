@@ -126,7 +126,7 @@ test("the explorer keeps its place when a filter is removed or set", async ({ pa
   // And when the event of the last scroll is still to come.
   await filter("beta").evaluate((button) => {
     document.querySelector(".tree")!.scrollTop = 2700;
-    button.click();
+    (button as HTMLElement).click();
   });
   await expect.poll(() => scrollTop(page)).toBe(570);
   await expect(row(page, "beta_18")).toBeInViewport({ ratio: 0.9 });

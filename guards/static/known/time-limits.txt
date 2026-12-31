@@ -1,0 +1,112 @@
+client/src/canvas/__tests__/obstacles.test.ts
+    elapsed < 1_500
+
+client/src/core/ai/__tests__/prompt.test.ts
+    buildMs < 500
+    elapsedMs < 1_000
+    serializeMs < 500
+
+client/src/core/export/__tests__/image.test.ts
+    elapsedMs < 250
+
+client/src/core/generator/__tests__/ddl.test.ts
+    performance.now() - start < 2000
+    performance.now() - started < 2_000
+
+client/src/core/generator/__tests__/mermaid.test.ts
+    elapsedMs < 500
+    performance.now() - startMixed < 500
+
+client/src/core/layout/__tests__/domain.test.ts
+    elapsed < 1_500
+
+client/src/core/layout/__tests__/layout.test.ts
+    elapsedMs < 250
+    elapsedMs < 250
+    performance.now() - start < 250
+    performance.now() - start1 < 500
+    performance.now() - start2 < 250
+    performance.now() - startH < 250
+    performance.now() - startM < 250
+    performance.now() - startV < 250
+
+client/src/core/merge/__tests__/e2e.test.ts
+    elapsedMs < 1_000
+    elapsedMs < 1_000
+
+client/src/core/parser/__tests__/inferRelations.test.ts
+    elapsedMs < 250
+
+client/src/core/parser/__tests__/keys.test.ts
+    performance.now() - started < 3_000
+    performance.now() - started < 3_000
+    performance.now() - started < 3_000
+    performance.now() - started < 5_000
+
+client/src/core/parser/__tests__/multilineStrings.test.ts
+    performance.now() - start < 2_000
+
+client/src/core/parser/__tests__/parser.test.ts
+    changeElapsedMs < 1_000
+    dropElapsedMs < 1_000
+    elapsedMs < 1_500
+    elapsedMs < 1_500
+    elapsedMs < 250
+    elapsedMs < 500
+    elapsedMs < 500
+    performance.now() - startEof < 250
+    performance.now() - startL5 < 500
+    performance.now() - startMix < 500
+    performance.now() - t3a < 1000
+    performance.now() - t3b < 1000
+
+client/src/core/parser/__tests__/tokenizer.test.ts
+    c22Ms < 500
+    elapsedMs < 500
+    elapsedMs < 500
+    elapsedMs < 500
+    elapsedMs < 500
+    elapsedMs < 500
+    l5Ms < 500
+    mixMs < 500
+    myMs < 500
+    performance.now() - start1 < 500
+    performance.now() - start2 < 500
+    performance.now() - start3 < 500
+    performance.now() - t0 < 500
+    performance.now() - t0 < 500
+    performance.now() - t0 < 500
+    performance.now() - t0 < 500
+    performance.now() - t1 < 500
+    performance.now() - t1a1 < 500
+    performance.now() - t1a2 < 500
+    performance.now() - t1b < 500
+    performance.now() - t1c < 500
+    performance.now() - t1d < 500
+    performance.now() - tDos < 500
+
+e2e/tier1/f03-codex-wrapper.test.mjs
+    elapsed < 1_500
+
+e2e/tier2/f03-codex-wrapper-adversarial.test.mjs
+    elapsed < 1_500
+    elapsed < 600
+
+e2e/tier3/client-domain-pairs.test.mjs
+    totalMs < 2_500
+
+server/src/__tests__/db.test.ts
+    elapsed < 1_000
+    elapsed < 1_500
+
+server/src/__tests__/server-hardening.test.ts
+    elapsed < 1_500
+
+server/src/codex-wrapper.test.ts
+    elapsedMs < 2_000
+    elapsedMs < 2_000
+    elapsedMs < 2_000
+
+server/src/routes/__tests__/ai.test.ts
+    closeElapsedMs < 1_000
+    closeElapsedMs < 1_000

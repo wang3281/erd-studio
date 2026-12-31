@@ -1,0 +1,11 @@
+CODEX_MODEL=" \r\n": AI model: "of the program:  \r\n" instead of "of the program: exec"
+
+CODEX_MODEL="[SET_LOCALLY]": AI model: "of the program: [SET_LOCALLY]" instead of "of the program: exec"
+
+GITHUB_OAUTH_CLIENT_ID=" \r\n": GitHub sign-in: " \r\n secret erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite=L…" instead of "503"; GitHub calls: "http://erd.example/api/auth/oauth/github/callback" instead of nothing; GitHub sign-in ends at: "/" instead of nothing
+
+GITHUB_OAUTH_CLIENT_ID="[SET_LOCALLY]": GitHub sign-in: "[SET_LOCALLY] secret erd-flow=; Path=; Max-Age=0; HttpOnly; …" instead of "503"; GitHub calls: "http://erd.example/api/auth/oauth/github/callback" instead of nothing; GitHub sign-in ends at: "/" instead of nothing
+
+GITHUB_OAUTH_CLIENT_SECRET=" \r\n": GitHub sign-in: "id  \\r\\n erd-flow=; Path=; Max-Age=0; HttpOnly; SameSite=Lax…" instead of "503"; GitHub calls: "http://erd.example/api/auth/oauth/github/callback" instead of nothing; GitHub sign-in ends at: "/" instead of nothing
+
+GITHUB_OAUTH_CLIENT_SECRET="[SET_LOCALLY]": GitHub sign-in: "id [SET_LOCALLY] erd-flow=; Path=; Max-Age=0; HttpOnly; Same…" instead of "503"; GitHub calls: "http://erd.example/api/auth/oauth/github/callback" instead of nothing; GitHub sign-in ends at: "/" instead of nothing

@@ -1,0 +1,258 @@
+bit varying
+    not a word about this:
+    - column t.c #2 : bit varying
+    + column t.c #2 : bit(1)
+
+bit varying(5)
+    not a word about this:
+    - column t.c #2 : bit varying(5)
+    + column t.c #2 : bit(1)
+
+interval year to month
+    not a word about this:
+    + column t.c #2 : interval
+    - column t.c #2 : interval year to month
+
+interval day to second(3)
+    not a word about this:
+    + column t.c #2 : interval
+    - column t.c #2 : interval day to second(3)
+
+national character varying(20)
+    not a word about this:
+    the database refuses the export: syntax error at or near ","
+
+national character(4)
+    not a word about this:
+    the database refuses the export: syntax error at or near ","
+
+"char"
+    not a word about this:
+    - column t.c #2 : "char"
+    + column t.c #2 : character(1)
+
+integer array
+    not a word about this:
+    + column t.c #2 : integer
+    - column t.c #2 : integer[]
+
+integer array[4]
+    not a word about this:
+    + column t.c #2 : integer
+    - column t.c #2 : integer[]
+
+bigint default 5 * (3 + 1)
+    not a word about this:
+    + column t.c #2 : bigint
+    - column t.c #2 : bigint default (5 * (3 + 1))
+
+bigint default cast('5' as bigint)
+    not a word about this:
+    + column t.c #2 : bigint
+    - column t.c #2 : bigint default '5'::bigint
+
+double precision default 1.5e-3
+    not a word about this:
+    + column t.c #2 : double precision
+    - column t.c #2 : double precision default 0.0015
+
+boolean default (not true)
+    not a word about this:
+    + column t.c #2 : boolean
+    - column t.c #2 : boolean default (NOT true)
+
+text default 'a;b'
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'a;b'::text
+
+text default 'a -- b'
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'a -- b'::text
+
+text default 'a /* b'
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'a /* b'::text
+
+text default E'line\nbreak'
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'line
+    break'::text
+
+text default 'one'
+  'two'
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'onetwo'::text
+
+text default U&'\0061bc'
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'abc'::text
+
+text default $$it's ; -- fine$$
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'it''s ; -- fine'::text
+
+text default $tag$a $$ b$tag$
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'a $$ b'::text
+
+text default 'x' collate "C"
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 'x'::text
+
+text default lower('ABC')
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default lower('ABC'::text)
+
+text default upper('a' || 'b')
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default upper(('a'::text || 'b'::text))
+
+text default md5(random()::text)
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default md5((random())::text)
+
+text default concat('a', ',', 'b')
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default concat('a', ',', 'b')
+
+text default case when true then 'yes' else 'no' end
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default 
+    CASE
+        WHEN true THEN 'yes'::text
+        ELSE 'no'::text
+    END
+
+text default array_to_string(array['a','b'], ',')
+    not a word about this:
+    + column t.c #2 : text
+    - column t.c #2 : text default array_to_string(ARRAY['a'::text, 'b'::text], ','::text)
+
+"char" default 'a'
+    not a word about this:
+    - column t.c #2 : "char" default 'a'::"char"
+    + column t.c #2 : character(1) default 'a'::bpchar
+
+varchar(20) default null::character varying
+    not a word about this:
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default NULL::character varying
+
+date default date '2020-01-31'
+    not a word about this:
+    + column t.c #2 : date
+    - column t.c #2 : date default '2020-01-31'::date
+
+date default current_date + 7
+    not a word about this:
+    + column t.c #2 : date
+    - column t.c #2 : date default (CURRENT_DATE + 7)
+
+timestamp default (now() at time zone 'utc')
+    not a word about this:
+    + column t.c #2 : timestamp without time zone
+    - column t.c #2 : timestamp without time zone default (now() AT TIME ZONE 'utc'::text)
+
+timestamp default timezone('utc'::text, now())
+    not a word about this:
+    + column t.c #2 : timestamp without time zone
+    - column t.c #2 : timestamp without time zone default timezone('utc'::text, now())
+
+timestamptz default now() + interval '1 day'
+    not a word about this:
+    + column t.c #2 : timestamp with time zone
+    - column t.c #2 : timestamp with time zone default (now() + '1 day'::interval)
+
+interval default interval '1 day'
+    not a word about this:
+    + column t.c #2 : interval
+    - column t.c #2 : interval default '1 day'::interval
+
+interval default interval '1' day
+    not a word about this:
+    + column t.c #2 : interval
+    - column t.c #2 : interval default '1 day'::interval
+
+jsonb default '{"a": [1, 2], "b": "c;d"}'
+    not a word about this:
+    + column t.c #2 : jsonb
+    - column t.c #2 : jsonb default '{"a": [1, 2], "b": "c;d"}'::jsonb
+
+integer[] default array[1,2]
+    not a word about this:
+    + column t.c #2 : integer[]
+    - column t.c #2 : integer[] default ARRAY[1, 2]
+
+text[] default array['a,b', 'c)']
+    not a word about this:
+    + column t.c #2 : text[]
+    - column t.c #2 : text[] default ARRAY['a,b'::text, 'c)'::text]
+
+bit varying(5) default x'1f'
+    not a word about this:
+    - column t.c #2 : bit varying(5) default '00011111'::"bit"
+    + column t.c #2 : bit(1)
+
+xml default '<a b="c">;</a>'
+    not a word about this:
+    + column t.c #2 : xml
+    - column t.c #2 : xml default '<a b="c">;</a>'::xml
+
+integer check (c > 0)
+    not a word about this:
+    - CHECK ((c > 0))
+
+integer check (c > 0) not null
+    not a word about this:
+    - CHECK ((c > 0))
+
+integer constraint positive check (c > 0) default 5
+    not a word about this:
+    - CHECK ((c > 0))
+
+text check (c in ('a', 'b,c', ')'))
+    not a word about this:
+    - CHECK ((c = ANY (ARRAY['a'::text, 'b,c'::text, ')'::text])))
+
+text check (c ~ '^[a-z(]+$') not null
+    not a word about this:
+    - CHECK ((c ~ '^[a-z(]+$'::text))
+
+integer check (c > 0) no inherit
+    not a word about this:
+    - CHECK ((c > 0)) NO INHERIT
+
+bigint default nextval('own_seq')
+    not a word about this:
+    the database refuses the export: relation "own_seq" does not exist
+
+bigint default nextval(('own_seq'::text)::regclass)
+    not a word about this:
+    + column t.c #2 : bigint
+    - column t.c #2 counts up : bigint
+
+integer generated always as (a * 2) stored
+    not a word about this:
+    - GENERATED ALWAYS AS ((a * 2))
+
+integer generated always as (a * 2) virtual
+    not a word about this:
+    - GENERATED ALWAYS AS ((a * 2))
+
+text generated always as (z || ',') stored not null
+    not a word about this:
+    - GENERATED ALWAYS AS ((z || ','::text))

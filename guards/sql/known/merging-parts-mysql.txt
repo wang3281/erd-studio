@@ -1,0 +1,20 @@
+alter table t add constraint to_parent foreign key b_idx (b) references guards_database.parent (id)
+    not a word about this:
+    + foreign key t (b) to parent (id) : to_parent
+
+alter table t drop foreign key t_link
+    + foreign key t (a) to parent (id) : t_link
+
+alter table t drop constraint t_link
+    + foreign key t (a) to parent (id) : t_link
+
+alter table t drop foreign key t_link, drop key t_link
+    + foreign key t (a) to parent (id) : t_link
+
+create table copy_of (like t)
+    - column copy_of.a #1 not null : int
+    - column copy_of.b #2 : int
+    - column copy_of.e #4 : int
+    - column copy_of.place #5 not null : point
+    - column copy_of.z #3 : varchar(20)
+    - table copy_of

@@ -1,0 +1,2 @@
+type with a parameter: "a,b"
+    REFUSED (42601)

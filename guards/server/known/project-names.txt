@@ -1,0 +1,9 @@
+signs, cannot save: "a!b" "a\"b" "a#b" "a$b" "a%b" "a&b" "a'b" "a*b" "a+b" "a/b" "a:b" "a;b" "a<b" "a=b" "a>b" "a?b" "a@b" "a\\b" "a^b" "a`b" "a{b" "a|b" "a}b" "a~b"
+
+words, cannot save: "café" "Müller" "Łódź" "Ελλάδα" "заказ" "Հայերեն" "עברית" "عربي" "हिन्दी" "বাংলা" "தமிழ்" "ไทย" "ລາວ" "မြန်မာ" "ქართული" "አማርኛ" "ខ្មែរ" "ひらがな" "カタカナ" "注文" "ㅋㅋ" "Tiếng Việt" "😀" "№ 5" "5 €" "½" "“a”" "a b" "é"
+
+lengths, Latin, cannot save: 121 128 200 255 256 257 300
+
+lengths, Korean, cannot save: 121 128 200 255 256 257 300
+
+special names, cannot save: "." ".." "a/.."

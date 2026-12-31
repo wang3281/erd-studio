@@ -1,0 +1,15 @@
+12 tables, ring: a line does not say its kind (keys)
+
+2 tables, rings that share tables: a line does not say its kind (keys, full)
+
+2 tables, several between the same two: a line does not say its kind (keys, full)
+
+12 tables, several between the same two: a line does not say its kind (keys, full)
+
+40 tables, several between the same two: a line does not say its kind (keys, full)
+
+12 tables, in both directions: a line does not say its kind (keys, full)
+
+40 tables, in both directions: a line lies on another one (keys, full)
+
+40 tables, in both directions: a line does not say its kind (keys, full)

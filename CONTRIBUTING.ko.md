@@ -23,6 +23,7 @@ npm run verify
 cd ../server
 npm ci
 npm run typecheck
+npm run lint
 npm test
 npm run build
 
@@ -33,6 +34,8 @@ npm test
 ```
 
 MCP 서버는 `client/src/core`의 코드를 쓰고, 그 테스트는 `server/`의 서버를 실행합니다.
+
+[자동 검사(guards)](guards/README.ko.md)는 어떤 입력에도 지켜져야 하는 법칙을 실제 데이터베이스를 판정자로 삼아 확인합니다. CI에서 돌고, 실패했을 때 할 일은 그 문서에 있습니다.
 
 파서 또는 Smart Merge 변경에는 `client/src/core/parser/__tests__` 또는 `client/src/core/merge/__tests__` 아래에 최소 회귀 테스트를 추가해야 합니다. 인증과 프로젝트 접근 변경은 관련 `401`, `403`, 세션 만료, 로그아웃 및 동일 출처 사례를 검증해야 합니다.
 

@@ -1,0 +1,13 @@
+column pk, small
+column fk, small
+column uk, small
+column Pk, capital
+column Fk, capital
+column Uk, capital
+column Pk, unquoted
+column Fk, unquoted
+column Uk, unquoted
+column PK, large
+column FK, large
+column UK, large
+    REFUSED (SYNTAX)

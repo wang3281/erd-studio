@@ -1,0 +1,11 @@
+suggest one -> two N:1: 1 in the export, 0 on the canvas
+
+suggest one -> two 1:N: 1 in the export, 0 on the canvas
+
+suggest one -> two 1:1: 1 in the export, 0 on the canvas
+
+suggest two -> one N:1: 1 in the export, 0 on the canvas
+
+suggest two -> one 1:N: 1 in the export, 0 on the canvas
+
+suggest two -> one 1:1: 1 in the export, 0 on the canvas

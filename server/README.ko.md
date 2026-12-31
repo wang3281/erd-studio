@@ -102,6 +102,7 @@ npm ci
 npm run dev
 
 npm run typecheck
+npm run lint
 npm test
 npm run build
 ```

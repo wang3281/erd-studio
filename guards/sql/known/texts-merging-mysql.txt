@@ -1,0 +1,78 @@
+'…' in default
+'…' in comment
+'…' in the comment of the table
+'…' in enum
+'…' in check in
+'…' in insert
+'…' in an insert before a long table
+'…' with backslashes in default
+'…' with backslashes in enum
+'…' with backslashes in check in
+'…' with backslashes in insert
+'…' with backslashes in an insert before a long table
+"…" in default
+"…" in enum
+"…" in check in
+"…" in insert
+"…" in an insert before a long table
+    "foreign key (z) references before_it (id)"
+
+'…' with backslashes in comment
+'…' with backslashes in the comment of the table
+    "foreign key (z) references before_it (id)"
+    "\ngo\n"
+    "\ndelimiter //\n"
+    "\n-- +goose Down\n"
+    "\ncopy t from stdin;\n"
+
+"…" in comment
+"…" in the comment of the table
+    "every text"
+
+# after a bracket
+# after a comma
+    "create table no (a integer);"
+    "drop table t;"
+    "alter table t add no integer;"
+    "primary key"
+    "not null"
+    "unique"
+    "Foreign key to before_it"
+    "references before_it"
+    "default 5"
+    "go"
+    "delimiter ;;"
+    "-- migrate:down"
+    "copy t from stdin;"
+    "\\."
+    "\\c other"
+    "use other;"
+    "set search_path to other;"
+    "begin"
+    "end;"
+    "/* open"
+    "*/ closed"
+    "$$"
+    "$body$"
+    "E'"
+    "N'x'"
+    "U&'x'"
+    "/*!40000 x */"
+
+# after a column
+    "create table no (a integer);"
+    "drop table t;"
+    "alter table t add no integer;"
+    "primary key"
+    "not null"
+    "unique"
+    "references before_it"
+    "delimiter ;;"
+    "copy t from stdin;"
+    "use other;"
+    "set search_path to other;"
+    "end;"
+    "/* open"
+    "$$"
+    "$body$"
+    "E'"

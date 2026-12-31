@@ -1,0 +1,7 @@
+400 tables of 20 columns: 413
+
+1000 tables of 20 columns: 413
+
+2000 tables of 20 columns: 413
+
+100 tables of 400 columns: 413

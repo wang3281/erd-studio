@@ -118,7 +118,9 @@ function mergeList<T extends { id: string }>(
   const list = [...following.get(null)!];
   for (const { id } of lead) {
     const item = merged.get(id);
-    if (item) list.push(item, ...(following.get(id) ?? []));
+    if (!item) continue;
+    list.push(item);
+    for (const next of following.get(id) ?? []) list.push(next);
   }
   return keepIfSame(list, mine);
 }

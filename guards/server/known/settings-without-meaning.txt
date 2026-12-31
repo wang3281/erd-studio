@@ -1,0 +1,29 @@
+PROJECT_READ_ACCESS="nothing" is taken
+
+PROJECT_READ_ACCESS="0" is taken
+
+LOG_LEVEL="nothing" is refused without its name
+
+LOG_LEVEL="0" is refused without its name
+
+DB_PATH="." is refused without its name
+
+PORT="-1" is refused without its name
+
+PORT="x" is refused without its name
+
+PORT="3x" is refused without its name
+
+PORT="1,5" is refused without its name
+
+PORT="NaN" is refused without its name
+
+PORT="Infinity" is refused without its name
+
+PORT="1e999" is refused without its name
+
+PORT="99999999999999999999" is refused without its name
+
+PORT="٧" is refused without its name
+
+PORT="7_0" is refused without its name

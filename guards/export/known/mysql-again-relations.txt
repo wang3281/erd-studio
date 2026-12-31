@@ -1,0 +1,11 @@
+1:1 manual to the key of another table
+    - unique rel_child (child_id)
+
+1:1 manual to the key of the same table
+1:1 ddl to the key of the same table
+1:1 ai to the key of the same table
+1:1 ddl to a unique column of the same table
+1:1 ddl to the first column of a key of the same table
+1:1 ddl to the second column of a key of the same table
+1:1 ddl to a column without a key of the same table
+    - unique rel (child_id)

@@ -1,0 +1,123 @@
+create table t (a int identity(1,1) not null, b int)
+    + column t.a #1 not null : int
+    - column t.a #1 not null counts up : int
+
+create table t (a int identity primary key, b int)
+    + column t.a #1 not null : int
+    - column t.a #1 not null counts up : int
+
+create table t (a bigint identity(1, 1) not for replication not null, b int)
+    + column t.a #1 not null : bigint
+    - column t.a #1 not null counts up : bigint
+
+create table t (a int, b int, index ix_t unique (b))
+    - unique t (b)
+
+create table t (a int, b int, c as (a * b), d int)
+    - column t.c #3 : any
+    + column t.c #3 : as(a*b)
+
+create table t (a int, b as a * 2 persisted not null, d int)
+    - column t.b #2 not null : any
+    + column t.b #2 not null : as
+
+create table t (a int primary key, b datetime2 generated always as row start not null, c datetime2 generated always as row end hidden not null, period for system_time (b, c)) with (system_versioning = on (history_table = dbo.t_history))
+    + column t.period #4 : for
+
+create table #t (a int); create table ##t (a int)
+    + column t.a #1 : int
+    + column t.a #1 : int
+    + table t
+    + table t
+
+create table t (a int)
+alter table t add b int, c nvarchar(20) not null
+    - column t.c #3 not null : nvarchar(20)
+
+create table t (a int not null, b int)
+alter table t add primary key nonclustered (a), constraint uq_b unique nonclustered (b)
+    - unique t (b)
+
+create table t (a int, b bit not null)
+alter table [dbo].[t] add constraint [df_b] default ((0)) for [b]
+    + column t.b #2 not null : bit
+    - column t.b #2 not null : bit default
+
+create table t (a int, b int)
+alter table t add default 5 for b
+    + column t.b #2 : int
+    - column t.b #2 : int default
+    + column t.default #3 : unknown
+
+create table t (a int, b int)
+alter table t alter column b nvarchar(20) not null
+    + column t.b #2 : int
+    - column t.b #2 not null : nvarchar(20)
+
+create table t (a int, b int, c int)
+alter table t drop column b, c
+    + column t.c #2 : int
+
+create table t (a int, b int)
+alter table t add c int identity(1,1) not null constraint pk_t primary key clustered
+    + column t.c #3 not null : int
+    - column t.c #3 not null counts up : int
+
+create table t (a int, b int)
+alter table t add c int null constraint df_c default ((5)) with values, [key] int, [index] int not null
+    - column t.index #5 not null : int
+    - column t.key #4 : int
+
+create table t (a int, [add] int, [key] int, [drop] int)
+alter table t drop column [add], [key]
+    + column t.key #2 : int
+
+create table t (a int, [column] int)
+alter table t alter column [column] bigint not null
+    + column t.column #2 : int
+    - column t.column #2 not null : bigint
+
+create table t (a int, b int, constraint fk_a foreign key (a) references parent (id))
+alter table t drop constraint fk_a, column b
+    + column t.b #2 : int
+
+create table t (a int, b int)
+create unique nonclustered index [ix_b] on [dbo].[t] ([b] asc) with (pad_index = off, online = off) on [primary]
+    - unique t (b)
+
+create table t (a int, b int)
+create unique clustered index ix_b on t (b)
+create nonclustered index ix_a on t (a) include (b) where a is not null
+    - unique t (b)
+
+create table t (a int, b int)
+go
+exec sp_rename 'dbo.t.b', 'c', 'column'
+    + column t.b #2 : int
+    - column t.c #2 : int
+
+create table t (a int, b int)
+go
+exec sys.sp_addextendedproperty @name=N'MS_Description', @value=N'about b' , @level0type=N'SCHEMA',@level0name=N'dbo', @level1type=N'TABLE',@level1name=N't', @level2type=N'COLUMN',@level2name=N'b'
+    - column t.b #2 -- about b : int
+    + column t.b #2 : int
+
+create table t (a int)
+go
+create procedure p @x int, @y nvarchar(20) = N'x' as
+begin
+  set nocount on;
+  create table no (a int);
+  alter table t add no int;
+end
+    + column no.a #1 : int
+    + column t.no #2 : int
+    + table no
+
+create table t (a int)
+go
+create trigger tr on t after insert, update as
+begin
+  if update(a) alter table t drop column a
+end
+    - column t.a #1 : int

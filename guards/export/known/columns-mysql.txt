@@ -1,0 +1,199 @@
+becomes int
+    serial
+
+becomes text
+    national varchar(20) | national varcharacter(20) | nchar varchar(20) | varchar(20) character set utf8mb4 | varchar(20) charset latin1 | varchar(20) collate utf8mb4_bin | varchar(20) character set utf8mb4 collate utf8mb4_bin | varchar(20) binary | varchar(20) ascii | varchar(20) unicode | char(10) character set utf8mb4 | char(10) charset latin1 | char(10) collate utf8mb4_bin | char(10) character set utf8mb4 collate utf8mb4_bin | char(10) binary | char(10) ascii | char(10) unicode | enum('a','b') character set utf8mb4 | enum('a','b') charset latin1 | enum('a','b') collate utf8mb4_bin | enum('a','b') character set utf8mb4 collate utf8mb4_bin | enum('a','b') binary | enum('a','b') ascii | enum('a','b') unicode | set('a','b') character set utf8mb4 | set('a','b') charset latin1 | set('a','b') collate utf8mb4_bin | set('a','b') character set utf8mb4 collate utf8mb4_bin | set('a','b') binary | set('a','b') ascii | set('a','b') unicode | enum("a","b") | set("a","b") | geometry srid 4326 | point srid 4326 | linestring srid 4326 | polygon srid 4326 | multipoint srid 4326 | multilinestring srid 4326 | multipolygon srid 4326 | geometrycollection srid 4326 | geomcollection srid 4326
+
+is left out, and the app says so
+    tinyint | tinyint(1) | smallint | int | int(11) | int unsigned | and 14 more
+    default x'1F'
+    default X'1F'
+    default 0b101
+    default 0x1F
+
+is left out, and the app says so
+    tinyint | tinyint(1) | smallint | int | int(11) | int unsigned | and 15 more
+    default (rand())
+    default (floor(rand() * 10) + 10)
+
+is left out, and the app says so
+    tinyint | tinyint(1) | smallint | int | int(11) | int unsigned | and 18 more
+    default (pi())
+
+is left out, and the app says so
+    tinyint | tinyint(1) | smallint | int | int(11) | int unsigned | and 21 more
+    default (abs(-1))
+
+is left out, and the app says so
+    smallint | int | int(11) | int unsigned | bigint | bigint(20) unsigned | and 14 more
+    default (year(now()))
+
+is left out, and the app says so
+    int | int(11) | int unsigned | bigint | bigint(20) unsigned | decimal(10,2) | and 17 more
+    default (curdate())
+    default (curdate() + interval 1 month)
+
+is left out, and the app says so
+    int | int(11) | int unsigned | bigint | bigint(20) unsigned | decimal(10,2) | and 18 more
+    default (curtime())
+
+is left out, and the app says so
+    int | int(11) | int unsigned | bigint | bigint(20) unsigned | decimal(20) | and 11 more
+    default (unix_timestamp())
+
+is left out, and the app says so
+    bigint | bigint(20) unsigned | decimal(20) | float | double | varchar(20) | and 11 more
+    default (sysdate())
+    default (now() + interval 1 day)
+    default (date_add(now(), interval 1 day))
+
+is left out, and the app says so
+    bit(8) | char(10) | varchar(20) | nvarchar(20) | text | enum('a','x','1') | and 4 more
+    default ("x")
+    default (lower('A'))
+
+gives 0 and not 110000
+    bit(8)
+    default '0'
+
+gives 1 and not 110001
+    bit(8)
+    default '1'
+
+is left out, and the app says so
+    bit(8) | char(10) | varchar(20) | nvarchar(20) | enum('a','x','1') | set('a','x','1') | binary(16) | varbinary(20)
+    default "x"
+    default n'x'
+    default _utf8mb4'x'
+    default _latin1'x'
+
+is left out, and the app says so
+    json | char(10) | varchar(20) | nvarchar(20) | text | binary(16) | and 9 more
+    default (json_object('a', 1))
+    default (json_array(1, 2))
+    default (cast('{}' as json))
+    default (cast('[]' as json))
+
+is left out, and the app says so
+    json | char(10) | varchar(20) | nvarchar(20) | text | binary(16) | varbinary(20) | blob
+    default (json_quote('a'))
+
+is left out, and the app says so
+    char(10) | varchar(20) | nvarchar(20) | binary(16) | varbinary(20)
+    default "it's"
+
+gives a\nb and not a<U+000a>b
+    char(10) | varchar(20) | nvarchar(20)
+    default 'a\nb'
+
+is left out, and the app says so
+    char(10) | varchar(20) | nvarchar(20) | text | binary(16) | varbinary(20) | blob
+    default (concat('a', 'b'))
+    default (repeat('a', 3))
+
+is left out, and the app says so
+    text | blob
+    default (md5('a'))
+
+gives 0x615c6e62 and not 0x610a62
+    binary(16) | varbinary(20)
+    default 'a\nb'
+
+is left out, and the app says so
+    binary(16) | varbinary(20) | blob
+    default (uuid_to_bin(uuid()))
+
+is left out, and the app says so
+    datetime | timestamp
+    default '2020-01-31 10:20:30' on update current_timestamp
+    default '2020-01-31 10:20:30' on update now()
+    default 0 on update current_timestamp
+    default 0 on update now()
+
+is left out, and the app says so
+    datetime(3) | timestamp(3)
+    default '2020-01-31 10:20:30' on update current_timestamp(3)
+    default 0 on update current_timestamp(3)
+
+is left out, and the app says so
+    varchar(200)
+    default 'a;b'
+    default 'ab;'
+    default 'a--b'
+    default 'ab--'
+    default 'a/*b'
+    default 'ab/*'
+    default 'a*/b'
+    default 'ab*/'
+    default 'a<U+0008>b'
+    default 'ab<U+0008>'
+    default 'a<U+001a>b'
+    default 'ab<U+001a>'
+    default 'a<U+001b>b'
+    default 'ab<U+001b>'
+    default 'a<U+007f>b'
+    default 'ab<U+007f>'
+    default 'a<U+000a>b'
+    default 'ab<U+000a>'
+    default 'a<U+000d>b'
+    default 'ab<U+000d>'
+    default 'a<U+000d><U+000a>b'
+    default 'ab<U+000d><U+000a>'
+    default 'a<U+0009>b'
+    default 'ab<U+0009>'
+    default 'a<U+000b>b'
+    default 'ab<U+000b>'
+    default 'a<U+000c>b'
+    default 'ab<U+000c>'
+    default 'a<U+0085>b'
+    default 'ab<U+0085>'
+    default 'a<U+2028>b'
+    default 'ab<U+2028>'
+    default 'a<U+2029>b'
+    default 'ab<U+2029>'
+    default 'a&quot;b'
+    default 'ab&quot;'
+
+becomes text, and the app says so
+    an enum with this value
+    default 'a;b'
+    default 'ab;'
+    default 'a--b'
+    default 'ab--'
+    default 'a/*b'
+    default 'ab/*'
+    default 'a*/b'
+    default 'ab*/'
+    default 'a<U+0008>b'
+    default 'ab<U+0008>'
+    default 'a<U+001a>b'
+    default 'ab<U+001a>'
+    default 'a<U+001b>b'
+    default 'ab<U+001b>'
+    default 'a<U+007f>b'
+    default 'ab<U+007f>'
+    default 'a<U+000a>b'
+    default 'ab<U+000a>'
+    default 'a<U+000d>b'
+    default 'ab<U+000d>'
+    default 'a<U+000d><U+000a>b'
+    default 'ab<U+000d><U+000a>'
+    default 'a<U+0009>b'
+    default 'ab<U+0009>'
+    default 'a<U+000b>b'
+    default 'ab<U+000b>'
+    default 'a<U+000c>b'
+    default 'ab<U+000c>'
+    default 'a<U+0085>b'
+    default 'ab<U+0085>'
+    default 'a<U+2028>b'
+    default 'ab<U+2028>'
+    default 'a<U+2029>b'
+    default 'ab<U+2029>'
+    default 'a&quot;b'
+    default 'ab&quot;'
+
+is left out, and the app says so
+    timestamp | timestamp(3)
+    default '0'
+    default '00:00:00'

@@ -1,0 +1,53 @@
+default 'x' check (c <> 'y')
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default 'x' collate "C"
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default 'x' constraint named not null
+    + column t.c #2 not null : character varying(20)
+    - column t.c #2 not null : character varying(20) default 'x'::character varying
+
+default 'x' constraint named unique
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default 'x' constraint named check (c <> 'y')
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default 'x' constraint named references parent (code)
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default ('x') check (c <> 'y')
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default ('x') collate "C"
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default ('x') constraint named not null
+    + column t.c #2 not null : character varying(20)
+    - column t.c #2 not null : character varying(20) default 'x'::character varying
+
+default ('x') constraint named unique
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default ('x') constraint named check (c <> 'y')
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+default ('x') constraint named references parent (code)
+    + column t.c #2 : character varying(20)
+    - column t.c #2 : character varying(20) default 'x'::character varying
+
+references parent (code) on delete cascade constraint named references parent (code)
+    - foreign key t (c) to parent (code) on delete cascade
+
+constraint named references parent (code) references parent (code) on delete cascade
+    - foreign key t (c) to parent (code)

@@ -1,0 +1,510 @@
+# sqlserver
+-- Scripts of other databases, each above a script for PostgreSQL or MySQL that means the same.
+-- By the Transact-SQL reference, and by what Management Studio writes.
+create table [dbo].[t] ([a] [int] not null, [b] [nvarchar](50) null)
+=> create table t (a int not null, b nvarchar(50) null)
+
+create table t (a int, b nvarchar(max), c varbinary(max) null, d datetime2(7) not null, e uniqueidentifier)
+=> create table t (a int, b nvarchar(max), c varbinary(max) null, d datetime2(7) not null, e uniqueidentifier)
+
+create table [my schema].[my table] ([first name] int, [select] int not null)
+=> create table `my table` (`first name` int, `select` int not null)
+
+create table [a]]b] ([c]]d] int)
+=> create table `a]b` (`c]d` int)
+
+create table t (a int identity(1,1) not null, b int)
+=> create table t (a int auto_increment not null, b int)
+
+create table t (a int identity primary key, b int)
+=> create table t (a int auto_increment primary key, b int)
+
+create table t (a bigint identity(1, 1) not for replication not null, b int)
+=> create table t (a bigint auto_increment not null, b int)
+
+create table t (a int not null primary key clustered, b int)
+=> create table t (a int not null primary key, b int)
+
+create table t (a int not null primary key nonclustered, b int unique nonclustered)
+=> create table t (a int not null primary key, b int unique)
+
+create table t (a int constraint pk_t primary key clustered with (fillfactor = 80) on [primary], b int)
+=> create table t (a int primary key, b int)
+
+create table t (a int not null, b int, primary key (a))
+=> create table t (a int not null, b int, primary key (a))
+
+create table t (a int not null, b int, constraint pk_t primary key (a))
+=> create table t (a int not null, b int, primary key (a))
+
+create table t (a int not null, b int, primary key clustered (a))
+=> create table t (a int not null, b int, primary key (a))
+
+create table t (a int not null, b int, primary key nonclustered (a desc))
+=> create table t (a int not null, b int, primary key (a))
+
+create table t (a int not null, b int not null, constraint [pk t] primary key clustered ([b] asc, [a] asc) with (pad_index = off, statistics_norecompute = off, ignore_dup_key = off) on [primary]) on [primary]
+=> create table t (a int not null, b int not null, primary key (b, a))
+
+create table t (a int not null, b int, constraint uq_t unique nonclustered (b asc) on [primary]) on [primary] textimage_on [primary]
+=> create table t (a int not null, b int, constraint uq_t unique (b))
+
+create table t (a int not null, b int, unique clustered (b))
+=> create table t (a int not null, b int, unique (b))
+
+create table t (a int, b int, index ix_t nonclustered (b))
+=> create table t (a int, b int, index ix_t (b))
+
+create table t (a int, b int index ix_b, c int)
+=> create table t (a int, b int, c int)
+
+create table t (a int, b int, index ix_t unique (b))
+=> create table t (a int, b int, unique ix_t (b))
+
+create table t (a int constraint df_a default 0, b bit not null constraint [df b] default ((1)), c int)
+=> create table t (a int default 0, b bit not null default 1, c int)
+
+create table t (a datetime default getdate(), b datetime2 not null default (sysutcdatetime()), c uniqueidentifier default newid())
+=> create table t (a datetime default now(), b datetime2 not null default now(), c uniqueidentifier default uuid())
+
+create table t (a nvarchar(20) default N'x', b nvarchar(20) not null default (N'a, b'))
+=> create table t (a nvarchar(20) default 'x', b nvarchar(20) not null default 'a, b')
+
+create table t (a int, b int, c as (a * b), d int)
+=> create table t (a int, b int, c any generated always as (a * b), d int)
+
+create table t (a int, b as a * 2 persisted not null, d int)
+=> create table t (a int, b any generated always as (a * 2) stored not null, d int)
+
+create table t (a int sparse null, b nvarchar(20) collate Latin1_General_CI_AS not null, c int rowguidcol)
+=> create table t (a int null, b nvarchar(20) not null, c int)
+
+create table t (a int references parent(id), b int foreign key references parent(id))
+=> create table t (a int references parent (id), b int references parent (id))
+
+create table t (a int constraint fk_a foreign key references [dbo].[parent] ([id]) on delete cascade, b int)
+=> create table t (a int constraint fk_a references parent (id) on delete cascade, b int)
+
+create table t (a int, b int, constraint fk_a foreign key (a) references parent (id) on delete no action on update set null not for replication)
+=> create table t (a int, b int, constraint fk_a foreign key (a) references parent (id) on delete no action on update set null)
+
+create table t (a int, b int check (b > 0), constraint ck check (a in (1, 2)))
+=> create table t (a int, b int check (b > 0), constraint ck check (a in (1, 2)))
+
+create table t (a int primary key, b datetime2 generated always as row start not null, c datetime2 generated always as row end hidden not null, period for system_time (b, c)) with (system_versioning = on (history_table = dbo.t_history))
+=> create table t (a int primary key, b datetime2 not null, c datetime2 not null)
+
+create table #t (a int); create table ##t (a int)
+=> select 1
+
+declare @t table (a int primary key, b int)
+=> select 1
+
+create table t (a int, b int)
+go
+alter table [dbo].[t] add [c] int null
+=> create table t (a int, b int, c int null)
+
+create table t (a int)
+alter table t add b int, c nvarchar(20) not null
+=> create table t (a int, b int, c nvarchar(20) not null)
+
+create table t (a int, b int)
+alter table t with check add constraint [fk_a] foreign key([a])
+references [dbo].[parent] ([id])
+go
+alter table t check constraint [fk_a]
+=> create table t (a int, b int, constraint fk_a foreign key (a) references parent (id))
+
+create table t (a int, b int)
+alter table t with nocheck add constraint fk_a foreign key (a) references parent (id) on delete cascade
+=> create table t (a int, b int, constraint fk_a foreign key (a) references parent (id) on delete cascade)
+
+create table t (a int not null, b int)
+alter table t add constraint pk_t primary key clustered (a)
+=> create table t (a int not null, b int, primary key (a))
+
+create table t (a int not null, b int)
+alter table t add primary key nonclustered (a), constraint uq_b unique nonclustered (b)
+=> create table t (a int not null, b int, primary key (a), constraint uq_b unique (b))
+
+create table t (a int, b bit not null)
+alter table [dbo].[t] add constraint [df_b] default ((0)) for [b]
+=> create table t (a int, b bit not null default 0)
+
+create table t (a int, b int)
+alter table t add default 5 for b
+=> create table t (a int, b int default 5)
+
+create table t (a int, b int)
+alter table t alter column b nvarchar(20) not null
+=> create table t (a int, b nvarchar(20) not null)
+
+create table t (a int, b int, c int)
+alter table t drop column b, c
+=> create table t (a int)
+
+create table t (a int, b int, c int)
+alter table t drop column if exists b
+=> create table t (a int, c int)
+
+create table t (a int, b int)
+alter table t add c int primary key
+=> create table t (a int, b int, c int primary key)
+
+create table t (a int, b int)
+alter table t add c int identity(1,1) not null constraint pk_t primary key clustered
+=> create table t (a int, b int, c int auto_increment not null primary key)
+
+create table t (a int, b int)
+alter table t add c int not null unique
+=> create table t (a int, b int, c int not null unique)
+
+create table t (a int, b int)
+alter table t add c int constraint fk_c references parent (id)
+=> create table t (a int, b int, c int, constraint fk_c foreign key (c) references parent (id))
+
+create table t (a int, b int)
+alter table t add c int null constraint df_c default ((5)) with values, [key] int, [index] int not null
+=> create table t (a int, b int, c int default 5, `key` int, `index` int not null)
+
+create table t (a int, [add] int, [key] int, [drop] int)
+alter table t drop column [add], [key]
+=> create table t (a int, `drop` int)
+
+create table t (a int, [add] int, [drop] int)
+alter table t drop column [add]
+=> create table t (a int, `drop` int)
+
+create table t (a int, [column] int)
+alter table t alter column [column] bigint not null
+=> create table t (a int, `column` bigint not null)
+
+create table t (a int, b int, constraint fk_a foreign key (a) references parent (id))
+alter table t drop constraint fk_a, column b
+=> create table t (a int)
+
+create table t (a int, b int)
+create unique nonclustered index [ix_b] on [dbo].[t] ([b] asc) with (pad_index = off, online = off) on [primary]
+=> create table t (a int, b int, unique ix_b (b))
+
+create table t (a int, b int)
+create unique clustered index ix_b on t (b)
+create nonclustered index ix_a on t (a) include (b) where a is not null
+=> create table t (a int, b int, unique ix_b (b))
+
+create table t (a int, b int)
+go
+exec sp_rename 'dbo.t.b', 'c', 'column'
+=> create table t (a int, c int)
+
+create table t (a int, b int)
+go
+exec sys.sp_addextendedproperty @name=N'MS_Description', @value=N'about b' , @level0type=N'SCHEMA',@level0name=N'dbo', @level1type=N'TABLE',@level1name=N't', @level2type=N'COLUMN',@level2name=N'b'
+=> create table t (a int, b int comment 'about b')
+
+set ansi_nulls on
+go
+set quoted_identifier on
+go
+create table t (a int, "b" int)
+=> create table t (a int, b int)
+
+if object_id(N'dbo.t', N'U') is null
+create table t (a int, b int)
+=> create table t (a int, b int)
+
+if not exists (select * from sys.objects where object_id = object_id(N'[dbo].[t]') and type in (N'U'))
+begin
+create table [dbo].[t] ([a] [int] not null)
+end
+=> create table t (a int not null)
+
+drop table if exists t
+create table t (a int, b int)
+print 'done; it''s ready'
+=> create table t (a int, b int)
+
+create table t (a int)
+insert into t (a) values (1), (2)
+insert t select 3
+=> create table t (a int)
+
+create table t (a int)
+go
+create procedure p @x int, @y nvarchar(20) = N'x' as
+begin
+  set nocount on;
+  create table no (a int);
+  alter table t add no int;
+end
+=> create table t (a int)
+
+create table t (a int)
+go
+create trigger tr on t after insert, update as
+begin
+  if update(a) alter table t drop column a
+end
+=> create table t (a int)
+
+create table t (a int)
+go
+create view v as select a, 1 as b from t
+go
+create function f (@x int) returns int as begin return (@x * 2) end
+=> create table t (a int)
+
+begin transaction
+create table t (a int, b int)
+commit
+=> create table t (a int, b int)
+
+# oracle
+-- By the SQL Language Reference, and by what DBMS_METADATA and SQL Developer write.
+create table "APP"."T" ("A" number(10,0) not null enable, "B" varchar2(50 byte))
+=> create table "T" ("A" number(10,0) not null, "B" varchar2(50 byte))
+
+create table t (a number, b number(5), c number(10,2) not null, d varchar2(20 char), e nvarchar2(20), f clob, g raw(16), h date, i binary_double)
+=> create table t (a number, b number(5), c number(10,2) not null, d varchar2(20 char), e nvarchar2(20), f clob, g raw(16), h date, i binary_double)
+
+create table t (a number(*,0), b number(38,-2), c int)
+=> create table t (a number(*,0), b number(38,-2), c int)
+
+create table t (a timestamp(6) with local time zone, b interval year(2) to month, c interval day (2) to second (6), d int)
+=> create table t (a timestamp(6) with local time zone, b interval year(2) to month, c interval day (2) to second (6), d int)
+
+create table t (a number generated by default on null as identity, b int)
+=> create table t (a number generated by default as identity, b int)
+
+create table t (a number generated always as identity minvalue 1 maxvalue 9999999999 increment by 1 start with 1 cache 20 noorder nocycle nokeep noscale not null enable, b int)
+=> create table t (a number generated always as identity not null, b int)
+
+create table t (a int default 5 not null, b date default sysdate, c varchar2(20) default on null 'x', d int)
+=> create table t (a int default 5 not null, b date default now(), c varchar2(20) default 'x' not null, d int)
+
+create table t (a int, b int, constraint pk_t primary key (a) using index pctfree 10 initrans 2 maxtrans 255 tablespace "USERS" enable)
+=> create table t (a int, b int, primary key (a))
+
+create table t (a int primary key using index tablespace users, b int unique enable, c int not null disable)
+=> create table t (a int primary key, b int unique, c int)
+
+create table t (a int, b int, constraint uq_b unique (b) using index (create unique index uq_b on t (b)) enable novalidate, c int)
+=> create table t (a int, b int, constraint uq_b unique (b), c int)
+
+create table t (a int, b int, constraint fk_a foreign key (a) references "APP".parent (id) on delete cascade enable, c int)
+=> create table t (a int, b int, constraint fk_a foreign key (a) references parent (id) on delete cascade, c int)
+
+create table t (a int, b int, constraint fk_a foreign key (a) references parent (id) disable novalidate rely, c int)
+=> create table t (a int, b int, constraint fk_a foreign key (a) references parent (id), c int)
+
+create table t (a int, b varchar2(20), c int generated always as (a * 2) virtual, d int)
+=> create table t (a int, b varchar2(20), c int generated always as (a * 2) virtual, d int)
+
+create table t (a int, b varchar2(20) invisible, c varchar2(20) collate binary_ci)
+=> create table t (a int, b varchar2(20), c varchar2(20))
+
+create table t (a int, b clob, supplemental log data (primary key) columns) segment creation deferred pctfree 10 pctused 40 initrans 1 maxtrans 255 nocompress logging tablespace "USERS" lob ("B") store as securefile (tablespace "USERS" enable storage in row chunk 8192)
+=> create table t (a int, b clob)
+
+create table t (a int, b int) organization index
+=> create table t (a int, b int)
+
+create table t (a int, b int) partition by range (a) interval (10) (partition p0 values less than (10), partition p1 values less than (maxvalue))
+=> create table t (a int, b int)
+
+create global temporary table t (a int, b int) on commit delete rows
+=> select 1
+
+create private temporary table ora$ptt_t (a int) on commit drop definition
+=> select 1
+
+create table t (a int, b int);
+alter table t add (c number(10), d varchar2(20) default 'x' not null)
+=> create table t (a int, b int, c number(10), d varchar2(20) default 'x' not null)
+
+create table t (a int, b int);
+alter table t add c number(10)
+=> create table t (a int, b int, c number(10))
+
+create table t (a int not null, b int);
+alter table t add constraint pk_t primary key (a) using index tablespace users enable;
+alter table t add (constraint uq_b unique (b), constraint fk_b foreign key (b) references parent (id))
+=> create table t (a int not null, b int, primary key (a), constraint uq_b unique (b), constraint fk_b foreign key (b) references parent (id))
+
+create table t (a int not null, b int);
+alter table t add primary key ("A") enable
+=> create table t (a int not null, b int, primary key (a))
+
+create table t (a int, b int);
+alter table t modify (a not null enable);
+alter table t modify b number(12) default 5
+=> create table t (a int not null, b number(12) default 5)
+
+create table t (a int, b int);
+alter table t modify (a number(5) not null, b varchar2(20))
+=> create table t (a number(5) not null, b varchar2(20))
+
+create table t (a int, b int, c int);
+alter table t drop column b;
+alter table t drop (c) cascade constraints
+=> create table t (a int)
+
+create table t (a int, b int, c int);
+alter table t set unused column b
+=> create table t (a int, c int)
+
+create table t (a int, b int);
+alter table t rename column b to c
+=> create table t (a int, c int)
+
+create table t (a int, b int);
+rename t to t2
+=> create table t2 (a int, b int)
+
+create table t (a int, b int);
+comment on column "APP"."T"."A" is 'about a; it''s';
+comment on table t is 'about t'
+=> create table t (a int comment 'about a; it''s', b int) comment 'about t'
+
+create table t (a int, b int);
+comment on column t.b is q'[it's; about b]'
+=> create table t (a int, b int comment 'it''s; about b')
+
+create table t (a int, b int);
+create unique index "APP"."UQ_B" on t (b) pctfree 10 tablespace users;
+create bitmap index ix_a on t (a) nologging
+=> create table t (a int, b int, unique (b))
+
+create table t (a int, b int);
+create or replace editionable trigger tr before insert on t for each row
+begin
+  select s.nextval into :new.a from dual;
+end;
+/
+alter trigger tr enable
+=> create table t (a int, b int)
+
+create table t (a int, b int)
+/
+create table u (a int references t2 (id))
+/
+=> create table t (a int, b int); create table u (a int references t2 (id))
+
+create sequence s start with 1 increment by 1 nocache;
+create or replace synonym p for app.parent;
+create table t (a int default s.nextval, b int);
+grant select on t to public
+=> create table t (a int default 5, b int)
+
+begin
+  execute immediate 'create table no (a int)';
+end;
+/
+create table t (a int, b int)
+=> create table t (a int, b int)
+
+set define off;
+rem a comment; it's one
+prompt creating t;
+create table t (a int, b int);
+whenever sqlerror exit
+=> create table t (a int, b int)
+
+insert into parent (id, code) values (1, to_date('2020-01-31', 'YYYY-MM-DD'));
+create table t (a int, b int);
+commit
+=> create table t (a int, b int)
+
+# mariadb
+-- Where MariaDB has more than MySQL.
+create or replace table t (a int, b int)
+=> create table t (a int, b int)
+
+create table t (a uuid default uuid(), b inet6, c int)
+=> create table t (a uuid default (uuid()), b inet6, c int)
+
+create table t (a int, b timestamp(6) generated always as row start, c timestamp(6) generated always as row end, period for system_time (b, c)) with system versioning
+=> create table t (a int, b timestamp(6), c timestamp(6))
+
+create table t (a int, b date, c date, period for p (b, c), unique (a, p without overlaps))
+=> create table t (a int, b date not null, c date not null)
+
+create table t (a int, b int) page_checksum=1 transactional=1
+=> create table t (a int, b int)
+
+create table t (a int, b int);
+alter table if exists t add column if not exists c int, add column if not exists b int
+=> create table t (a int, b int, c int)
+
+create table t (a int, b int);
+alter table t add constraint fk_a foreign key if not exists (a) references parent (id)
+=> create table t (a int, b int, constraint fk_a foreign key (a) references parent (id))
+
+create table t (a int, b int, constraint fk_a foreign key (a) references parent (id));
+alter table t drop foreign key if exists fk_a, drop column if exists b
+=> create table t (a int)
+
+create table t (a int, b int);
+alter table t modify column if exists b bigint, change column if exists missing c int
+=> create table t (a int, b bigint)
+
+create table t (a int, b int references parent (id) on delete cascade, c int)
+=> create table t (a int, b int, c int, foreign key (b) references parent (id) on delete cascade)
+
+create table t (a int, b int);
+alter table t add column c int references parent (id)
+=> create table t (a int, b int, c int, foreign key (c) references parent (id))
+
+create table t (a int, b int, c int);
+alter table t modify b int not null references parent (id)
+=> create table t (a int, b int not null, c int, foreign key (b) references parent (id))
+
+create table t (a int, b int, c int);
+alter table t change c d int references parent (id) on delete set null
+=> create table t (a int, b int, d int, foreign key (d) references parent (id) on delete set null)
+
+create sequence s;
+create table t (a int default nextval(s), b int)
+=> create table t (a int default 5, b int)
+
+# others
+-- Data warehouses and tools whose scripts are read too.
+create or replace transient table t (a number(38,0) autoincrement start 1 increment 1 not null, b varchar(16777216), c timestamp_ntz(9), d variant) cluster by (a)
+=> create table t (a number(38,0) auto_increment not null, b varchar(16777216), c timestamp_ntz(9), d variant)
+
+create table t (a int comment 'about a', b string not null) using delta partitioned by (b) comment 'about t'
+=> create table t (a int comment 'about a', b string not null) comment 'about t'
+
+create external table t (a int, b string) row format delimited fields terminated by ',' location 's3://x/y;z'
+=> create table t (a int, b string)
+
+create table t (a int64 not null options (description = 'about a'), b string) options (description = 'about t')
+=> create table t (a int64 not null, b string)
+
+create table t (a uint32, b String, c DateTime) engine = MergeTree() order by (a, b) settings index_granularity = 8192
+=> create table t (a uint32, b String, c DateTime)
+
+create table t (a int encode zstd distkey, b varchar(20) sortkey) diststyle key
+=> create table t (a int, b varchar(20))
+
+\set ON_ERROR_STOP on
+\connect shop
+create table t (a int, b int);
+\echo it's done
+\d t
+=> create table t (a int, b int)
+
+create table t (a int, b text);
+copy t (a, b) from stdin;
+1	it's /* open
+2	"x"; create table no (a int);
+\.
+create table u (a int)
+=> create table t (a int, b text); create table u (a int)
+
+COPY public.parent (id, code) FROM stdin WITH (FORMAT csv);
+1,'
+\.
+create table t (a int, b text)
+=> create table t (a int, b text)

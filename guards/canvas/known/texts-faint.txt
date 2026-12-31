@@ -1,0 +1,17 @@
+dark: its logical name has a contrast of 2.6 in a header with #00AAFF
+
+dark: the name of a table has a contrast of 2.6 in a header with #00AAFF
+
+light: "PK" has a contrast of 4.3
+
+light: its logical name has a contrast of 2.6 in a header with #00AAFF
+
+light: the name of a table has a contrast of 2.6 in a header with #00AAFF
+
+light: the status "deprecated" has a contrast of 4.3
+
+light: the status "existing" has a contrast of 3.7
+
+light: the status "modified" has a contrast of 4.3
+
+light: the status "new" has a contrast of 2.5

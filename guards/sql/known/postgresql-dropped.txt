@@ -1,0 +1,18 @@
+bigint constraint named_one not null
+    - column t.c #2 : bigint
+    + column t.c #2 not null : bigint
+
+integer constraint only_once unique
+    + unique t (c)
+
+integer constraint the_key primary key
+    + primary key t (c)
+
+constraint the_key primary key (a)
+    + primary key t (a)
+
+constraint "The Key" primary key (b, a)
+    + primary key t (b, a)
+
+constraint only_once unique (b)
+    + unique t (b)

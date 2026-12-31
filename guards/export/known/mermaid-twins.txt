@@ -1,0 +1,5 @@
+two columns: a sign and a line
+    + column customer_order_line_item….twin_x looks like another one
+
+two columns: equal
+    + column customer_order_line_item….twins looks like another one

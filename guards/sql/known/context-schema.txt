@@ -1,0 +1,87 @@
+select pg_catalog.set_config('search_path', 'app', false); a reference, used with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+select pg_catalog.set_config('search_path', 'app', false); a reference, defined with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+select pg_catalog.set_config('search_path', 'app', false); a reference by ALTER, used with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+select pg_catalog.set_config('search_path', 'app', false); a reference by ALTER, defined with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+select pg_catalog.set_config('search_path', 'app', false); a key by ALTER, defined with its schema
+    - primary key users (user_id)
+
+select pg_catalog.set_config('search_path', 'app', false); a comment, defined with its schema
+    - column users.user_id #1 not null -- about the column : int
+    + column users.user_id #1 not null : int
+
+select pg_catalog.set_config('search_path', 'app', false); a unique index, defined with its schema
+    - unique users (user_id)
+
+alter session set current_schema = app; a reference, used with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+alter session set current_schema = app; a reference, defined with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+alter session set current_schema = app; a reference by ALTER, used with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+alter session set current_schema = app; a reference by ALTER, defined with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+alter session set current_schema = app; a key by ALTER, defined with its schema
+    - primary key users (user_id)
+
+alter session set current_schema = app; a comment, defined with its schema
+    - column users.user_id #1 not null -- about the column : int
+    + column users.user_id #1 not null : int
+
+alter session set current_schema = app; a unique index, defined with its schema
+    - unique users (user_id)
+
+set schema app; a reference, used with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+set schema app; a reference, defined with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+set schema app; a reference by ALTER, used with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+set schema app; a reference by ALTER, defined with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+set schema app; a key by ALTER, defined with its schema
+    - primary key users (user_id)
+
+set schema app; a comment, defined with its schema
+    - column users.user_id #1 not null -- about the column : int
+    + column users.user_id #1 not null : int
+
+set schema app; a unique index, defined with its schema
+    - unique users (user_id)
+
+set current schema app; a reference, used with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+set current schema app; a reference, defined with its schema
+    - foreign key orders (user_id) to users (user_id)
+
+set current schema app; a reference by ALTER, used with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+set current schema app; a reference by ALTER, defined with its schema
+    - foreign key orders (user_id) to users (user_id) : fk
+
+set current schema app; a key by ALTER, defined with its schema
+    - primary key users (user_id)
+
+set current schema app; a comment, defined with its schema
+    - column users.user_id #1 not null -- about the column : int
+    + column users.user_id #1 not null : int
+
+set current schema app; a unique index, defined with its schema
+    - unique users (user_id)

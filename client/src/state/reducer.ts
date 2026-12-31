@@ -538,7 +538,9 @@ function reduceCore(state: AppState, action: Action): AppState {
       };
     }
 
-    default:
+    // The history takes these two. See withHistory().
+    case "UNDO":
+    case "REDO":
       return state;
   }
 }

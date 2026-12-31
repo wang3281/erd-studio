@@ -1,0 +1,56 @@
+loses zerofill
+    tinyint zerofill | tinyint unsigned zerofill | tinyint(1) zerofill | tinyint(1) unsigned zerofill | tinyint(4) zerofill | tinyint(4) unsigned zerofill | smallint zerofill | smallint unsigned zerofill | smallint(1) zerofill | smallint(1) unsigned zerofill | smallint(4) zerofill | smallint(4) unsigned zerofill | mediumint zerofill | mediumint(1) zerofill | mediumint(4) zerofill | int zerofill | int unsigned zerofill | int(1) zerofill | int(1) unsigned zerofill | int(4) zerofill | int(4) unsigned zerofill | integer zerofill | integer unsigned zerofill | integer(1) zerofill | integer(1) unsigned zerofill | integer(4) zerofill | integer(4) unsigned zerofill | bigint zerofill | bigint unsigned zerofill | bigint(1) zerofill | bigint(1) unsigned zerofill | bigint(4) zerofill | bigint(4) unsigned zerofill | float zerofill | float(8,2) zerofill | double zerofill | double(8,2) zerofill | double precision zerofill | double precision(8,2) zerofill | real zerofill | real(8,2) zerofill | float4 zerofill | float4(8,2) zerofill | float8 zerofill | float8(8,2) zerofill
+
+loses unsigned
+    mediumint unsigned | mediumint(1) unsigned | mediumint(4) unsigned | int1 unsigned | int1(4) unsigned | int2 unsigned | int2(4) unsigned | int3 unsigned | int3(4) unsigned | int4 unsigned | int4(4) unsigned | int8 unsigned | int8(4) unsigned | middleint unsigned | middleint(4) unsigned | decimal unsigned | decimal(10) unsigned | decimal(10,2) unsigned | numeric unsigned | numeric(10) unsigned | numeric(10,2) unsigned | dec unsigned | dec(10) unsigned | dec(10,2) unsigned | fixed unsigned | fixed(10) unsigned | fixed(10,2) unsigned | float unsigned | float(8,2) unsigned | double unsigned | double(8,2) unsigned | double precision unsigned | double precision(8,2) unsigned | real unsigned | real(8,2) unsigned | float4 unsigned | float4(8,2) unsigned | float8 unsigned | float8(8,2) unsigned
+
+loses unsigned zerofill
+    mediumint unsigned zerofill | mediumint(1) unsigned zerofill | mediumint(4) unsigned zerofill | decimal unsigned zerofill | decimal(10) unsigned zerofill | decimal(10,2) unsigned zerofill | numeric unsigned zerofill | numeric(10) unsigned zerofill | numeric(10,2) unsigned zerofill | dec unsigned zerofill | dec(10) unsigned zerofill | dec(10,2) unsigned zerofill | fixed unsigned zerofill | fixed(10) unsigned zerofill | fixed(10,2) unsigned zerofill
+
+loses char
+    national char
+
+loses char(10)
+    national char(10)
+
+loses character
+    national character
+
+loses character(10)
+    national character(10)
+
+loses varying(20)
+    char varying(20)
+
+comes back as text
+    national varchar(20) | national varcharacter(20) | nchar varchar(20) | varchar(20) character set utf8mb4 | varchar(20) charset latin1 | varchar(20) collate utf8mb4_bin | varchar(20) character set utf8mb4 collate utf8mb4_bin | varchar(20) binary | varchar(20) ascii | varchar(20) unicode | char(10) character set utf8mb4 | char(10) charset latin1 | char(10) collate utf8mb4_bin | char(10) character set utf8mb4 collate utf8mb4_bin | char(10) binary | char(10) ascii | char(10) unicode | enum('a','b') character set utf8mb4 | enum('a','b') charset latin1 | enum('a','b') collate utf8mb4_bin | enum('a','b') character set utf8mb4 collate utf8mb4_bin | enum('a','b') binary | enum('a','b') ascii | enum('a','b') unicode | set('a','b') character set utf8mb4 | set('a','b') charset latin1 | set('a','b') collate utf8mb4_bin | set('a','b') character set utf8mb4 collate utf8mb4_bin | set('a','b') binary | set('a','b') ascii | set('a','b') unicode | enum("a","b") | set("a","b") | geometry srid 4326 | point srid 4326 | linestring srid 4326 | polygon srid 4326 | multipoint srid 4326 | multilinestring srid 4326 | multipolygon srid 4326 | geometrycollection srid 4326 | geomcollection srid 4326 | an enum with this value
+
+loses character varying(20)
+    national character varying(20)
+
+loses varchar
+    long varchar
+
+loses varbinary
+    long varbinary
+
+loses character set utf8mb4
+    text character set utf8mb4
+
+loses charset latin1
+    text charset latin1
+
+loses collate utf8mb4_bin
+    text collate utf8mb4_bin
+
+loses character set utf8mb4 collate utf8mb4_bin
+    text character set utf8mb4 collate utf8mb4_bin
+
+loses binary
+    text binary
+
+loses ascii
+    text ascii
+
+loses unicode
+    text unicode

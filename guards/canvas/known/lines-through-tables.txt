@@ -1,0 +1,31 @@
+12 tables, chain: a few lines run through a table
+
+40 tables, chain: some lines run through a table
+
+40 tables, star: some lines run through a table
+
+40 tables, tree: some lines run through a table
+
+40 tables, ring: some lines run through a table
+
+12 tables, rings that share tables: a few lines run through a table
+
+40 tables, rings that share tables: some lines run through a table
+
+12 tables, layers: a few lines run through a table
+
+40 tables, layers: a few lines run through a table
+
+12 tables, each to the five before it: a few lines run through a table
+
+40 tables, each to the five before it: some lines run through a table
+
+12 tables, several between the same two: a few lines run through a table
+
+40 tables, several between the same two: some lines run through a table
+
+12 tables, in both directions: a few lines run through a table
+
+40 tables, in both directions: some lines run through a table
+
+40 tables, random: a few lines run through a table

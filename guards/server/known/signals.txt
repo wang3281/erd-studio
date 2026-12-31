@@ -1,0 +1,1 @@
+SIGHUP: programs go on after the wrapper has ended

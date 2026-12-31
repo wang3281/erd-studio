@@ -1,0 +1,26 @@
+changes: says that something changed, and nothing did
+    a project of other people
+    the AI: CREATE TABLE users (id integer PRIMARY KEY); CREATE TABLE friends (a integer NOT NULL REFERENCES users (id), b integer NOT NULL REFERENCES users (id), PRIMARY KEY (b, a));
+    a person deletes friends
+    a person deletes users
+
+mark: a column holds a confirmed foreign key without a mark
+    a project of other people
+    the AI: {"op":"update_relation","table":"order lines","column":"place","to_table":"쿠폰","cardinality":"N:1"}
+    a person draws order lines.place -> users.id
+
+mark: a column holds a confirmed foreign key without a mark
+    an empty project
+    the AI: {"op":"add_table","table":"UserAccounts","columns":[{"name":"id","type":"integer","primary_key":true},{"name":"amount","type":"decimal(10,2)"},{"name":"order date","type":"integer","primary_key":false}]}
+    the AI: {"op":"add_relation","table":"UserAccounts","column":"amount","to_table":"UserAccounts"}
+    a person gives a relation an action
+
+mark: a column holds a confirmed foreign key without a mark
+    two tables with one name
+    the AI: {"op":"add_table","table":"shop","columns":[{"name":"-1","type":"integer","auto_increment":true,"default":"","primary_key":true},{"name":"b`tick","type":"integer"},{"name":"id","type":"integer","default":"0","primary_key":true}]}, {"op":"add_relation","table":"users","column":"friend","to_table":"shop","to_column":"id"}
+    a person comments shop.id
+
+undo: takes back what somebody has changed since, the order of the columns of users
+    two tables with one name
+    the AI: {"op":"update_column","table":"users","column":"name","new_name":"Order","after":"friend"}
+    a person puts users.friend first

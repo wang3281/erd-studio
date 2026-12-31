@@ -1,0 +1,7 @@
+ALTER: says that nothing changes, makes something else of it
+    "One" from any other
+    "one  two" from any other
+    "one\ntwo" from any other
+    "it''s" from any other
+    "NULL" from any other
+    "one" from any other

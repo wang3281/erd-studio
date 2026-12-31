@@ -565,7 +565,7 @@ function AppInner() {
         if (event.shiftKey) {
           openSaveAsDialog();
         } else {
-          handleSave();
+          void handleSave();
         }
       } else if (key === "z") {
         if (!state.isEditor) return;

@@ -1,0 +1,5 @@
+a column, the first column, the last column, the only column, a column with a key, a column with a default, a primary key, a unique key, a foreign key, the target of a foreign key, a check, add column, add, add several, drop column, drop, drop several, alter column, alter, a unique index, a key by ALTER, a table, a table with a foreign key to itself, the target table, the altered table, the table of an index, a constraint, a dropped table, the table of an INSERT, a constraint by ALTER, a column with a comment, modify, change to, change from
+    2fast  7_a  $a
+
+after
+    auto_increment  serial  2fast  7_a  $a

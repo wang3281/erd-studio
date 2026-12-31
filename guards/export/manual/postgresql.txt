@@ -1,0 +1,72 @@
+# types
+-- Every type of the chapter Data Types with its other names. <a|b> stands for a or b.
+<smallint|int2|integer|int|int4|bigint|int8>
+<smallserial|serial2|serial|serial4|bigserial|serial8>
+<numeric|decimal|dec><|(10)|(10,2)|(10,-2)|(3,5)>
+<real|float4|double precision|float8|float|float(10)|float(40)>
+<bit|bit varying|varbit><|(8)>
+<boolean|bool>
+<char|character|nchar|national char|national character|bpchar><|(4)>
+<varchar|character varying|char varying|national varchar|national character varying><|(20)>
+<text|name|"char"|bytea|uuid|xml|json|jsonb|jsonpath|money>
+<date|timetz|timestamptz|timetz(3)|timestamptz(3)>
+<time|timestamp><|(0)|(3)|(6)><| with time zone| without time zone>
+interval<|(3)| year| month| day| hour| minute| second| year to month| day to hour| day to minute| day to second| hour to minute| hour to second| minute to second| day to second(3)>
+<point|line|lseg|box|path|polygon|circle>
+<cidr|inet|macaddr|macaddr8>
+<tsvector|tsquery|pg_lsn|pg_snapshot|oid|regclass|regtype>
+<int4|int8|num|ts|tstz|date><range|multirange>
+<integer|bigint|text|varchar(20)|numeric(10,2)|timestamptz|uuid|jsonb|boolean><[]|[3]|[][]| array| array[3]>
+<varchar|character varying|char>(<255|256|16383|16384|65536|10485760>)
+numeric(<65|66|1000|65,30|65,31|100,50>)
+<bit|bit varying>(<64|65|1000>)
+pg_catalog.<int4|varchar|varchar(20)|text|bool|timestamptz|numeric(10,2)>
+
+# types with values
+<smallint|integer|int8|bigint>
+<numeric|numeric(10,2)|decimal(20)|real|float8|double precision|money>
+<boolean|bit(3)|bit varying(8)|bytea|uuid|json|jsonb|xml>
+<char(10)|varchar(20)|character varying(200)|text|name>
+<date|time|timetz|timestamp|timestamp(3)|timestamp with time zone|timestamptz(3)|interval>
+<inet|point|int4range>
+<integer|text|varchar(20)>[]
+
+# types for keys
+-- More of them for the chapter Indexes. A key has a largest size.
+<varchar|varchar(768)|varchar(769)|varchar(5000)|char(300)|bpchar|numeric(20)|numeric(100,50)>
+<varchar(384)|varchar(385)|varchar(500)>
+<smallserial|serial|bigserial>
+
+# values
+-- Constants as in the chapter Lexical Structure, texts that the types above read, and functions that give a value for a new row.
+null
+<true|false>
+<0|1|-1|2|42|3.14|.5|5.|1e3|0x1F|1_000|2147483647|4294967295|9223372036854775807|18446744073709551615>
+(1 + 2)
+'<|x|A b|0|1|-1|42|3.14|1e3|t|true|yes|on|f|false|NaN|Infinity|-Infinity|$1.00>'
+'<2020-01-31|2020-01-31 10:20:30|2020-01-31 10:20:30.123456|2020-01-31T10:20:30Z|2020-01-31 10:20:30+00|2020-01-31 10:20:30+09|0001-01-01|9999-12-31|1970-01-01 00:00:00|2038-01-20 00:00:00|epoch|infinity>'
+'<10:20:30|10:20|24:00:00|10:20:30+09|1 day|1 year 2 months|P1D>'
+'<{}|[]|{"a": 1}|{"a": "b c"}|{1,2}|{a,"b c"}|(1,2)|[1,5)|\xdeadbeef>'
+'<a>b</a>'
+'<127.0.0.1|10.0.0.0/8|::1|08:00:2b:01:02:03|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11>'
+'it''s'
+<E|e>'it\'s\n'
+U&'\0041'
+$$x$$
+$tag$it's$tag$
+<b|B>'101'
+<x|X>'1F'
+'x'::<text|character varying|varchar(20)|bpchar>
+<'1'::integer|1::bigint|'1'::smallint|'3.14'::numeric|3.14::double precision|'t'::boolean|(1)::numeric>
+<'2020-01-31'::date|'10:20:30'::time without time zone|'2020-01-31 10:20:30'::timestamp without time zone|'2020-01-31 10:20:30+00'::timestamp with time zone|'1 day'::interval|'101'::"bit">
+<'{}'::jsonb|'{}'::json|'{}'::text[]|'{}'::integer[]|array[]::text[]|array[1, 2]|array['a', 'b']|array['a'::text]>
+<date|timestamp> '2020-01-31'
+interval '1 day'
+cast('x' as text)
+<now()|current_timestamp|current_timestamp(3)|localtimestamp|localtimestamp(0)|current_date|current_time|localtime>
+<clock_timestamp()|statement_timestamp()|transaction_timestamp()|timezone('utc', now())|timezone('utc'::text, now())|(now() at time zone 'utc')>
+<now() + interval '1 day'|(now() + '1 day'::interval)|current_date + 7|date_trunc('month', now())|(now())::date>
+<gen_random_uuid()|(gen_random_uuid())::text|uuidv7()|md5('a')|lower('A')|concat('a', 'b')|upper('a'::text)>
+('a'::text || 'b'::text)
+<current_user|session_user|current_database()|random()|floor(random() * 10)|abs(-1)|extract(epoch from now())>
+<json_build_object()|jsonb_build_object('a', 1)|to_jsonb(1)|'{}'::text::jsonb>

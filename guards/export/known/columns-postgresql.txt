@@ -1,0 +1,144 @@
+is left out, and the app says so
+    smallint | integer | bigint | int8 | numeric | numeric(10,2) | and 10 more
+    default 5.
+    default 0x1F
+    default 1_000
+    default 1::bigint
+    default (1)::numeric
+    default abs(-1)
+
+is left out, and the app says so
+    smallint | integer | bigint | int8 | numeric | numeric(10,2) | and 9 more
+    default 3.14::double precision
+    default floor(random() * 10)
+
+is left out, and the app says so
+    smallint | integer | bigint | int8 | numeric | numeric(10,2) | and 8 more
+    default random()
+
+is left out, and the app says so
+    integer | bigint | int8 | numeric | real | double precision | and 7 more
+    default extract(epoch from now())
+
+becomes text
+    numeric(10,-2) | decimal(10,-2) | dec(10,-2) | "char" | interval year | interval month | interval day | interval hour | interval minute | interval second | interval year to month | interval day to hour | interval day to minute | interval day to second | interval hour to minute | interval hour to second | interval minute to second | interval day to second(3) | integer array | integer array[3] | bigint array | bigint array[3] | text array | text array[3] | varchar(20) array | varchar(20) array[3] | numeric(10,2) array | numeric(10,2) array[3] | timestamptz array | timestamptz array[3] | uuid array | uuid array[3] | jsonb array | jsonb array[3] | boolean array | boolean array[3]
+
+is left out, and the app says so
+    bit varying(8) | varchar(20) | text | name | bytea | xml | char(10) | character varying(200)
+    default $$x$$
+
+is left out, and the app says so
+    bit varying(8) | varchar(20) | text | name | char(10) | character varying(200)
+    default x'1F'
+    default X'1F'
+
+is left out, and the app says so
+    bit varying(8) | varchar(20) | text | name | bit(3) | char(10) | character varying(200)
+    default '101'::"bit"
+
+is left out, and the app says so
+    varchar(20) | text | name | bytea | xml | char(10) | character varying(200)
+    default E'it\'s\n'
+    default e'it\'s\n'
+    default U&'\0041'
+    default $tag$it's$tag$
+
+is left out, and the app says so
+    varchar(20) | text | name | integer[] | text[] | varchar(20)[] | char(10) | character varying(200)
+    default array[1, 2]
+
+is left out, and the app says so
+    varchar(20) | text | name | text[] | varchar(20)[] | char(10) | character varying(200)
+    default array['a', 'b']
+    default array['a'::text]
+
+is left out, and the app says so
+    varchar(20) | text | name | date | timestamptz(3) | timestamp | and 4 more
+    default date '2020-01-31'
+    default current_date + 7
+    default (now())::date
+
+is left out, and the app says so
+    varchar(20) | text | name | date | timestamptz(3) | time | and 4 more
+    default timestamp '2020-01-31'
+
+is left out, and the app says so
+    varchar(20) | text | name | time | interval | char(10) | character varying(200)
+    default interval '1 day'
+
+is left out, and the app says so
+    varchar(20) | text | name | char(10) | character varying(200)
+    default cast('x' as text)
+    default lower('A')
+    default concat('a', 'b')
+    default upper('a'::text)
+    default ('a'::text || 'b'::text)
+    default session_user
+    default current_database()
+
+is left out, and the app says so
+    varchar(20) | text | name | json | jsonb | char(10) | character varying(200)
+    default json_build_object()
+    default jsonb_build_object('a', 1)
+    default to_jsonb(1)
+    default '{}'::text::jsonb
+
+is left out, and the app says so
+    text | name | date | timestamptz(3) | time | timestamp | and 3 more
+    default timezone('utc', now())
+    default timezone('utc'::text, now())
+    default (now() at time zone 'utc')
+
+is left out, and the app says so
+    text | name | date | timetz | timestamptz(3) | time | and 4 more
+    default now() + interval '1 day'
+    default (now() + '1 day'::interval)
+    default date_trunc('month', now())
+
+is left out, and the app says so
+    text | name | character varying(200)
+    default (gen_random_uuid())::text
+    default md5('a')
+
+is left out, and the app says so
+    text | name | uuid | character varying(200)
+    default uuidv7()
+
+is left out, and the app says so
+    varchar(200)
+    default 'a;b'
+    default 'ab;'
+    default 'a--b'
+    default 'ab--'
+    default 'a/*b'
+    default 'ab/*'
+    default 'a*/b'
+    default 'ab*/'
+    default 'a<U+0008>b'
+    default 'ab<U+0008>'
+    default 'a<U+001a>b'
+    default 'ab<U+001a>'
+    default 'a<U+001b>b'
+    default 'ab<U+001b>'
+    default 'a<U+007f>b'
+    default 'ab<U+007f>'
+    default 'a<U+000a>b'
+    default 'ab<U+000a>'
+    default 'a<U+000d>b'
+    default 'ab<U+000d>'
+    default 'a<U+000d><U+000a>b'
+    default 'ab<U+000d><U+000a>'
+    default 'a<U+0009>b'
+    default 'ab<U+0009>'
+    default 'a<U+000b>b'
+    default 'ab<U+000b>'
+    default 'a<U+000c>b'
+    default 'ab<U+000c>'
+    default 'a<U+0085>b'
+    default 'ab<U+0085>'
+    default 'a<U+2028>b'
+    default 'ab<U+2028>'
+    default 'a<U+2029>b'
+    default 'ab<U+2029>'
+    default 'a&quot;b'
+    default 'ab&quot;'

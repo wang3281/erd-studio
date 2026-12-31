@@ -1,0 +1,5 @@
+Another picture for ids with :, a column selected
+
+Another picture for ids with :, a relation selected
+
+Another picture for ids with :, a table selected

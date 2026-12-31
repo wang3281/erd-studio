@@ -1,0 +1,2 @@
+comment of a column: "a~~b"
+    REFUSED (SYNTAX)

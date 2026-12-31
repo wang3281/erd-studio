@@ -1,0 +1,31 @@
+one.x is primary, two.x is unique, one.x -> top.id, draw one -> two 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    two holds the key, not one
+
+one.x is primary, two.x is unique, one.x -> top.id, draw two -> one 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    two holds the key, not one
+
+one.x is primary, two.x is plain, one.x -> top.id, draw one -> two 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    two holds the key, not one
+
+one.x is primary, two.x is plain, one.x -> top.id, draw two -> one 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    two holds the key, not one
+
+one.x is unique, two.x is primary, two.x -> top.id, draw one -> two 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    one holds the key, not two
+
+one.x is unique, two.x is primary, two.x -> top.id, draw two -> one 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    one holds the key, not two
+
+one.x is plain, two.x is primary, two.x -> top.id, draw one -> two 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    one holds the key, not two
+
+one.x is plain, two.x is primary, two.x -> top.id, draw two -> one 1:1, SQL has no key between them and none to top
+    preview: does not list a relation that is changed
+    one holds the key, not two

@@ -1,0 +1,7 @@
+/api/presence/:name with "." arrives as /api/presence/
+
+/api/presence/:name with ".." arrives as /api/
+
+/api/projects/:name with "." arrives as /api/projects/
+
+/api/projects/:name with ".." arrives as /api/

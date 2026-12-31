@@ -1,0 +1,15 @@
+two tables: 65 characters, the last one differs
+two columns: 65 characters, the last one differs
+two tables: 66 characters, the last one differs
+two columns: 66 characters, the last one differs
+two tables: 70 characters, the last one differs
+two columns: 70 characters, the last one differs
+    REFUSED (ER_TOO_LONG_IDENT)
+
+two columns: only the capitals differ
+two columns: equal
+two columns: only the capitals differ, without quotes
+    REFUSED (ER_DUP_FIELDNAME)
+
+two tables: equal
+    REFUSED (ER_TABLE_EXISTS_ERROR)

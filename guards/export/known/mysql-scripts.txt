@@ -1,0 +1,19 @@
+alter table t add column if not exists a text
+    REFUSED (ER_FK_INCOMPATIBLE_COLUMNS)
+
+comment on table t is E'two\nlines'
+    - table t_in -- two\nlines
+    + table t_in -- two lines
+
+comment on column t.a is E'tab\tand \\ back'
+    - column t_in.a #1 not null -- tab\tand \ back
+    + column t_in.a #1 not null -- tab and \ back
+
+comment on column t.a is E'\u00e9 \u6d77 \U0001F600'
+    + column t_in.a #1 not null -- é 海 ?
+    - column t_in.a #1 not null -- é 海 😀
+
+timestamp null on update current_timestamp
+datetime default null on update current_timestamp()
+    + column t_in.c #3
+    - column t_in.c #3 (has a default)

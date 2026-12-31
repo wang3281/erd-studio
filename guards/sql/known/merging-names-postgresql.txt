@@ -1,0 +1,13 @@
+alter table t inherit base: base
+
+comment on constraint t_z_key on t is 'about a key': t
+
+create table copy_of as select * from t: t
+
+create sequence if not exists other_seq as bigint start with 5 increment by 1 no minvalue no maxvalue cache 1 owned by t.a: t
+
+alter sequence own_seq owned by t.a: t
+
+create rule r as on insert to t do also select 1: t
+
+analyze t: t

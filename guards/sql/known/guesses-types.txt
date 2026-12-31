@@ -1,0 +1,31 @@
+smallint: numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+integer: numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+bigint: numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+numeric(10,0): real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+real: varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+varchar(20): smallint, integer, bigint, numeric(10,0), real, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+char(8): smallint, integer, bigint, numeric(10,0), real, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+text: smallint, integer, bigint, numeric(10,0), real, uuid, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+uuid: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, date, timestamp, timestamptz, boolean, bytea, inet, integer[]
+
+date: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, boolean, bytea, inet, integer[]
+
+timestamp: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, boolean, bytea, inet, integer[]
+
+timestamptz: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, boolean, bytea, inet, integer[]
+
+boolean: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, bytea, inet, integer[]
+
+bytea: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, inet, integer[]
+
+inet: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, integer[]
+
+integer[]: smallint, integer, bigint, numeric(10,0), real, varchar(20), char(8), text, uuid, date, timestamp, timestamptz, boolean, bytea, inet

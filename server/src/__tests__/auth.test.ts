@@ -368,7 +368,7 @@ test("attempts that do not count take no place from another address", () => {
 });
 
 test("F09: createLoginRateLimiter enforces maxEntries eviction cap and refreshes expired entries cleanly", () => {
-  let now = 1_000;
+  const now = 1_000;
   const limiter = createLoginRateLimiter({
     windowMs: 100,
     maxAttempts: 2,

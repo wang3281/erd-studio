@@ -1,0 +1,55 @@
+Names that end in numbers, two of each, a table: "table"
+
+Names that end in numbers, two of each, a column: "table"
+
+Names that end in numbers, two of each, a relation: "table", "table~1", "table~1"
+
+Names that end in numbers, two of each, a path: "table", "table_2"
+
+Names that end in numbers, two of each, a hidden table: "table"
+
+Names that end in numbers, two of each, all tables but one hidden: "table"
+
+Names that end in numbers, two of each, a domain and a table: "table"
+
+Names with spaces, a table: " a", "a ", "  ", " ", " a", "a ", "a b ", " a b"
+
+Names with spaces, a column: " a", "a ", "  ", " ", " a", "a ", "a b ", " a b"
+
+Names with spaces, a relation: "a b", "a ", "a  b", "a\tb", "a\nb", " ", "a ", "a b ", " a b"
+
+Names with spaces, a path: " a", "a ", "a  b", "a\tb", "a\nb", "  ", " ", " a", "a ", "a b ", " a b"
+
+Names with spaces, a hidden table: " a", "a ", "  ", " ", " a", "a ", "a b ", " a b"
+
+Names with spaces, all tables but one hidden: " a", "a ", "  ", " ", " a", "a ", "a b ", " a b"
+
+Names with spaces, a domain and a table: " a", "a ", "  ", " ", " a", "a ", "a b ", " a b"
+
+Names very long, a table: "longlong", "longlong", "longlong", "longlong", "longlong"
+
+Names very long, a column: "longlong", "longlong", "longlong", "longlong", "longlong"
+
+Names very long, a relation: "longlong", "longlong"
+
+Names very long, a path: "longlong", "longlong", "longlong", "longlong", "longlong", "longlong", "longlong", "longlong", "longlong", "longlong"
+
+Names very long, a hidden table: "longlong", "longlong", "longlong", "longlong", "longlong"
+
+Names very long, all tables but one hidden: "longlong", "longlong", "longlong", "longlong", "longlong"
+
+Names very long, a domain and a table: "longlong", "longlong", "longlong", "longlong", "longlong"
+
+Names empty, a table: ""
+
+Names empty, a column: ""
+
+Names empty, a relation: "t1", "t4", "t6", "t7"
+
+Names empty, a path: "", "t10"
+
+Names empty, a hidden table: ""
+
+Names empty, all tables but one hidden: ""
+
+Names empty, a domain and a table: ""

@@ -21,6 +21,7 @@ npm run verify
 cd ../server
 npm ci
 npm run typecheck
+npm run lint
 npm test
 npm run build
 
@@ -31,6 +32,8 @@ npm test
 ```
 
 The MCP server uses code of `client/src/core`, and its tests start the server of `server/`.
+
+The [guards](guards/README.md) check laws that hold for any input, with real databases as judges. They run in CI, and that page says what to do when one fails.
 
 Parser or Smart Merge changes should add a minimal regression test under `client/src/core/parser/__tests__` or `client/src/core/merge/__tests__`. Authentication and project-access changes must cover the relevant `401`, `403`, session expiry, logout, and same-origin cases.
 

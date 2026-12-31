@@ -1,0 +1,129 @@
+a line of CREATE TABLE
+    primary key (a) > a
+    primary key (a, b) > a
+    primary key (a, b) > b
+    primary key (b, a) > b
+    primary key (b, a) > a
+    primary key (`b`, `a`) > b
+    primary key (`b`, `a`) > a
+    primary key (a desc) > a
+    primary key (a asc, b desc) > a
+    primary key (a asc, b desc) > b
+    primary key using btree (a) > a
+    primary key (a) using btree > a
+    primary key (a) comment 'the key' > a
+    primary key (z(10)) > z
+    primary key (b, z(10)) > b
+    primary key (b, z(10)) > z
+    primary key ( a ) key_block_size = 8 > a
+    constraint primary key (a) > a
+    constraint the_key primary key (a) > a
+    constraint `The Key` primary key using btree (b, a) comment 'the key' > b
+    constraint `The Key` primary key using btree (b, a) comment 'the key' > a
+    unique (a) > a
+    unique key (a) > a
+    unique index (a) > a
+    unique key only_once (a) > a
+    unique index only_once (a) > a
+    unique only_once (a) > a
+    unique key only_once using btree (a) > a
+    unique key only_once (a) using btree > a
+    unique key only_once (a desc) comment 'x' invisible > a
+    unique key only_once (z(10)) > z
+    constraint unique (a) > a
+    constraint only_once unique (a) > a
+    constraint only_once unique key (a) > a
+    constraint only_once unique index other_name (a) > a
+
+another statement
+    alter table t add column n int > t
+    alter table t add n int > t
+    alter table t add column n int not null default 5 comment 'x' > t
+    alter table t add column n int first > t
+    alter table t add column n int after a > t
+    alter table t add n int not null after `a`, add m int first > t
+    alter table t add column (n int, m varchar(20) not null) > t
+    alter table t add (n int) > t
+    alter table t add (n decimal(10,2) default 1.5, m varchar(20) comment 'a, b') > t
+    alter table t add column n varchar(20) default 'a, b', add column m int not null > t
+    alter table t add column n decimal(10,2), drop column b, add m text > t
+    alter table t add column n decimal(10,2), drop column b, add m text > b
+    alter table t add column n int unique > t
+    alter table t add column n int auto_increment primary key > t
+    alter table t add column n int primary key first > t
+    alter table `t` add column `N` int > t
+    alter table guards_database.t add column n int > t
+    alter table t add column n int, algorithm=inplace, lock=none > t
+    alter table t algorithm=instant, add column n int > t
+    alter table t add key n_idx (b), add column n int > t
+    alter table t add primary key (a) > t
+    alter table t add primary key (b, a) > t
+    alter table t add primary key using btree (b) > t
+    alter table t add constraint primary key (a) > t
+    alter table t add constraint t_pk primary key (b) > t
+    alter table t add unique (b) > t
+    alter table t add unique key (b) > t
+    alter table t add unique index n_idx (b) > t
+    alter table t add unique n_idx (b) > t
+    alter table t add constraint n_idx unique (b) > t
+    alter table t add constraint n_idx unique key (b) using btree > t
+    alter table t add key b_idx (b), add constraint to_parent foreign key (b) references parent (id) on delete cascade > b
+    alter table t drop column b > t
+    alter table t drop column b > b
+    alter table t drop b > t
+    alter table t drop b > b
+    alter table t drop `b`, drop column z > t
+    alter table t drop `b`, drop column z > b
+    alter table t drop `b`, drop column z > z
+    alter table t drop index t_z_key, add unique key t_b_key (b) > t
+    alter table t drop foreign key t_link, drop column a > a
+    alter table t2 drop primary key, add primary key (code) > t2
+    alter table t modify column b bigint not null > t
+    alter table t modify column b bigint not null > b
+    alter table t modify column b int unsigned not null default 5 comment 'x' > t
+    alter table t modify column b int unsigned not null default 5 comment 'x' > b
+    alter table t modify a int > t
+    alter table t modify a int > a
+    alter table t modify a int null > t
+    alter table t modify a int null > a
+    alter table t modify column z varchar(50) not null first > t
+    alter table t modify column z varchar(50) not null first > z
+    alter table t2 modify id int not null auto_increment > t2
+    alter table t2 modify id int not null auto_increment > id
+    alter table t2 modify id int auto_increment, modify code varchar(50) > t2
+    alter table t2 modify id int auto_increment, modify code varchar(50) > id
+    alter table t2 modify code varchar(50) not null unique > t2
+    alter table t2 modify code varchar(50) not null unique > code
+    alter table t change b c int > t
+    alter table t change b c int > b
+    alter table t change column b c bigint not null default 5 > t
+    alter table t change column b c bigint not null default 5 > b
+    alter table t change b `C` int comment 'x' first > t
+    alter table t change b `C` int comment 'x' first > b
+    alter table t change column b c int after z > t
+    alter table t change column b c int after z > b
+    alter table t change column b c int after z > z
+    alter table t change a a2 int > t
+    alter table t change a a2 int > a
+    alter table t change a b int, change b a int > t
+    alter table t change a b int, change b a int > a
+    alter table t change z name varchar(50) > t
+    alter table t change z name varchar(50) > z
+    alter table t2 change id number int not null auto_increment > t2
+    alter table t2 change id number int not null auto_increment > id
+    alter table pair change x w int > pair
+    alter table pair change x w int > x
+    alter table pair change y w varchar(20) not null > pair
+    alter table pair change y w varchar(20) not null > y
+    alter table pair change x y2 int, change y x2 varchar(20) > pair
+    alter table pair change x y2 int, change y x2 varchar(20) > x
+    alter table pair change x y2 int, change y x2 varchar(20) > y
+    alter table t add column n int as (b * 2) stored, without validation > t
+    alter table parts add column n int, add key (n) > parts
+    alter table parts add column n int, add key (n) > n
+    alter table parts add column n int, add key (n) > n
+    create unique index n_idx on t (b) > t
+    create unique index n_idx on `t` (`b`) using btree > t
+    create unique index n_idx using btree on guards_database.t (b) > t
+    create table copy_of (n int, primary key (n)) engine=innodb select 1 as n > n
+    create table copy_of (n int, primary key (n)) engine=innodb select 1 as n > n

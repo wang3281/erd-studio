@@ -1,0 +1,13 @@
+CREATE: changes something, although it is only another spelling
+    "null" from "NULL"
+    "true" from "TRUE"
+    "current_timestamp" from "CURRENT_TIMESTAMP"
+    "now()" from "NOW()"
+    "now( )" from "NOW()"
+
+ALTER: changes something, although it is only another spelling
+    "null" from "NULL"
+    "true" from "TRUE"
+    "current_timestamp" from "CURRENT_TIMESTAMP"
+    "now()" from "NOW()"
+    "now( )" from "NOW()"

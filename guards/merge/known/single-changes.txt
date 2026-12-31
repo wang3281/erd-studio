@@ -1,0 +1,15 @@
+result: another column order, users (a, b, c) instead of (c, a, b)  (mysql)
+    users: rename id to c
+    import as ALTER
+
+result: another column order, users (id, a, b) instead of (a, id, b)  (postgresql)
+    users: move first a
+    import as CREATE
+
+result: does not say that it keeps a table that the SQL drops, orders  (postgresql)
+    orders: drop table 
+    import as ALTER
+
+result: lacks a relation, orders.a -> users.id on delete cascade (orders_a_fk2)  (postgresql)
+    orders: refer a to users.id on delete cascade
+    import as CREATE

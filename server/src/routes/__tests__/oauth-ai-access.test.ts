@@ -1142,7 +1142,7 @@ test("SRV-BUG-03 & SRV-GAP-02: OAuth callback validates code/state, upstream con
     });
     assert.equal(cb4a.statusCode, 302);
     assert.equal(emailsNon2xxCancelled, true);
-    const tok4a = /erd-session=([^;]+)/.exec(String(cb4a.headers["set-cookie"]))?.[1]!;
+    const tok4a = /erd-session=([^;]+)/.exec(String(cb4a.headers["set-cookie"]))![1]!;
     assert.equal(db.getUserBySessionHash(hashSessionToken(tok4a))?.email, "verified-primary@example.com");
 
     // (b) 200 non-array {} on /user/emails does NOT throw TypeError and preserves existing email
@@ -1160,7 +1160,7 @@ test("SRV-BUG-03 & SRV-GAP-02: OAuth callback validates code/state, upstream con
       headers: { cookie: flow4b.cookie },
     });
     assert.equal(cb4b.statusCode, 302);
-    const tok4b = /erd-session=([^;]+)/.exec(String(cb4b.headers["set-cookie"]))?.[1]!;
+    const tok4b = /erd-session=([^;]+)/.exec(String(cb4b.headers["set-cookie"]))![1]!;
     assert.equal(db.getUserBySessionHash(hashSessionToken(tok4b))?.email, "verified-primary@example.com");
 
     // (c) 200 [null] or unverified-only emails on /user/emails -> does NOT throw TypeError, sets email: null
@@ -1178,7 +1178,7 @@ test("SRV-BUG-03 & SRV-GAP-02: OAuth callback validates code/state, upstream con
       headers: { cookie: flow4c.cookie },
     });
     assert.equal(cb4c.statusCode, 302);
-    const tok4c = /erd-session=([^;]+)/.exec(String(cb4c.headers["set-cookie"]))?.[1]!;
+    const tok4c = /erd-session=([^;]+)/.exec(String(cb4c.headers["set-cookie"]))![1]!;
     assert.equal(db.getUserBySessionHash(hashSessionToken(tok4c))?.email, null);
 
     // 5. Upstream error / malformed / body-cancel / failed-callback-preserves-existing-session cases
