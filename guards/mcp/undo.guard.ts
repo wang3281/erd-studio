@@ -320,6 +320,74 @@ it("an undo that did not arrive can be sent again", async () => {
   }
 });
 
+/**
+ * Law: also when others save after an answer was lost, an undo takes back the last change that is there, or nothing if
+ * it says so. An undo that is sent again takes back no second change, and what the others did stays.
+ */
+it("an undo after a lost answer takes back one change at most, whatever others have saved since", async () => {
+  const seen = { saved: 0, notSaved: 0 };
+  const add = (column: string): Change => [{ op: "add_column", table: "users", column, type: "date" }];
+  for (const lost of ["change", "undo"] as const) {
+    for (const trouble of ["before", "after"] as const) {
+      for (let others = 0; others <= 3; others++) {
+        const { name } = await begin(erd, ai, "a project of other people");
+        const find = (table: string) => erd.read(name)!.diagram.entities.find((own) => own.name === table)!;
+        const readMine = () => find("users").columns.map((column) => column.name).filter((column) => column === "first" || column === "last");
+        expect(readClaim(await send(name, add("first")))).toBe("saved");
+        if (lost === "undo") expect(readClaim(await send(name, add("last")))).toBe("saved");
+        ai.network = { [trouble]: ({ isSave }: { isSave: boolean }) => (isSave ? "cut off" : undefined) };
+        expect(readClaim(await (lost === "undo" ? undo(name) : send(name, add("last"))))).toBe("unknown");
+        ai.network = {};
+        const said = Array.from({ length: others }, (_, index) => `Said ${index}`).at(-1) ?? find("Orders").comment;
+        for (let index = 0; index < others; index++) {
+          await person.edit(name, (now) => ({ ...now, entities: now.entities.map((table) => (table.name === "Orders" ? { ...table, comment: `Said ${index}` } : table)) }));
+        }
+        const label = `the ${lost} was lost ${trouble} the save, and others have saved ${others} times`;
+        const before = { mine: readMine(), text: toText(erd.read(name)!.diagram) };
+        const reply = await undo(name);
+        if (readClaim(reply) === "saved") {
+          seen.saved++;
+          expect(readMine(), label).toEqual(before.mine.slice(0, -1));
+          if (lost === "undo") expect(readMine(), label).toEqual(["first"]);
+        } else {
+          seen.notSaved++;
+          expect(readClaim(reply), label).toBe("not saved");
+          expect(toText(erd.read(name)!.diagram), label).toBe(before.text);
+        }
+        expect(find("Orders").comment, label).toBe(said);
+        // It can be known if nobody else has saved.
+        if (others === 0 && !(lost === "undo" && trouble === "after")) expect(readClaim(reply), label).toBe("saved");
+      }
+    }
+  }
+  expectAtLeast(5, "undos that took a change back", seen.saved);
+  expectAtLeast(4, "undos that could not know what to take back", seen.notSaved);
+});
+
+/** Law: an undo is about all that was sent before it. What of that arrives only afterwards changes nothing any more. */
+it("a save that arrives after the next undo is refused", async () => {
+  const add = (column: string): Change => [{ op: "add_column", table: "users", column, type: "date" }];
+  let count = 0;
+  for (const earlier of [0, 1, 2]) {
+    for (const lost of ["change", "undo"] as const) {
+      if (lost === "undo" && earlier === 0) continue;
+      const { name } = await begin(erd, ai, "a project of other people");
+      for (let index = 0; index < earlier; index++) expect(readClaim(await send(name, add(`more ${index}`)))).toBe("saved");
+      ai.network = { before: ({ isSave }) => (isSave ? "late" : undefined) };
+      expect(readClaim(await (lost === "undo" ? undo(name) : send(name, add("late"))))).toBe("unknown");
+      ai.network = {};
+      await undo(name);
+      const { diagram, version } = erd.read(name)!;
+      const label = `a late ${lost} after ${earlier} changes`;
+      expect(await ai.deliverLate(), label).toEqual([409]);
+      expect(erd.read(name), label).toEqual({ diagram, version });
+      expect(diagram.entities.flatMap(({ columns }) => columns).filter((column) => /^(?:more \d|late)$/.test(column.name)), label).toHaveLength(Math.max(0, earlier - 1));
+      count++;
+    }
+  }
+  expectAtLeast(5, "saves that arrived late", count);
+});
+
 /** Law: each project has its own last change. */
 it("an undo in one project leaves the other one alone", async () => {
   const names = [(await begin(erd, ai, "a project of other people")).name, (await begin(erd, ai, "a project of other people")).name];

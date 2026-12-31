@@ -83,5 +83,5 @@ If the app does not find `node`, write its full path, which `which node` shows. 
 - It reads `.sql` and `.ddl` files that the AI names, and no other files. It never connects to a database.
 - The AI sees what the server has. An open browser saves by itself every 30 seconds, and `Save` does so at once. Drafts that were never saved to the server are not visible to the AI.
 - If you and the AI change the same field of the same table at the same time, what is saved last stays.
-- In the browser, `Cmd/Ctrl+Z` takes a change of the AI back. `undo_last_change` knows up to 20 changes since the AI app started this program.
+- In the browser, `Cmd/Ctrl+Z` takes a change of the AI back. `undo_last_change` knows up to 20 changes since the AI app started this program. It takes nothing back, and says why, if the connection broke during the last change and others have saved since, or if another project or an older backup has taken the place of the project.
 - It works with AI apps that start programs on your computer. Assistants that run only on the web cannot reach it.

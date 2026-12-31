@@ -58,10 +58,10 @@ export interface Sent {
 /** An answer with this status. "a page" is one with 200 that a proxy has made, for people to read. */
 export type Refusal = 403 | 413 | 429 | 500 | 503 | "a page";
 type Loss = "cut off" | "cut short" | "no ETag";
-/** What happens on the way of each request of one client. "cut off" ends the connection there, and "cut short" in the middle of the answer. */
+/** What happens on the way of each request of one client. "cut off" ends the connection there, "cut short" in the middle of the answer, and "late" before a request that still arrives, with `deliverLate`. */
 export interface Network {
   /** Before the request arrives. If it is cut off here, the server never sees it. */
-  before?: (sent: Sent) => void | "cut off" | Promise<void | "cut off">;
+  before?: (sent: Sent) => void | "cut off" | "late" | Promise<void | "cut off" | "late">;
   /** The server, or a proxy before it, answers like this and does nothing. */
   instead?: (sent: Sent) => Refusal | void;
   /** A proxy sends the client on to this server, which works only if the client follows. */
@@ -78,6 +78,8 @@ interface Caller {
   cookie?: string;
   /** Everything secret that it has sent or got. */
   secrets: Set<string>;
+  /** Requests that it has given up, and that are still on their way. */
+  late: (() => Promise<number>)[];
 }
 
 const caller = new AsyncLocalStorage<Caller>();
@@ -121,7 +123,7 @@ let callers = 0;
 /** Each one is in another network too, because those are counted as well. */
 const createCaller = (): Caller => {
   callers++;
-  return { address: `10.${(callers >> 8) & 255}.${callers & 255}.7`, network: {}, secrets: new Set() };
+  return { address: `10.${(callers >> 8) & 255}.${callers & 255}.7`, network: {}, secrets: new Set(), late: [] };
 };
 
 /** What is stored of a project. */
@@ -262,7 +264,9 @@ export class ErdServer {
       const isSecret = [...from.secrets].some((secret) => `${String(init.body ?? "")}\n${headers.cookie ?? ""}`.includes(secret));
       const sent: Sent = { method, path, isSave: method !== "GET" && path.startsWith("/api/projects/"), isLogin: path === "/api/auth/login", isSecret };
       from.cookie = headers.cookie;
-      if (await from.network.before?.(sent) === "cut off") throw cutOff();
+      const loss = await from.network.before?.(sent);
+      if (loss === "late") from.late.push(async () => (await this.server.ask({ method, url: path, from: from.address, headers: { origin: undefined, ...headers }, body: init.body ?? undefined })).status);
+      if (loss) throw cutOff();
       const target = from.network.redirect?.(sent);
       if (target) {
         if (init.redirect === "error") throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
@@ -314,6 +318,12 @@ export class AI {
 
   /** What happens to its requests from now on. `{}` is a network without trouble. */
   set network(network: Network) { this.own.network = network; }
+  /** Lets the requests arrive that were "late". Gives the status that the server answers to each of them, which nobody reads. */
+  async deliverLate(): Promise<number[]> {
+    const statuses: number[] = [];
+    for (const arrive of this.own.late.splice(0)) statuses.push(await arrive());
+    return statuses;
+  }
   /** The password, and every session that the server has given it. */
   get secrets(): string[] { return [...this.own.secrets]; }
   get address(): string { return this.own.address; }
@@ -485,7 +495,7 @@ export function readClaim(reply: Reply): Claim {
     // First come the relations that went with a table, a line for each.
     case "edit_schema": return says(/^(?:The relation .*\n|and \d+ more\n|\n)*Saved\.\n/, /^Nothing to save\. "/, reply.text);
     case "import_sql": return says(/^Saved\.\n/, /^(?:Nothing to save\.|Preview\. (?:Nothing is saved|This SQL changes nothing)\.)(?:\n|$)/, reply.text);
-    case "undo_last_change": return says(/^Taken back\. /, /^(?:Nothing was saved|There is nothing to undo in ".*")\. /, reply.text);
+    case "undo_last_change": return says(/^Taken back\. /, /^(?:Nothing was saved|There is nothing to undo in ".*"|Nothing (?:more )?was taken back)\. /, reply.text);
     default: return refuse(`${reply.tool} as something that saves`, reply.text);
   }
 }

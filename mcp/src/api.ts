@@ -25,10 +25,29 @@ export interface SavedChange {
 const toPath = (name: string) => `/api/projects/${encodeURIComponent(name)}`;
 const pickLists = ({ entities, relations }: ERDSchema) => ({ entities, relations });
 
-interface StoredProject {
+export interface StoredProject {
   name: string;
   etag: string;
   schema: ERDSchema;
+  /** One more after each save. */
+  version?: number;
+  /** Another one if a new project has got the name of a deleted one. Older servers do not send it. */
+  uid?: string;
+}
+type Identity = Pick<StoredProject, "version" | "uid">;
+
+/** What was sent is surely not stored. After any other error of a save nobody knows. */
+export class RefusedError extends Error {}
+
+/** How `updateProject` reads and saves. Null means that somebody else has saved meanwhile, so it starts again. */
+export interface ProjectAccess {
+  load: (name: string) => Promise<StoredProject | null>;
+  save: (project: StoredProject, schema: ERDSchema) => Promise<StoredProject | null>;
+}
+
+function checkSize(schema: ERDSchema): void {
+  const problem = getSizeProblem(schema);
+  if (problem) throw new Error(problem);
 }
 
 /** Talks to the ERD Studio server like the browser does, so that the same rules hold for people and AI. */
@@ -52,14 +71,15 @@ export class ErdApi {
   }
 
   async loadProject(name: string): Promise<ERDSchema> {
-    return (await this.#load(name)).schema;
+    return (await this.load(name)).schema;
   }
 
   async createProject(schema: ERDSchema): Promise<void> {
     if (!isProjectName(schema.name)) {
       throw new Error("A project name has 1 to 120 characters: letters, digits, Hangul, spaces and . , _ - ( ) [ ]");
     }
-    if (!await this.#save(schema, { "If-None-Match": "*" })) {
+    checkSize(schema);
+    if (!await this.#put(schema, { "If-None-Match": "*" })) {
       throw new Error(`A project named "${schema.name}" already exists. Change it with edit_schema or import_sql, or choose another name.`);
     }
   }
@@ -68,17 +88,20 @@ export class ErdApi {
    * Applies `change` to the newest version. If somebody else saves at the same moment,
    * it is applied again to what they saved, so nobody's work is overwritten.
    */
-  async updateProject(name: string, change: (schema: ERDSchema) => ERDSchema): Promise<SavedChange> {
+  async updateProject(name: string, change: (schema: ERDSchema) => ERDSchema, access: ProjectAccess = this): Promise<SavedChange> {
     for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt += 1) {
-      const { schema: before, etag } = await this.#load(name);
+      const project = await access.load(name);
+      if (!project) continue;
+      const before = project.schema;
       const after = change(before);
       if (hasEqualValues(before, after)) return { before, after: before, isSaved: false };
-      if (await this.#save(after, { "If-Match": etag })) return { before, after, isSaved: true };
+      checkSize(after);
+      if (await access.save(project, after)) return { before, after, isSaved: true };
     }
     throw new Error(`Others keep saving "${name}" at the same time, so nothing was changed. Try again in a moment.`);
   }
 
-  async #load(name: string): Promise<StoredProject> {
+  async load(name: string): Promise<StoredProject> {
     const known = this.#latest?.name === name ? this.#latest : null;
     const res = isProjectName(name)
       ? await this.#request(toPath(name), { headers: known ? { "If-None-Match": known.etag } : {} })
@@ -88,33 +111,34 @@ export class ErdApi {
       const names = (await this.listProjects()).map((project) => project.name);
       throw new Error(`There is no project named "${name}". ${suggestNames(name, names, "list_projects shows all.")}`);
     }
-    const { schema: stored } = await this.#readJson<{ schema: unknown }>(res);
+    const { schema: stored, ...identity } = await this.#readJson<{ schema: unknown } & Identity>(res);
     const schema = { ...readStoredSchema(stored), name };
     // Tables that are still the same stay the same objects, so that many versions for undo take little memory.
-    return this.#remember(name, res, known ? { ...schema, ...pickLists(mergeChanges(known.schema, known.schema, schema)) } : schema);
+    return this.#remember(name, res, identity, known ? { ...schema, ...pickLists(mergeChanges(known.schema, known.schema, schema)) } : schema);
   }
 
-  #remember(name: string, res: Response, schema: ERDSchema): StoredProject {
+  /** Saves `schema` if `project` is still the newest version. */
+  save({ etag }: StoredProject, schema: ERDSchema): Promise<StoredProject | null> {
+    return this.#put(schema, { "If-Match": etag });
+  }
+
+  #remember(name: string, res: Response, { version, uid }: Identity, schema: ERDSchema): StoredProject {
     const etag = res.headers.get("ETag");
     if (!etag) throw new Error("The server sent no ETag header. A proxy in front of it must not remove that.");
-    this.#latest = { name, etag, schema };
+    this.#latest = { name, etag, schema, version, uid };
     return this.#latest;
   }
 
-  /** Resolves to false if the condition in `headers` does not hold. */
-  async #save(schema: ERDSchema, headers: Record<string, string>): Promise<boolean> {
-    const problem = getSizeProblem(schema);
-    if (problem) throw new Error(problem);
+  /** Resolves to null if the condition in `headers` does not hold. */
+  async #put(schema: ERDSchema, headers: Record<string, string>): Promise<StoredProject | null> {
     const res = await this.#request(toPath(schema.name), {
       method: "PUT",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ schema }),
     });
-    if (res.status === 409) return false;
-    if (res.status === 413) throw new Error("The project is too large for the server. Nothing was saved.");
-    await this.#readJson(res);
-    this.#remember(schema.name, res, schema);
-    return true;
+    if (res.status === 409) return null;
+    if (res.status === 413) throw new RefusedError("The project is too large for the server. Nothing was saved.");
+    return this.#remember(schema.name, res, await this.#readJson<Identity>(res), schema);
   }
 
   async #request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -124,7 +148,10 @@ export class ErdApi {
     this.#login ??= this.#logIn().finally(() => {
       this.#login = null;
     });
-    await this.#login;
+    await this.#login.catch((err: Error) => {
+      // The 401 was the answer to the request itself.
+      throw new RefusedError(err.message);
+    });
     return this.#send(path, init);
   }
 
@@ -174,10 +201,13 @@ export class ErdApi {
   async #readJson<T>(res: Response): Promise<T> {
     const body = await res.json().catch(() => null) as (T & { error?: unknown }) | null;
     if (res.ok && body) return body;
+    // Without a text of the server, it can come from a proxy that has sent the request on.
+    const hasReason = typeof body?.error === "string";
+    const ErrorType = hasReason && res.status >= 400 && res.status < 500 ? RefusedError : Error;
     if (res.status === 403) {
-      throw new Error(`The server refused a request from ${this.#origin}. APP_BASE_URL of this MCP server and of the ERD Studio server must be the same.`);
+      throw new ErrorType(`The server refused a request from ${this.#origin}. APP_BASE_URL of this MCP server and of the ERD Studio server must be the same.`);
     }
-    if (body && typeof body.error === "string") throw new Error(`The server refused this: ${body.error}`);
+    if (hasReason) throw new ErrorType(`The server refused this: ${body.error}`);
     throw new Error(`${this.#origin} gave an unexpected answer (${res.status}). Is the ERD Studio server running behind it?`);
   }
 }
