@@ -4,6 +4,7 @@ import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import { ErdServer, createColumn, createDiagram, createEntity, createRelation, readClaim, readsNothingToUndo, spread, type AI, type Diagram, type Person, type Reply } from "../product/mcp";
 import { checkUndo, Examples, isWithoutFirst, listChanged, listTurnedKeys, pickEdit, show, toText, type Change, type Step } from "./others";
+import type { Operation } from "./ledger";
 import { STARTS as STARTS_BY_NAME, begin, checkChanges, checkEnds, checkKeys, makeStory, type StartName } from "./story";
 
 let erd: ErdServer;
@@ -175,6 +176,41 @@ it("an undo leaves alone what others have changed since", async () => {
   expectAtLeast(5, "undos of another order of a key", seen.myKeys);
   expectAtLeast(20, "undos after somebody has given a key another order", seen.theirKeys);
   await expectOnlyKnown("undo-others", examples.list());
+});
+
+/** Law: columns that somebody has added since stay where they were put, wherever my change has moved, added or deleted one. */
+it("an undo leaves the new columns of others at their place", async () => {
+  const createOne = (name: string) => createColumn({ name, type: "integer" });
+  const changes: Operation[] = [
+    ...[["a", "b"], ["a", "c"], ["b", ""], ["b", "c"], ["c", ""], ["c", "a"]].map(([column, after]) => ({ op: "update_column", table: "keys", column, after })),
+    ...["", "a", "c"].map((after) => ({ op: "add_column", table: "keys", column: "d", type: "integer", after })),
+    ...["a", "b", "c"].map((column) => ({ op: "delete_column", table: "keys", column })),
+  ];
+  let count = 0;
+  for (const change of changes) {
+    const name = `places ${change.op} ${change.column} ${change.after === "" ? "first" : change.after ?? "gone"}`;
+    const start = createDiagram(name, [createEntity({ name: "keys", columns: ["a", "b", "c"].map(createOne) })]);
+    const length = change.op === "add_column" ? 4 : change.op === "delete_column" ? 2 : 3;
+    for (let x = 0; x <= length; x++) {
+      for (let y = -1; y <= length + 1; y++) {
+        erd.write(start);
+        const before = erd.read(name)!.diagram;
+        expect(readClaim(await send(name, [change])), name).toBe("saved");
+        const after = erd.read(name)!.diagram;
+        await person.edit(name, (now) => ({ ...now, entities: now.entities.map((table) => {
+          const columns = table.columns.toSpliced(x, 0, createOne("x"));
+          return { ...table, columns: y < 0 ? columns : columns.toSpliced(y, 0, createOne("y")) };
+        }) }));
+        const current = erd.read(name)!.diagram;
+        const reply = await undo(name);
+        const result = erd.read(name)!.diagram;
+        const [shown, there] = [result, current].map(({ entities }) => entities[0].columns.map((column) => column.name).join(""));
+        expect([...checkUndo(before, after, current, result), ...checkChanges(reply, current, result)], `${name}: ${there} to ${shown}`).toEqual([]);
+        count++;
+      }
+    }
+  }
+  expectAtLeast(250, "undos after somebody has added columns", count);
 });
 
 /** Law: a suggestion is no answer to what somebody has drawn, so it does not stand in the way of a relation that comes back. */

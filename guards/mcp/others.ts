@@ -195,8 +195,8 @@ function judgeTurned(orders: Orders, isReturning: boolean): OrderFault | undefin
 /**
  * Law: also what is not in all four stays where others have put it. If my change has turned nothing, that is so for
  * everything that is there. Else it is so for two that others have turned, for what they have added between two that
- * have the same order as before my change, and for what they have added on one side of a column that my change has
- * turned with no other.
+ * have the same order as before my change, for what they have added on one side of a column that my change has
+ * turned with no other, and for the order of what they have added at the same place.
  */
 function judgePlaces([before, after, current, result]: Orders): OrderFault | undefined {
   const left = current.filter((id) => result.includes(id));
@@ -207,8 +207,12 @@ function judgePlaces([before, after, current, result]: Orders): OrderFault | und
   const isAround = (id: string) => before.includes(id) && after.includes(id);
   const around = left.filter(isAround);
   const still = around.filter((a) => around.every((b) => a === b || isBefore(before, a, b) === isBefore(after, a, b)));
+  let last: string | undefined;
   for (const [index, id] of left.entries()) {
+    if (isAround(id)) last = undefined;
     if (after.includes(id) || before.includes(id)) continue;
+    if (last !== undefined && isBefore(result, id, last)) return "theirs";
+    last = id;
     if (still.some((other) => isBefore(current, id, other) !== isBefore(result, id, other))) return "theirs";
     const [one, other] = [left.slice(0, index).findLast(isAround), left.slice(index + 1).find(isAround)];
     if (one && other && isBefore(before, one, other) && !(isBefore(result, one, id) && isBefore(result, id, other))) return "theirs";
@@ -377,16 +381,19 @@ export class Examples {
   private kindsOf = (change: Change = []): string[] => (typeof change === "string" ? ["SQL"] : [...new Set(change.map(({ op }) => op))].sort());
 
   async add(start: StartName, steps: Step[], problems: string[], undone: Change = []): Promise<void> {
-    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(this.seen, law, undone, start)) await this.explain(start, steps, law, undone);
+    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(this.seen, law, undone, start, true)) await this.explain(start, steps, law, undone);
   }
 
   /**
    * Whether there is no example yet of this law and these kinds, and `place` has not given one before with this change.
    * What only might break the law is `tried` in its story, and says nothing about another one that has broken it.
+   * With `isBroken`, one of several kinds can have broken it alone, also if there is an example of them together.
    */
-  private isNew(before: Set<string>, law: string, change: Change, place: string): boolean {
+  private isNew(before: Set<string>, law: string, change: Change, place: string, isBroken = false): boolean {
     const label = `${law} ${show(change)} ${place}`;
-    if (before.has(label) || this.found.has(`${law} ${this.kindsOf(change).join("+")}`)) return false;
+    const kinds = this.kindsOf(change);
+    const isFound = (own: string[]) => this.found.has(`${law} ${own.join("+")}`);
+    if (before.has(label) || (isFound(kinds) && !(isBroken && kinds.some((kind) => !isFound([kind]))))) return false;
     before.add(label);
     return true;
   }

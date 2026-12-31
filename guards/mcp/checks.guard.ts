@@ -206,6 +206,9 @@ it("finds a column of others that an undo has moved", () => {
   // It has turned b and c, and not a, which x is behind or before.
   for (const [result, isFine] of [["abxc", true], ["abcx", true], ["axbc", true], ["xabc", false]] as const) expect(judge("abc", "acb", "acbx", result) === "", result).toBe(isFine);
   for (const [result, isFine] of [["xabc", true], ["axbc", false], ["abcx", false]] as const) expect(judge("abc", "acb", "xacb", result) === "", result).toBe(isFine);
+  // Two of others at the same place keep their order, also where my change has turned what is around them.
+  for (const [result, isFine] of [["abcxy", true], ["axybc", true], ["abcyx", false], ["aybcx", false]] as const) expect(judge("abc", "acb", "acbxy", result) === "", result).toBe(isFine);
+  for (const [result, isFine] of [["axyb", true], ["xaby", true], ["ayxb", false]] as const) expect(judge("ab", "ba", "bxya", result) === "", result).toBe(isFine);
   // It has turned those around x, so x can follow the one or come before the other.
   for (const result of ["axb", "abx", "xab"]) expect(judge("ab", "ba", "bxa", result), result).toBe("");
   // Others have put a key column of my change first. It can go or stay there.
@@ -303,6 +306,21 @@ it("keeps an example that breaks a law in one project after it has looked for it
     await examples.add(start, [{ change: [...change] }], problems, undone);
   }
   expect(examples.list().map((text) => text.split("\n    ").at(-1))).toEqual(["delete_table", "update_table+add_column"]);
+});
+
+it("keeps an example of an operation that breaks a law alone after one with several", async () => {
+  const [update, add, special] = [{ op: "update_table", table: "users" }, { op: "add_column", table: "users" }, { op: "add_column", table: "users", column: "special" }] as Operation[];
+  const run = async (start: StartName, steps: Step[]) => {
+    const changes = steps.flatMap((step) => ("change" in step ? [step.change as Operation[]] : []));
+    const undone = changes.findLast((change) => (start === "an empty project" ? change.includes(update) : (change.includes(update) && change.length > 1) || change.some((own) => "column" in own && own.column === "special")));
+    return { problems: undone ? ["undo: loses a table, users"] : [], undone, texts: changes.map((change) => change.map(({ op }) => op).join("+")) };
+  };
+  const examples = new Examples(run);
+  for (const [start, change] of [["an empty project", [update, add]], ["two tables with one name", [update, add]], ["two tables with one name", [update, special]]] as const) {
+    const { problems, undone } = await run(start, [{ change: [...change] }]);
+    await examples.add(start, [{ change: [...change] }], problems, undone);
+  }
+  expect(examples.list().map((text) => text.split("\n    ").at(-1)).sort()).toEqual(["add_column", "update_table", "update_table+add_column"]);
 });
 
 it("finds a claim about a save that is not so", () => {

@@ -355,7 +355,7 @@ for (const format of formats) {
         const part = readExport(await ai.call("export_schema", { project, format, tables }));
         const inside = (i: number) => pairs[i].every(chosen);
         // Inferred matches survive as relations only in JSON. AI proposals also appear in the other four formats.
-        const cut = pairs.flatMap(([a, b], i) => (i !== inferred || format === "json") && chosen(a) !== chosen(b) ? [`${names[a]}.ref_${i} to ${names[b]}.id`] : []);
+        const cut = pairs.flatMap(([a, b], i) => (i !== inferred || format === "json") && chosen(a) !== chosen(b) ? [{ edge: `${names[a]}.ref_${i} to ${names[b]}.id`, isTwoWay: kinds[i] === "N:M" }] : []);
         if (db && facts) {
           const expected = facts.filter(({ fact }) => {
             const [, table, parent] = /^(?:table|column|primary key|unique|foreign key) (\w+)(?: \(\w+\) to (\w+))?/.exec(fact)!;
@@ -383,12 +383,13 @@ for (const format of formats) {
           expect(sorted(actual), tables.join(",")).toEqual(sorted([...tables.map(t => "table " + t), ...edges]));
         }
         expect(part.cutRelations.more).toBe(0);
-        const reported = part.cutRelations.items.map(r => r.child + " to " + r.parent);
-        for (const edge of reported) {
-          expect(cut, tables.join(",")).toContain(edge);
-          cut.splice(cut.indexOf(edge), 1);
+        for (const { child, parent } of part.cutRelations.items) {
+          // Nothing says which end of an N:M relation comes first.
+          const at = cut.findIndex(({ edge, isTwoWay }) => edge === `${child} to ${parent}` || (isTwoWay && edge === `${parent} to ${child}`));
+          expect(at, `${tables.join(",")}: ${child} to ${parent}`).toBeGreaterThanOrEqual(0);
+          cut.splice(at, 1);
         }
-        for (const edge of cut) missing.set(edge, (missing.get(edge) ?? 0) + 1);
+        for (const { edge } of cut) missing.set(edge, (missing.get(edge) ?? 0) + 1);
         seen++;
       }
       expectAtLeast(15, "subsets", seen);
@@ -400,14 +401,19 @@ for (const format of formats) {
 /** Law: also a relation that is the only one between the chosen tables and the others is reported, whichever of its ends was chosen. */
 it("read exports report a single crossing", async () => {
   const make = (name: string) => createEntity({ name, columns: ["id", "ref"].map(column => createColumn({ name: column, type: "integer", isPrimaryKey: column === "id", nullable: column !== "id" })) });
-  for (const cardinality of ["N:1", "1:1", "N:M"] as const) {
+  for (const cardinality of ["N:1", "1:N", "1:1", "N:M"] as const) {
     const [child, parent, other] = ["child", "parent", "other"].map(make);
     const project = "single " + cardinality.replace(":", " to ");
-    erd.write(createDiagram(project, [child, parent, other], [createRelation({ sourceEntityId: child.id, sourceColumnId: child.columns[1].id, targetEntityId: parent.id, targetColumnId: parent.columns[0].id, cardinality })]));
+    const ends = [[child.id, child.columns[1].id], [parent.id, parent.columns[0].id]];
+    // A 1:N relation begins at the parent.
+    const [source, target] = cardinality === "1:N" ? ends.toReversed() : ends;
+    erd.write(createDiagram(project, [child, parent, other], [createRelation({ sourceEntityId: source[0], sourceColumnId: source[1], targetEntityId: target[0], targetColumnId: target[1], cardinality })]));
     for (const format of formats) {
       for (const [tables, count] of [[["child"], 1], [["parent"], 1], [["parent", "other"], 1], [["child", "parent"], 0], [["other"], 0]] as const) {
-        const { cutRelations } = readExport(await ai.call("export_schema", { project, format, tables: [...tables] }));
-        expect(cutRelations, `${cardinality} in ${format}: ${tables.join()}`).toEqual({ items: Array(count).fill({ child: "child.ref", parent: "parent.id" }), more: 0 });
+        const { cutRelations: { items, more } } = readExport(await ai.call("export_schema", { project, format, tables: [...tables] }));
+        // Nothing says which end of an N:M relation comes first.
+        const shown = items.map((own) => (cardinality === "N:M" ? [own.child, own.parent].sort() : [own.child, own.parent]));
+        expect({ shown, more }, `${cardinality} in ${format}: ${tables.join()}`).toEqual({ shown: Array(count).fill(["child.ref", "parent.id"]), more: 0 });
       }
     }
   }
