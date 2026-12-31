@@ -225,6 +225,18 @@ describe("an undo after a change whose answer was lost", () => {
       assert.equal(await readTables(project), lose === loseAnswer ? "start first" : "start");
     }
   });
+
+  it("forgets an unknown change that is older than the 20 it goes back", async () => {
+    await begin("long ago");
+    network = [loseAnswer];
+    await ai.fail(...edit("long ago", "second"));
+    await personAdds("long ago", "theirs");
+    assert.match(await undo("long ago"), UNKNOWN);
+    for (let count = 1; count <= 21; count += 1) await ai.call(...edit("long ago", `t${count}`));
+    for (let count = 0; count < 20; count += 1) assert.match(await undo("long ago"), TAKEN_BACK);
+    assert.match(await undo("long ago"), NOTHING);
+    assert.equal(await readTables("long ago"), "start first second theirs t1");
+  });
 });
 
 describe("an undo after an undo whose answer was lost", () => {

@@ -13,7 +13,7 @@ All notable changes will be documented in this file. The project follows Semanti
 
 - Saving a project that somebody else saved meanwhile merges both versions, table by table and field by field. It used to stop with "Save conflict". If both changed the same field, what is saved last stays.
 - `GET /api/projects/:name` answers `304` if `If-None-Match` names the current version. Such answers do not count towards the limit on anonymous reads.
-- Reading or saving one project over the API also answers its `uid`, which tells a new project from a deleted one with the same name. The first start adds a column for it to the database. Older versions still work with that database.
+- Reading or saving one project over the API also answers its `uid`, which tells a new project from a deleted one with the same name. The first start adds a column for it to the database and writes every project once, which takes about as much free disk space as the database has. Older versions still work with that database.
 - DDL import says so when it skips a `COMMENT ON` for a table that the SQL does not create.
 
 ## 0.1.0-alpha.4 — 2026-12-29

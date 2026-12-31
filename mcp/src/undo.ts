@@ -189,6 +189,7 @@ export class UndoHistory {
     if (isStored === isUndo) this.#remove(name, step);
     const steps = this.#steps.get(name) ?? [];
     const settled = steps.filter(({ pending }) => !pending);
-    if (settled.length > MAX_UNDO_STEPS) this.#remove(name, settled[0]);
+    // With the oldest goes an unknown one below it.
+    if (settled.length > MAX_UNDO_STEPS) this.#steps.set(name, steps.slice(steps.indexOf(settled[0]) + 1));
   }
 }

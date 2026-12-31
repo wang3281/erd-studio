@@ -384,8 +384,8 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
   const dataVersionStmt = db.prepare(`PRAGMA data_version`).pluck();
   const existsStmt = db.prepare(`SELECT 1 FROM projects WHERE name = ?`);
   const upsertStmt = db.prepare(`
-    INSERT INTO projects (name, schema_json, updated_at, version)
-    VALUES (@name, @schemaJson, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1)
+    INSERT INTO projects (name, schema_json, updated_at, version, uid)
+    VALUES (@name, @schemaJson, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, lower(hex(randomblob(16))))
     ON CONFLICT(name) DO UPDATE SET
       schema_json = excluded.schema_json,
       updated_at  = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),

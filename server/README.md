@@ -111,7 +111,7 @@ For production, build first and run `node --enable-source-maps dist/index.js` as
 
 ## SQLite lifecycle
 
-Startup creates the additive `editor_sessions` table and index with short `CREATE TABLE/INDEX IF NOT EXISTS` statements, and adds its `password_fingerprint` column when it is missing. No project rows are rewritten or backfilled. Editor and admin sessions without a fingerprint, or with that of a password that has changed since, are removed, so everyone unlocks once more after the upgrade from `0.1.0-alpha.2`. Rolling back to an older binary can leave the table in place without affecting project data. Remove the table only during an intentional offline cleanup.
+Startup creates the additive `editor_sessions` table and index with short `CREATE TABLE/INDEX IF NOT EXISTS` statements, and adds its `password_fingerprint` column when it is missing. The first start of a version that knows `uid` also adds this column to `projects` and fills it, which writes every project once. Back up the database before, stop the older server, and leave as much free disk space as the database takes. Later starts rewrite no project rows. Editor and admin sessions without a fingerprint, or with that of a password that has changed since, are removed, so everyone unlocks once more after the upgrade from `0.1.0-alpha.2`. Rolling back to an older binary can leave the table in place without affecting project data. Remove the table only during an intentional offline cleanup.
 
 Use SQLite's online backup mechanism for live backups, for example:
 
