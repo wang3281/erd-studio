@@ -173,7 +173,7 @@ export function createMcpServer(api: ErdApi, appUrl: URL): McpServer {
 
   server.registerTool("find_join_path", {
     title: "Find a join path",
-    description: "Finds the shortest way to join two tables of a project along its relations, with the conditions for each JOIN.",
+    description: "Prefers confirmed relations and shows up to five paths using the fewest relations between two tables, with JOIN conditions where available.",
     inputSchema: z.strictObject({ project, from: z.string().trim().min(1).describe("Table to start at"), to: z.string().trim().min(1).describe("Table to reach") }),
     annotations: READS,
   }, async ({ project: name, from, to }) => textResult(...describeJoinPath(await api.loadProject(name), from, to)));

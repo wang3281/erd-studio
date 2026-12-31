@@ -236,3 +236,38 @@ export function findJoinPath(
   }
   return { order, entityIds: new Set(order), relationIds };
 }
+
+/**
+ * The table ids of every fewest-join path in join order, but at most `limit` of them.
+ * The first one is what findJoinPath finds. Empty when unconnected.
+ */
+export function listJoinPaths(
+  schema: TableGraph,
+  fromId: string,
+  toId: string,
+  limit: number,
+  { showInferredRelations = true }: RelationVisibility = {},
+): string[][] {
+  if (limit <= 0) return [];
+  const known = new Set(schema.entities.map((entity) => entity.id));
+  if (!known.has(fromId) || !known.has(toId)) return [];
+  const adjacency = buildAdjacency(schema, showInferredRelations);
+  const stepsLeft = new Map([[toId, 0]]);
+  for (const id of stepsLeft.keys()) {
+    if (id === fromId) break;
+    for (const { otherId } of adjacency.get(id) ?? []) {
+      if (!stepsLeft.has(otherId)) stepsLeft.set(otherId, stepsLeft.get(id)! + 1);
+    }
+  }
+  if (!stepsLeft.has(fromId)) return [];
+
+  // Every start that is kept leads to the end, so the others can go at each step.
+  let orders = [[fromId]];
+  for (let left = stepsLeft.get(fromId)! - 1; left >= 0; left--) {
+    orders = orders.flatMap((order) => {
+      const nextIds = new Set((adjacency.get(order.at(-1)!) ?? []).map(({ otherId }) => otherId));
+      return [...nextIds].filter((id) => stepsLeft.get(id) === left).map((id) => [...order, id]);
+    }).slice(0, limit);
+  }
+  return orders;
+}

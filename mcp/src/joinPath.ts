@@ -1,16 +1,22 @@
 import { quoteIdentifier } from "../../client/src/core/generator/ddl";
-import { findJoinPath, getRelationFlow, isSuggestion } from "../../client/src/core/model/graph";
+import { getRelationFlow, isSuggestion, listJoinPaths } from "../../client/src/core/model/graph";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { ERDSchema } from "../../client/src/core/model/types";
 import { findTable } from "./edit";
 import { oneLine } from "./text";
 
-/** How to join two tables in the fewest steps, as SQL and with what one has to know about it. */
+/** Maximum number of paths to consider before expanding and ranking them. */
+const MAX_SCANNED_PATHS = 50;
+/** Maximum number of additional paths shown. */
+const MAX_OTHER_PATHS = 4;
+
+/** How to join two tables using the fewest relations, as SQL and with what one has to know about it. */
 export function describeJoinPath(schema: ERDSchema, from: string, to: string): string[] {
   const [start, end] = [findTable(schema, from), findTable(schema, to)];
-  const confirmed = findJoinPath(schema, start.id, end.id, { showInferredRelations: false });
-  const path = confirmed ?? findJoinPath(schema, start.id, end.id);
-  if (!path) return [`No relations connect ${oneLine(start.name)} and ${oneLine(end.name)}.`];
+  const listPaths = (showInferredRelations: boolean) => listJoinPaths(schema, start.id, end.id, MAX_SCANNED_PATHS, { showInferredRelations });
+  const confirmed = listPaths(false);
+  const paths = confirmed.length > 0 ? confirmed : listPaths(true);
+  if (paths.length === 0) return [`No relations connect ${oneLine(start.name)} and ${oneLine(end.name)}.`];
 
   const { nameOf } = createTableNaming(schema.entities);
   const tables = new Map(schema.entities.map((entity) => [entity.id, entity]));
@@ -30,40 +36,78 @@ export function describeJoinPath(schema: ERDSchema, from: string, to: string): s
     (childEntityId === a && parentEntityId === b) || (childEntityId === b && parentEntityId === a));
 
   // An N:M line is a step of the path, but in SQL it takes the table that refers to both ends.
-  const order = [start.id];
-  const findJoinTable = (choice: typeof keys, a: string, b: string) => {
-    const listChildren = (id: string) => choice.filter(({ parentEntityId }) => parentEntityId === id).map(({ childEntityId }) => childEntityId);
-    const children = new Set(listChildren(a));
-    return listChildren(b).find((id) => children.has(id) && !path.order.includes(id) && !order.includes(id));
-  };
-  for (const tableId of path.order.slice(1)) {
-    const previousId = order.at(-1)!;
-    for (const choice of choices) {
-      if (listBetween(choice, previousId, tableId).length > 0) break;
-      const joinTable = findJoinTable(choice, previousId, tableId);
-      if (!joinTable) continue;
-      order.push(joinTable);
-      break;
+  const addJoinTables = (path: string[]) => {
+    const order = [start.id];
+    const findJoinTable = (choice: typeof keys, a: string, b: string) => {
+      const listChildren = (id: string) => choice.filter(({ parentEntityId }) => parentEntityId === id).map(({ childEntityId }) => childEntityId);
+      const children = new Set(listChildren(a));
+      return listChildren(b).find((id) => children.has(id) && !path.includes(id) && !order.includes(id));
+    };
+    for (const tableId of path.slice(1)) {
+      const previousId = order.at(-1)!;
+      for (const choice of choices) {
+        if (listBetween(choice, previousId, tableId).length > 0) break;
+        const joinTable = findJoinTable(choice, previousId, tableId);
+        if (!joinTable) continue;
+        order.push(joinTable);
+        break;
+      }
+      order.push(tableId);
     }
-    order.push(tableId);
-  }
+    return order;
+  };
 
-  const alternatives: string[] = [];
-  let isUncertain = !confirmed;
-  const joins = order.slice(1).map((tableId, index) => {
-    const between = choices.map((choice) => listBetween(choice, order[index], tableId)).find((list) => list.length > 0) ?? [];
-    const [condition, ...others] = new Set(between
-      .map((flow) => `${toColumn(flow.childEntityId, flow.childColumnId)} = ${toColumn(flow.parentEntityId, flow.parentColumnId)}`));
-    if (!condition) return `JOIN ${toTable(tableId)} -- no condition: N:M needs a join table, and the project has none for it`;
-    alternatives.push(...others.map((other) => `- ${other} instead of ${condition}`));
-    isUncertain ||= between.every(({ isSuggested }) => isSuggested);
-    return `JOIN ${toTable(tableId)} ON ${condition}${toRemark(tableId)}`;
-  });
-  const sql = [`FROM ${toTable(start.id)}${toRemark(start.id)}`, ...joins].join("\n");
+  const render = (order: string[]) => {
+    const alternatives: string[] = [];
+    let hasMissingCondition = false;
+    let isUncertain = confirmed.length === 0;
+    const toJoin = (tableId: string, index: number) => {
+      const between = choices.map((choice) => listBetween(choice, order[index], tableId)).find((list) => list.length > 0) ?? [];
+      const [condition, ...others] = new Set(between
+        .map((flow) => `${toColumn(flow.childEntityId, flow.childColumnId)} = ${toColumn(flow.parentEntityId, flow.parentColumnId)}`));
+      if (!condition) {
+        hasMissingCondition = true;
+        return `JOIN ${toTable(tableId)} -- no condition: N:M needs a join table, and the project has none for it`;
+      }
+      for (const other of others) alternatives.push(`- ${other} instead of ${condition}`);
+      isUncertain ||= between.every(({ isSuggested }) => isSuggested);
+      return `JOIN ${toTable(tableId)} ON ${condition}${toRemark(tableId)}`;
+    };
+    const sql = [`FROM ${toTable(start.id)}${toRemark(start.id)}`, ...order.slice(1).map(toJoin)].join("\n");
+    return { order, hasMissingCondition, isUncertain, sql, alternatives };
+  };
+
+  const orders = new Map<string, string[]>();
+  for (const path of paths) {
+    const order = addJoinTables(path);
+    orders.set(JSON.stringify(order), order);
+  }
+  const candidates = [...orders.values()].map(render).sort((a, b) =>
+    Number(a.hasMissingCondition) - Number(b.hasMissingCondition) ||
+    a.order.length - b.order.length ||
+    Number(a.isUncertain) - Number(b.isUncertain));
+  const shown = candidates.slice(0, MAX_OTHER_PATHS + 1);
+  const [primary, ...others] = shown;
+  const alternatives = new Set(shown.flatMap((candidate) => candidate.alternatives));
+  const allUncertain = shown.every((candidate) => candidate.isUncertain);
+  const shownSqls = shown.map(({ sql, isUncertain }) => isUncertain && !allUncertain
+    ? `${sql}\n-- Uses suggested relations that nobody confirmed; check the conditions.`
+    : sql);
+  const allSameLength = candidates.every((candidate) =>
+    !candidate.hasMissingCondition && candidate.order.length === primary.order.length);
+  const comparison = allSameLength ? "are as short" : "use as few relations";
+  const isCut = candidates.length > shown.length;
+  const heading = isCut
+    ? `There are more than ${MAX_OTHER_PATHS} other ways that ${comparison}. These are some of them`
+    : `Other ways ${comparison}`;
   return [
-    sql,
-    ...(sql.includes('"') ? ["Some names are in quotes for PostgreSQL. MySQL needs backticks instead."] : []),
-    ...(alternatives.length > 0 ? [`Some of these tables are connected in more than one way. Choose the one that is meant:\n${alternatives.join("\n")}`] : []),
-    ...(isUncertain ? ["This uses relations that the app suggested and nobody confirmed, so check the conditions."] : []),
+    shownSqls[0],
+    ...(others.length > 0 ? [
+      `${heading}. Each way relates the rows through other tables, so choose the one that is meant:`,
+      ...shownSqls.slice(1),
+    ] : []),
+    ...([...shownSqls, ...alternatives].some((text) => text.includes('"')) ? ["Some names are in quotes for PostgreSQL. MySQL needs backticks instead."] : []),
+    ...(alternatives.size > 0 ? [`Some of these tables are connected in more than one way. Choose the one that is meant:\n${[...alternatives].join("\n")}`] : []),
+    ...(allUncertain ? ["This uses relations that the app suggested and nobody confirmed, so check the conditions."] : []),
   ];
 }
