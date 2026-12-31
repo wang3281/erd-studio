@@ -183,7 +183,7 @@ it("an undo leaves the new columns of others at their place", async () => {
   const createOne = (name: string) => createColumn({ name, type: "integer" });
   const changes: Operation[] = [
     ...[["a", "b"], ["a", "c"], ["b", ""], ["b", "c"], ["c", ""], ["c", "a"]].map(([column, after]) => ({ op: "update_column", table: "keys", column, after })),
-    ...["", "a", "c"].map((after) => ({ op: "add_column", table: "keys", column: "d", type: "integer", after })),
+    ...["", "a", "b", "c"].map((after) => ({ op: "add_column", table: "keys", column: "d", type: "integer", after })),
     ...["a", "b", "c"].map((column) => ({ op: "delete_column", table: "keys", column })),
   ];
   let count = 0;
@@ -197,11 +197,11 @@ it("an undo leaves the new columns of others at their place", async () => {
         const before = erd.read(name)!.diagram;
         expect(readClaim(await send(name, [change])), name).toBe("saved");
         const after = erd.read(name)!.diagram;
-        await person.edit(name, (now) => ({ ...now, entities: now.entities.map((table) => {
-          const columns = table.columns.toSpliced(x, 0, createOne("x"));
-          return { ...table, columns: y < 0 ? columns : columns.toSpliced(y, 0, createOne("y")) };
-        }) }));
+        const withX = after.entities[0].columns.toSpliced(x, 0, createOne("x"));
+        const columns = y < 0 ? withX : withX.toSpliced(y, 0, createOne("y"));
+        await person.edit(name, (now) => ({ ...now, entities: now.entities.map((table) => ({ ...table, columns })) }));
         const current = erd.read(name)!.diagram;
+        expect(current.entities[0].columns.map(({ id }) => id), `${name}: what somebody has added is stored`).toEqual(columns.map(({ id }) => id));
         const reply = await undo(name);
         const result = erd.read(name)!.diagram;
         const [shown, there] = [result, current].map(({ entities }) => entities[0].columns.map((column) => column.name).join(""));
@@ -210,7 +210,7 @@ it("an undo leaves the new columns of others at their place", async () => {
       }
     }
   }
-  expectAtLeast(250, "undos after somebody has added columns", count);
+  expectAtLeast(300, "undos after somebody has added columns", count);
 });
 
 /** Law: a suggestion is no answer to what somebody has drawn, so it does not stand in the way of a relation that comes back. */

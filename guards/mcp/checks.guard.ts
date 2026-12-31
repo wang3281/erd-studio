@@ -323,6 +323,23 @@ it("keeps an example of an operation that breaks a law alone after one with seve
   expect(examples.list().map((text) => text.split("\n    ").at(-1)).sort()).toEqual(["add_column", "update_table", "update_table+add_column"]);
 });
 
+it("keeps an example of an operation that breaks a law alone only after another edit of somebody", async () => {
+  const change = [{ op: "update_table", table: "users" }, { op: "add_column", table: "users" }] as Operation[];
+  const run = async (_start: StartName, steps: Step[]) => {
+    const changes = steps.flatMap((step) => ("change" in step ? [step.change as Operation[]] : []));
+    const isAlone = steps.some((step) => "seed" in step && step.seed >= 100);
+    const undone = changes.findLast((own) => own.length > 1 || (isAlone && own.some(({ op }) => op === "add_column")));
+    return { problems: undone ? ["undo: loses a table, users"] : [], undone, texts: changes.map((own) => own.map(({ op }) => op).join("+")) };
+  };
+  const examples = new Examples(run);
+  for (const seed of [1, 100]) {
+    const steps: Step[] = [{ change }, { seed }];
+    const { problems, undone } = await run("an empty project", steps);
+    await examples.add("an empty project", steps, problems, undone);
+  }
+  expect(examples.list().map((text) => text.split("\n    ").at(-1)).sort()).toEqual(["add_column", "update_table+add_column"]);
+});
+
 it("finds a claim about a save that is not so", () => {
   const fine = { saves: 1, isMade: true, isThere: true, isDeletedSince: false };
   expect(checkClaim("saved", fine)).toEqual([]);

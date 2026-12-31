@@ -381,7 +381,7 @@ export class Examples {
   private kindsOf = (change: Change = []): string[] => (typeof change === "string" ? ["SQL"] : [...new Set(change.map(({ op }) => op))].sort());
 
   async add(start: StartName, steps: Step[], problems: string[], undone: Change = []): Promise<void> {
-    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(this.seen, law, undone, start, true)) await this.explain(start, steps, law, undone);
+    for (const law of new Set(problems.map(this.lawOf))) if (this.isNew(this.seen, law, undone, JSON.stringify([start, steps]), true)) await this.explain(start, steps, law, undone);
   }
 
   /**
