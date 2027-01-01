@@ -154,6 +154,39 @@ describe("an undo after a change whose answer was lost", () => {
     assert.equal(await readTables("one other"), "start theirs");
   });
 
+  it("knows its own save by all that is in it, and by its version", async () => {
+    const moveCamera = (project: string, x: number) => {
+      const row = database.prepare("SELECT schema_json FROM projects WHERE name = ?").get(project)!;
+      const schema = { ...JSON.parse(row.schema_json as string), viewport: { x, y: 0, zoom: 1 } };
+      database.prepare("UPDATE projects SET schema_json = ?, version = version + 1 WHERE name = ?").run(JSON.stringify(schema), project);
+    };
+    const comment = { op: "update_table", table: "start", comment: "red" };
+    const personComments = (project: string) => person.updateProject(project, (schema) => ({
+      ...schema, entities: schema.entities.map((entity) => (entity.name === "start" ? { ...entity, comment: "red" } : entity)),
+    }));
+    const readComment = async (project: string) => (await person.loadProject(project)).entities[0].comment;
+    // Somebody else has written the same, and moved the camera in the same save or in a later one.
+    await begin("same words, one save");
+    network = [loseRequest];
+    await ai.fail("edit_schema", { project: "same words, one save", operations: [comment] });
+    await personComments("same words, one save");
+    moveCamera("same words, one save", 42);
+    database.prepare("UPDATE projects SET version = version - 1 WHERE name = ?").run("same words, one save");
+    assert.match(await undo("same words, one save"), TAKEN_BACK);
+    assert.equal(await readComment("same words, one save"), "red");
+    assert.equal(await readTables("same words, one save"), "start");
+    for (const lose of [loseRequest, loseAnswer]) {
+      const project = `same words ${lose.name}`;
+      await begin(project);
+      network = [lose];
+      await ai.fail("edit_schema", { project, operations: [comment] });
+      if (lose === loseRequest) await personComments(project);
+      moveCamera(project, 42);
+      for (let time = 0; time < 2; time += 1) assert.match(await undo(project), UNKNOWN);
+      assert.equal(await readComment(project), "red");
+    }
+  });
+
   it("does nothing if nobody can know, and says so each time", async () => {
     await begin("unknown");
     network = [loseAnswer];

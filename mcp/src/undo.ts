@@ -1,4 +1,4 @@
-import { hasEqualValues, isEqual, mergeChanges } from "../../client/src/core/merge/threeWay";
+import { isEqual, mergeChanges } from "../../client/src/core/merge/threeWay";
 import { getColumnPair, isSuggestion } from "../../client/src/core/model/graph";
 import type { Entity, ERDSchema } from "../../client/src/core/model/types";
 import { readStoredSchema } from "../../client/src/core/storage/index";
@@ -155,10 +155,10 @@ export class UndoHistory {
       if (saved) this.#settle(name, step, false);
       return saved;
     }
+    // Stored as it was sent, or refused because one other save came first.
+    const isSame = isEqual(clean(project.schema), clean(pending.sent));
     const next = pending.version === undefined ? undefined : pending.version + 1;
-    if (hasEqualValues(clean(project.schema), clean(pending.sent))) this.#settle(name, step, true, next);
-    // There was one save since, and it was not this one.
-    else if (next !== undefined && version === next) this.#settle(name, step, false);
+    if (version === next && (isSame || next !== undefined)) this.#settle(name, step, isSame, next);
     else {
       pending.isUnknown = true;
       this.#steps.set(name, [step]);
