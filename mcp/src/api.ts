@@ -202,7 +202,7 @@ export class ErdApi {
     const body = await res.json().catch(() => null) as (T & { error?: unknown }) | null;
     if (res.ok && body) return body;
     // Without a text of the server, it can come from a proxy that has sent the request on.
-    const hasReason = typeof body?.error === "string";
+    const hasReason = typeof body?.error === "string" && body.error.trim() !== "";
     const ErrorType = hasReason && res.status >= 400 && res.status < 500 ? RefusedError : Error;
     if (res.status === 403) {
       throw new ErrorType(`The server refused a request from ${this.#origin}. APP_BASE_URL of this MCP server and of the ERD Studio server must be the same.`);

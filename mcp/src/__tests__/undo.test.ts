@@ -88,6 +88,7 @@ describe("an undo after a change whose answer was lost", () => {
     const answers: Record<string, (send: Send) => Promise<Response>> = {
       "cut off": loseAnswer,
       "an error of a proxy": async (send) => { await send(); return new Response("<h1>504</h1>", { status: 504 }); },
+      "a 400 without a reason": async (send) => { await send(); return new Response('{"error":" "}', { status: 400 }); },
       "a 500 with an error text": async (send) => { await send(); return new Response('{"error":"It went wrong"}', { status: 500 }); },
       "not readable": async (send) => { const { headers } = await send(); return new Response('{"ok":tr', { headers }); },
       "no ETag": async (send) => new Response(await (await send()).text()),
