@@ -1,6 +1,10 @@
 import { normalizeSingleLineText } from "../generator/ddl";
 import type { Entity } from "./types";
 
+/**
+ * Names and comments of a project come from anywhere. In an answer they must not
+ * look like a line of their own, or hold characters that a person cannot see.
+ */
 export function oneLine(text: string): string {
   return normalizeSingleLineText(text).replace(/\p{DI}/gu, "").trim();
 }
@@ -24,6 +28,11 @@ export function matchShownName<T extends { name: string }>(
   return wanted ? items.filter((item) => shown(given(item)).toLowerCase() === lowerShown) : [];
 }
 
+/**
+ * Tables from different database schemas can have the same name. In a link and
+ * for the MCP server the second `users` is `users~2`, counted in schema order,
+ * or has a higher number if another table is really called `users~2`.
+ */
 export function createTableNaming(entities: readonly Entity[]) {
   const byName = new Map<string, Entity[]>();
   for (const entity of entities) {
