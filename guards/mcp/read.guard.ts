@@ -6,7 +6,7 @@ import { compare, startMySQL, startPostgres } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import {
-  createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, readAlternatives, readDescription, readExport,
+  createColumn, createDiagram, createEntity, createRelation, ErdServer, inputOf, isArgumentError, readAlternatives, readDescription, readExport,
   readJoin, readLines, readLink, readProjects, readSearch, selectedByLink, type AI, type Diagram, type Reply, type ToolName,
 } from "../product/mcp";
 import { TEXTS as SQL_TEXTS } from "../sql/texts";
@@ -201,33 +201,67 @@ it("read shows the columns and both ends of every relation in the chosen tables"
   expectAtLeast(45, "tables with their relations", seen);
 });
 
+/** Names of one project that read the same on a line, or where one reads like the number of another. */
+const LOOKALIKES = [
+  ["a", " a"], ["a", " a~1"], ["a", "a", " a~2"], [" padded ", "padded"], ["x\ny", "x y"], ["a\u200b", "a", "A"], [" a", "a ", "a\u200b", "a\u0001"],
+];
+
+/** Law: what is deleted by the name that an answer shows is the table or the column that it shows, and nothing else. */
+it("deletes what has the shown name, also if another name looks like it", async () => {
+  const project = "lookalikes";
+  let count = 0;
+  for (const group of LOOKALIKES) {
+    const numbered = tableTitles(group.map((name) => ({ name })));
+    const names = [...new Set(group)];
+    const draw = () => createDiagram(project, [...group.map((name, i) => createEntity({ name, columns: [column("mark" + i)] })), createEntity({ name: "columns", columns: names.map(column) })]);
+    for (let at = 0; at < group.length + names.length; at++) {
+      const diagram = draw();
+      erd.write(diagram);
+      const shown = readDescription(await ai.call("read_schema", { project }), [...numbered, "columns", ...numbered.map((_, i) => "mark" + i)]);
+      const isTable = at < group.length;
+      const owner = shown.tables.at(-1)!;
+      const name = isTable ? shown.tables[at].name : owner.columns[at - group.length].name;
+      const input = inputOf(name, isTable ? numbered : names);
+      const wanted = structuredClone(diagram.entities).filter((_, i) => !isTable || i !== at);
+      if (!isTable) wanted.at(-1)!.columns.splice(at - group.length, 1);
+      const label = `${JSON.stringify(group)}: ${JSON.stringify(name)}`;
+      // edit_schema takes no line breaks and control characters.
+      const isRefused = /\p{Cc}/u.test(input);
+      const how = isTable && at % 2 === 0
+        ? await ai.call("import_sql", { project, sql: "CREATE TABLE other (id int)", delete_tables: [input] })
+        : await ai.call("edit_schema", { project, operations: [isTable ? { op: "delete_table", table: input } : { op: "delete_column", table: "columns", column: input }] });
+      const isImport = how.tool === "import_sql";
+      if (isRefused && !isImport) expect(how.isError, label).toBe(true);
+      else expect(how.isError, `${label}: ${how.text}`).toBeFalsy();
+      const left = erd.read(project)!.diagram.entities.filter((table) => table.name !== "other").map((table) => [table.name, table.columns.map((own) => own.name)]);
+      expect(left, label).toEqual((isRefused && !isImport ? diagram.entities : wanted).map((table) => [table.name, table.columns.map((own) => own.name)]));
+      count++;
+    }
+  }
+  expectAtLeast(30, "deletions by a shown name", count);
+  erd.write(createDiagram(project, [" a", "a ", "a\u200b"].map((name) => createEntity({ name }))));
+  const refusal = await ai.call("read_schema", { project, tables: ["a"] });
+  expect(refusal.isError).toBe(true);
+  expect(readAlternatives(refusal)).toEqual([" a", "a ", "a\u200b"]);
+});
+
 /** Law: A displayed name and its link identify the very same table. */
 it("read names lead back to the same table in the tool and in the app", async () => {
   const project = "판매 books";
   const faults = new Set<string>();
   let opened = 0;
   const names = [...new Set(['say "hi"', "x".repeat(256), "x".repeat(257), ...NAMES.filter(n => n.trim())])];
-  const groups = [["twins", "twins", "twins"], ["a", "a", "a~2"], [" a", "a ", "a\u200b", "a\u0001"], ...range(Math.ceil(names.length / 10), i => names.slice(i * 10, i * 10 + 10))];
+  const groups = [["twins", "twins", "twins"], ["a", "a", "a~2"], ...LOOKALIKES, ...range(Math.ceil(names.length / 10), i => names.slice(i * 10, i * 10 + 10))];
   for (const group of groups) {
     const diagram = createDiagram(project, group.map((name, i) => createEntity({ name, domain: "Books", columns: [column("mark" + i)] })));
     erd.write(diagram);
     const all = readDescription(await ai.call("read_schema", { project }), group);
     expect(all.tables).toHaveLength(group.length);
     expect(sorted(all.tables.flatMap(t => t.columns.map(c => c.name)))).toEqual(sorted(group.map((_, i) => "mark" + i)));
-    const titles = tableTitles(diagram.entities);
     for (const table of all.tables) {
       const mark = table.columns[0].name;
       const original = diagram.entities.find(t => t.columns[0].name === mark)!;
-      let reply = await ai.call("read_schema", { project, tables: [table.name] });
-      if (reply.isError) {
-        lines(reply);
-        const alike = all.tables.filter((other) => other.name.normalize() === table.name.normalize());
-        const titleOf = (column: string) => titles[diagram.entities.findIndex(t => t.columns[0].name === column)];
-        const alternatives = readAlternatives(reply);
-        expect(alike.length).toBeGreaterThan(1);
-        expect(sorted(alternatives)).toEqual(sorted(alike.map(t => titleOf(t.columns[0].name))));
-        reply = await ai.call("read_schema", { project, tables: [titleOf(mark)] });
-      }
+      const reply = await ai.call("read_schema", { project, tables: [inputOf(table.name, group)] });
       const note = (what: string) => {
         const name = original.name;
         const show = (value: string) => value.length > 128 ? `${value.length} characters ending in ${value.slice(-3)}` :

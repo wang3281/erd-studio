@@ -1,5 +1,5 @@
 import type { Entity, ERDSchema } from "../core/model/types";
-import { createTableNaming } from "../core/model/tableNaming";
+import { createTableNaming, matchColumns } from "../core/model/tableNaming";
 import type { Domain } from "../core/model/domains";
 import { mergeSharedView, type SharedView } from "../core/share/viewUrl";
 import type { AppState, Selection, ViewState } from "../state/types";
@@ -113,8 +113,12 @@ export function applySharedView(
   const findRelation = ([sourceTable, sourceColumn, targetTable, targetColumn]: NonNullable<SharedView["relation"]>) => {
     const source = find(sourceTable);
     const target = find(targetTable);
-    const isColumn = (entity: Entity | undefined, id: string, name: string) =>
-      entity?.columns.find((column) => column.id === id)?.name === name;
+    const isColumn = (entity: Entity | undefined, id: string, name: string) => {
+      if (!entity) return false;
+      if (entity.columns.find((column) => column.id === id)?.name === name) return true;
+      const alike = matchColumns(entity.columns, name);
+      return alike.length === 1 && alike[0].id === id;
+    };
     return relations.find((relation) =>
       relation.sourceEntityId === source?.id && isColumn(source, relation.sourceColumnId, sourceColumn) &&
       relation.targetEntityId === target?.id && isColumn(target, relation.targetColumnId, targetColumn));

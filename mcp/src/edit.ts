@@ -6,11 +6,11 @@ import { MAX_DOMAIN_LENGTH } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation } from "../../client/src/core/model/factory";
 import { getColumnPair, getRelationFlow, isGuess, isSuggestion, type RelationFlow } from "../../client/src/core/model/graph";
 import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
-import { createTableNaming, matchShownName } from "../../client/src/core/model/tableNaming";
+import { createTableNaming, matchColumns } from "../../client/src/core/model/tableNaming";
 import {
   REFERENTIAL_ACTIONS, type Column, type Entity, type ERDSchema, type Relation,
 } from "../../client/src/core/model/types";
-import { createRelationNaming, suggestNames, uniqueMatch } from "./names";
+import { createRelationNaming, createTableTitles, suggestNames, toColumnTitle, uniqueMatch } from "./names";
 import { placeNewTables } from "./placement";
 import { oneLine } from "./text";
 
@@ -104,17 +104,17 @@ function checkFields(operation: Operation): void {
 export function findTable(schema: ERDSchema, tableName: string, naming = createTableNaming(schema.entities)): Entity {
   const table = uniqueMatch(naming.matches(tableName), ({ id }) => naming.nameOf(id)!);
   if (!table) {
-    const names = schema.entities.map((entity) => entity.name);
+    const titleOf = createTableTitles(schema.entities, naming);
+    const names = schema.entities.map(({ id }) => titleOf(id));
     throw new Error(`there is no table "${oneLine(tableName)}". ${suggestNames(tableName, names, "search_schema finds tables.")}`);
   }
   return table;
 }
 
 function findColumn(table: Entity, columnName: string): Column {
-  const column = table.columns.find((candidate) => candidate.name === columnName)
-    ?? uniqueMatch(matchShownName(table.columns, columnName), (item) => item.name);
+  const column = uniqueMatch(matchColumns(table.columns, columnName), (item) => item.name);
   if (!column) {
-    const names = table.columns.map((candidate) => candidate.name);
+    const names = table.columns.map((candidate) => toColumnTitle(candidate.name, table));
     throw new Error(`"${table.name}" has no column "${oneLine(columnName)}". ${suggestNames(columnName, names, "read_schema shows its columns.")}`);
   }
   return column;
@@ -159,7 +159,10 @@ function getKeyIds(columns: readonly Column[], changed?: Column, isInKey?: boole
 
 function moveColumn(columns: readonly Column[], column: Column, after: string, table: Entity): Column[] {
   const others = columns.filter(({ id }) => id !== column.id);
-  const index = after === "" ? 0 : others.indexOf(findColumn({ ...table, columns: others }, after)) + 1;
+  // Without the column itself, its name could lead to another one that looks like it.
+  const previous = after === "" ? undefined : findColumn(table, after);
+  if (previous?.id === column.id) throw new Error(`"${previous.name}" cannot come after itself`);
+  const index = previous ? others.findIndex(({ id }) => id === previous.id) + 1 : 0;
   return [...others.slice(0, index), column, ...others.slice(index)];
 }
 

@@ -5,7 +5,7 @@ import { getPrimaryKeyColumns } from "../../client/src/core/model/keys";
 import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { Column, Entity, ERDSchema, Relation } from "../../client/src/core/model/types";
 import { findTable } from "./edit";
-import { suggestNames } from "./names";
+import { createTableTitles, suggestNames, toColumnTitle } from "./names";
 import { countOf, listUpTo, oneLine, takeUpTo } from "./text";
 
 /** About 10,000 tokens. Claude Code, for one, refuses answers of more than 25,000. */
@@ -29,12 +29,12 @@ export class SchemaDescription {
   constructor(schema: ERDSchema) {
     this.#schema = schema;
     this.#naming = createTableNaming(schema.entities);
-    const { nameOf } = this.#naming;
-    this.#tableNames = new Map(schema.entities.map(({ id }) => [id, oneLine(nameOf(id)!)]));
+    const titleOf = createTableTitles(schema.entities, this.#naming);
+    this.#tableNames = new Map(schema.entities.map(({ id }) => [id, titleOf(id)]));
     this.#domains = resolveDomains(schema.entities);
     this.#groups = groupByDomain(schema.entities, this.#domains);
     const columnNames = new Map(schema.entities.flatMap((entity) =>
-      entity.columns.map((column) => [JSON.stringify([entity.id, column.id]), oneLine(column.name)] as const)));
+      entity.columns.map((column) => [JSON.stringify([entity.id, column.id]), toColumnTitle(column.name, entity)] as const)));
     const add = (map: Map<string, string[]>, key: string, item: string) => {
       const list = map.get(key);
       if (list) list.push(item);
@@ -141,7 +141,7 @@ export class SchemaDescription {
     const references = this.#references.get(JSON.stringify([table.id, column.id])) ?? [];
     const key = getPrimaryKeyColumns(table.columns);
     return [
-      oneLine(column.name),
+      toColumnTitle(column.name, table),
       oneLine(column.type),
       ...(column.isPrimaryKey ? [key.length > 1 ? `PK(${key.indexOf(column) + 1} of ${key.length})` : "PK"] : []),
       ...(column.nullable || column.isPrimaryKey ? [] : ["NOT NULL"]),

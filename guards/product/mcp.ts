@@ -689,7 +689,7 @@ const COLUMN_REST = new RegExp("^(?<type>.*?)(?<key> PK(?:\\((?<place>\\d+) of \
 const startOf = (line: string, names: readonly string[]) => names.filter((name) => line.startsWith(`${name} `)).sort((a, b) => b.length - a.length)[0] as string | undefined;
 
 function readColumn(line: string, names: readonly string[]): ShownColumn {
-  const name = startOf(line, names) ?? line.split(" ")[0];
+  const name = startOf(line, names) ?? /^"(?:[^"\\]|\\.)*"(?= )/.exec(line)?.[0] ?? line.split(" ")[0];
   const found = COLUMN_REST.exec(line.slice(name.length + 1))?.groups ?? refuse("a column", line);
   const references = [...found.references.matchAll(new RegExp(REFERENCE, "g"))].map(([text]) => {
     const [, to, details] = /^-> (.*) \((.*?)\)$/.exec(text)!;
@@ -700,6 +700,11 @@ function readColumn(line: string, names: readonly string[]): ShownColumn {
     name, type: found.type, keyPlace: found.key ? Number(found.place ?? 1) : undefined, isRequired: !!(found.required ?? found.key), isUnique: !!found.unique,
     isCounter: !!found.counter, defaultValue: found.value, isLooseKey: !!found.loose, references, comment: found.comment, text: line,
   };
+}
+
+/** What to send for a name as `read_schema` shows it. In quotes it is a JSON string, unless the quotes belong to one of `names`. */
+export function inputOf(shown: string, names: readonly string[]): string {
+  return !names.includes(shown) && /^"(?:[^"\\]|\\.)*"$/.test(shown) ? JSON.parse(shown) as string : shown;
 }
 
 export function readAlternatives(reply: Reply): string[] {

@@ -3,6 +3,7 @@ import { it } from "node:test";
 import { createColumn, createEntity, createRelation, createSchema } from "../../../client/src/core/model/factory";
 import { applyOperations, findTable, operationSchema } from "../edit";
 import { mergeSql, parseSql } from "../importSql";
+import { SchemaDescription } from "../describe";
 import { describeJoinPath } from "../joinPath";
 
 const schema = (...names: string[]) => ({ ...createSchema({ name: "test" }), entities: names.map(name => createEntity({ name })) });
@@ -58,4 +59,33 @@ it("indexes columns once even for manual one-to-one keys", () => {
   }
   assert.match(describeJoinPath(project, "child", "parent")[0], /child.id = parent.id/);
   assert.equal(visits, 2);
+});
+
+it("shows a name exactly where the plain one leads to another table or column", () => {
+  const groups = [["a", " a~1"], ["a", " a"], ["a", "a", " a~2"], [" a", "a "], ["x\ny", "x y"], [" alone "], ["a", '"a"', "\u200b"]];
+  for (const names of groups) {
+    const project = schema(...names);
+    project.entities[0].columns = [...new Set(names)].map((name) => createColumn({ name, type: "int" }));
+    const text = new SchemaDescription(project).describeTables(project.entities);
+    const read = (shown: string) => (names.includes(shown) || !shown.startsWith('"') ? shown : JSON.parse(shown) as string);
+    const titles = [...text.matchAll(/^## (.*) \[/gm)].map(([, shown]) => read(shown));
+    assert.deepEqual(titles.map((name) => findTable(project, name)), project.entities, text);
+    const columns = [...text.matchAll(/^- (.*) int$/gm)].map(([, shown]) => read(shown));
+    for (const [index, column] of columns.entries()) {
+      const [table] = applyOperations(project, [{ op: "delete_column", table: names[0], column }]).schema.entities;
+      assert.deepEqual(table.columns, project.entities[0].columns.filter((_, at) => at !== index), text);
+    }
+  }
+  assert.match(new SchemaDescription(schema(" alone ")).describeAll(), /^## alone \[/);
+  assert.throws(() => mergeSql(schema("a", " a"), parseSql("CREATE TABLE b (id int)"), ["c"]), /They are: a, " a"\./);
+  assert.throws(() => findTable(schema("users", "users"), "user"), /Similar names: users, users~2\./);
+});
+
+it("looks for the column to come after in the whole table", () => {
+  const project = schema("t");
+  project.entities[0].columns = ["a", "b", " a"].map((name) => createColumn({ name, type: "int" }));
+  const move = (column: string, after: string) => applyOperations(project, [{ op: "update_column", table: "t", column, after }]).schema.entities[0].columns.map(({ name }) => name);
+  assert.throws(() => move("a", "a"), /"a" cannot come after itself/);
+  assert.deepEqual(move("b", "a"), ["a", "b", " a"]);
+  assert.deepEqual(move("a", " a"), ["b", " a", "a"]);
 });

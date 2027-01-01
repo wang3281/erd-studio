@@ -346,10 +346,8 @@ export function checkChanges(reply: Reply, before: Diagram, after: Diagram, oper
   };
   const near = new Set(moved.flatMap(({ sourceEntityId, targetEntityId }) => [sourceEntityId, targetEntityId]));
   expectNames("new", said.added, after.entities.filter(({ id: own }) => !old.has(own)).map(({ id: own }) => titles.get(own)!));
-  // The names count from the first table of a name, so they can change within a call.
-  const named = operations.flatMap(({ op, table: own }) => (op === "delete_table" ? own! : []));
-  const deleted = before.entities.filter(({ id: own }) => !now.has(own)).map(({ id: own, name }) => (named.includes(oldTitles.get(own)!) || !named.includes(name) ? oldTitles.get(own)! : name));
-  expectNames("deleted", said.deleted, deleted);
+  // The names count from the first table of a name, so they can change within a call. What counts are those from before it.
+  expectNames("deleted", said.deleted, before.entities.filter(({ id: own }) => !now.has(own)).map(({ id: own }) => oldTitles.get(own)!));
   const changed = after.entities.filter(isChanged).map(({ id: own }) => titles.get(own)!);
   expectNames("changed", said.changed, changed, [...new Set([...changed, ...[...near].flatMap((own) => (old.has(own) ? titles.get(own) ?? [] : []))])]);
   // A list that is cut off holds the tables that have changed themselves and are not named. What room is left is for the relations.
