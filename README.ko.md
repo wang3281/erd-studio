@@ -82,7 +82,7 @@ https://erd.example.com/?project=shop&domain=order&focus=orders&depth=1&zoom=85
 | `inferred` | `1`이면 추론된 관계도 표시 |
 | `sample` | `ecommerce`이면 프로젝트 대신 내장 샘플을 엽니다. |
 
-이름이 같은 테이블이 둘이면 두 번째는 `users~2`로 적습니다.
+이름이 같은 테이블이 둘이면 두 번째는 `users~2`로 적고, 이미 쓰인 번호라면 더 큰 번호를 씁니다.
 
 링크에는 테이블 이름이 들어 있습니다. 팀 밖에 올릴 때는 스키마와 똑같이 취급하세요.
 

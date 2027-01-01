@@ -141,3 +141,12 @@ describe("sharing a view", () => {
       .toEqual({ type: "entity", entityId: literal.id });
   });
 });
+
+it("preserves exact names in links and leaves ambiguous focus unset", () => {
+  const entities = [" a ", "a", " b", "b "].map((name) => createEntity({ name }));
+  const shared = parseSharedView("?focus=+a+&path=+a+,a&hide=+b&relation=+a+,+id,a,id+");
+  expect(shared).toMatchObject({ path: { from: " a ", to: "a" }, hide: [" b"], relation: [" a ", " id", "a", "id "] });
+  const select = (focus?: string) => applySharedView({ focus }, { entities, relations: [] }, new Map()).selection;
+  expect(select(shared.focus)).toEqual({ type: "entity", entityId: entities[0].id });
+  expect(select("b")).toEqual({ type: "none" });
+});

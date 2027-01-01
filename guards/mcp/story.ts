@@ -1,6 +1,6 @@
 import { createRandom } from "../lib/random";
 import { boxOf, readChanges, readClaim, readDescription, type AI, type Diagram, type ErdServer, type Names, type Reply, type Table } from "../product/mcp";
-import { DEFAULTS, Ledger, missingFrom, type NewColumn, type Operation, type OwnColumn, type OwnRelation, type OwnTable } from "./ledger";
+import { DEFAULTS, Ledger, missingFrom, tableTitles, type NewColumn, type Operation, type OwnColumn, type OwnRelation, type OwnTable } from "./ledger";
 
 export type Random = ReturnType<typeof createRandom>;
 
@@ -304,12 +304,7 @@ export function checkPlaces(before: Diagram, after: Diagram, isArranged: boolean
 
 /** The names that the tools give to the tables of a project. */
 function titlesOf({ entities }: Diagram): Map<string, string> {
-  const counts = new Map<string, number>();
-  return new Map(entities.map((own) => {
-    const count = (counts.get(own.name) ?? 0) + 1;
-    counts.set(own.name, count);
-    return [own.id, count > 1 ? `${own.name}~${count}` : own.name];
-  }));
+  return new Map(tableTitles(entities).map((title, i) => [entities[i].id, title]));
 }
 
 /** Whether so many tables can hold an end of each relation. With many it can say yes where the right answer is no, because to find that out takes too long. */

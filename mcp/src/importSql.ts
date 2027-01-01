@@ -12,6 +12,7 @@ import { createTableNaming } from "../../client/src/core/model/tableNaming";
 import type { Column, Entity, ERDSchema, ParseError } from "../../client/src/core/model/types";
 import { previewDDL, type DDLPreview } from "../../client/src/core/parser/preview";
 import { readSQLFile } from "../../client/src/core/parser/sqlFile";
+import { uniqueMatch } from "./names";
 import { listUpTo, oneLine } from "./text";
 
 const SQL_FILE_TYPES = [".sql", ".ddl"];
@@ -25,7 +26,7 @@ export async function readSql({ sql, file }: { sql?: string; file?: string }): P
   if (!SQL_FILE_TYPES.includes(extname(file).toLowerCase())) throw new Error(`file must end in ${SQL_FILE_TYPES.join(" or ")}.`);
   const info = await stat(file).catch(() => null);
   // A pipe or a device could keep this server waiting for ever.
-  if (!info?.isFile()) throw new Error(`${file} could not be read, or is no file.`);
+  if (!info?.isFile()) throw new Error(`${oneLine(file)} could not be read, or is no file.`);
   const { sql: text, problem } = await readSQLFile({
     name: basename(file),
     // Looked at first, because a dump with data can be larger than the memory.
@@ -89,9 +90,9 @@ export function mergeSql(current: ERDSchema, parsed: DDLPreview, tablesToDelete:
   const naming = createTableNaming(current.entities);
   const nameOf = ({ id }: { id: string }) => naming.nameOf(id)!;
   const removeEntityIds = tablesToDelete.map((name) => {
-    const table = naming.find(name);
+    const table = uniqueMatch(naming.matches(name), nameOf);
     if (!table || !diff.leftOut.some(({ id }) => id === table.id)) {
-      throw new Error(`Nothing was saved. delete_tables takes only tables that the project has and this SQL leaves out. "${name}" is none of them. They are: ${listUpTo(diff.leftOut.map(nameOf)) || "none"}. edit_schema can delete any table.`);
+      throw new Error(`Nothing was saved. delete_tables takes only tables that the project has and this SQL leaves out. "${oneLine(name)}" is none of them. They are: ${listUpTo(diff.leftOut.map(nameOf)) || "none"}. edit_schema can delete any table.`);
     }
     return table.id;
   });

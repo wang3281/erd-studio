@@ -17,6 +17,7 @@ const quoted = (text: string | undefined) => (text ? ` "${oneLine(text)}"` : "")
 /** The project as text that takes few tokens and still says everything an SQL file does. */
 export class SchemaDescription {
   readonly #schema: ERDSchema;
+  readonly #naming: ReturnType<typeof createTableNaming>;
   readonly #tableNames: ReadonlyMap<string, string>;
   readonly #domains: ReadonlyMap<string, Domain>;
   readonly #groups: DomainGroup[];
@@ -27,7 +28,8 @@ export class SchemaDescription {
 
   constructor(schema: ERDSchema) {
     this.#schema = schema;
-    const { nameOf } = createTableNaming(schema.entities);
+    this.#naming = createTableNaming(schema.entities);
+    const { nameOf } = this.#naming;
     this.#tableNames = new Map(schema.entities.map(({ id }) => [id, oneLine(nameOf(id)!)]));
     this.#domains = resolveDomains(schema.entities);
     this.#groups = groupByDomain(schema.entities, this.#domains);
@@ -49,17 +51,21 @@ export class SchemaDescription {
     }
   }
 
+  resolveName(name: string): string {
+    return this.#naming.nameOf(findTable(this.#schema, name, this.#naming).id)!;
+  }
+
   /** The tables with these names and those near them, or the ones of a domain. */
   select({ tables, domain, depth = 0 }: { tables?: readonly string[]; domain?: string; depth?: number }): Entity[] {
     const ids = new Set<string>();
     for (const name of tables ?? []) {
-      const table = findTable(this.#schema, name);
+      const table = findTable(this.#schema, name, this.#naming);
       getNeighborhood(this.#schema, table.id, depth).entityIds.forEach((id) => ids.add(id));
     }
     if (domain !== undefined) {
       const wanted = domain.trim().toLowerCase();
       const group = this.#groups.find(({ domain: { key, label } }) => key.toLowerCase() === wanted || label.toLowerCase() === wanted);
-      if (!group) throw new Error(`There is no domain "${domain}". ${suggestNames(domain, this.#groups.map(({ domain: { label } }) => label), "read_schema without a choice shows all.")}`);
+      if (!group) throw new Error(`There is no domain "${oneLine(domain)}". ${suggestNames(domain, this.#groups.map(({ domain: { label } }) => label), "read_schema without a choice shows all.")}`);
       group.entities.forEach(({ id }) => ids.add(id));
     }
     return this.#schema.entities.filter(({ id }) => ids.has(id));
@@ -114,7 +120,7 @@ export class SchemaDescription {
         ...columns.map((column) => `${name}.${this.#describeColumn(table, column)}`),
       ];
     });
-    if (found.length === 0) return `Nothing contains "${query}".`;
+    if (found.length === 0) return `Nothing contains "${oneLine(query)}".`;
     const shown = takeUpTo(found, MAX_LENGTH);
     const title = shown.length < found.length
       ? `${found.length} found. These are the first ${shown.length}. Add a word, such as a part of the table name, to see the others:`

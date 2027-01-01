@@ -1,1 +1,1 @@
-chain: joining the ends takes more than eight times as long for 2000 tables as for 500
+

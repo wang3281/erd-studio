@@ -50,3 +50,18 @@ export function suggestNames(name: string, known: readonly string[], more: strin
   if (similar.length > 0) return `Similar names: ${similar.join(", ")}.`;
   return known.length <= MAX_LISTED ? `Known names: ${known.map(oneLine).join(", ")}.` : more;
 }
+
+/** JSON also permits invisible characters and short escapes such as \n. */
+function exactName(name: string): string {
+  return '"' + Array.from(name, (char) => {
+    if (!/[\p{Cc}\p{DI}\u2028\u2029]/u.test(char)) return JSON.stringify(char).slice(1, -1);
+    return char.split("").map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+  }).join("") + '"';
+}
+
+export function uniqueMatch<T>(matches: T[], nameOf: (item: T) => string): T | undefined {
+  if (matches.length > 1) {
+    throw new Error("Several names look alike. Use one of these exact names: " + matches.map(nameOf).map(exactName).join(", "));
+  }
+  return matches[0];
+}

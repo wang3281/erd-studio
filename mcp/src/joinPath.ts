@@ -12,43 +12,59 @@ const MAX_OTHER_PATHS = 4;
 
 /** How to join two tables using the fewest relations, as SQL and with what one has to know about it. */
 export function describeJoinPath(schema: ERDSchema, from: string, to: string): string[] {
-  const [start, end] = [findTable(schema, from), findTable(schema, to)];
+  const naming = createTableNaming(schema.entities);
+  const [start, end] = [findTable(schema, from, naming), findTable(schema, to, naming)];
   const listPaths = (showInferredRelations: boolean) => listJoinPaths(schema, start.id, end.id, MAX_SCANNED_PATHS, { showInferredRelations });
   const confirmed = listPaths(false);
   const paths = confirmed.length > 0 ? confirmed : listPaths(true);
   if (paths.length === 0) return [`No relations connect ${oneLine(start.name)} and ${oneLine(end.name)}.`];
 
-  const { nameOf } = createTableNaming(schema.entities);
+  const { nameOf } = naming;
   const tables = new Map(schema.entities.map((entity) => [entity.id, entity]));
+  const columns = new Map(schema.entities.map((table) => [table.id, new Map(table.columns.map((column) => [column.id, column]))]));
   // The names are data. In quotes they stay names, whatever is in them.
   const toTable = (id: string) => quoteIdentifier(tables.get(id)!, "postgresql");
   const toColumn = (tableId: string, columnId: string) =>
-    `${toTable(tableId)}.${quoteIdentifier(tables.get(tableId)!.columns.find(({ id }) => id === columnId)!, "postgresql")}`;
+    `${toTable(tableId)}.${quoteIdentifier(columns.get(tableId)!.get(columnId)!, "postgresql")}`;
   /** Two tables of the same name cannot be told apart in SQL. */
-  const toRemark = (id: string) => (nameOf(id) === tables.get(id)!.name ? "" : ` -- ${oneLine(nameOf(id)!)}`);
+  const duplicate = (id: string) => nameOf(id) === tables.get(id)!.name ? "" : oneLine(nameOf(id)!);
+  const toRemark = (id: string) => {
+    const name = duplicate(id);
+    return name ? ` -- ${name}` : "";
+  };
 
   const keys = schema.relations
     .filter(({ cardinality }) => cardinality !== "N:M")
-    .map((relation) => ({ ...getRelationFlow(relation, schema), isSuggested: isSuggestion(relation) }));
+    .map((relation) => ({ ...getRelationFlow(relation, schema, columns), isSuggested: isSuggestion(relation) }));
   // Suggestions only count where nothing else leads on.
-  const choices = [keys.filter(({ isSuggested }) => !isSuggested), keys];
-  const listBetween = (choice: typeof keys, a: string, b: string) => choice.filter(({ childEntityId, parentEntityId }) =>
-    (childEntityId === a && parentEntityId === b) || (childEntityId === b && parentEntityId === a));
+  const pair = (a: string, b: string) => JSON.stringify(a < b ? [a, b] : [b, a]);
+  const index = (flows: typeof keys) => {
+    const between = new Map<string, typeof keys>();
+    const children = new Map<string, Set<string>>();
+    for (const flow of flows) {
+      const { childEntityId: child, parentEntityId: parent } = flow;
+      const key = pair(child, parent);
+      if (!between.has(key)) between.set(key, []);
+      between.get(key)!.push(flow);
+      if (!children.has(parent)) children.set(parent, new Set());
+      children.get(parent)!.add(child);
+    }
+    return { between, children };
+  };
+  const choices = [index(keys.filter(({ isSuggested }) => !isSuggested)), index(keys)];
 
   // An N:M line is a step of the path, but in SQL it takes the table that refers to both ends.
   const addJoinTables = (path: string[]) => {
     const order = [start.id];
-    const findJoinTable = (choice: typeof keys, a: string, b: string) => {
-      const listChildren = (id: string) => choice.filter(({ parentEntityId }) => parentEntityId === id).map(({ childEntityId }) => childEntityId);
-      const children = new Set(listChildren(a));
-      return listChildren(b).find((id) => children.has(id) && !path.includes(id) && !order.includes(id));
-    };
+    const used = new Set(path);
     for (const tableId of path.slice(1)) {
       const previousId = order.at(-1)!;
-      for (const choice of choices) {
-        if (listBetween(choice, previousId, tableId).length > 0) break;
-        const joinTable = findJoinTable(choice, previousId, tableId);
+      for (const { between, children } of choices) {
+        if (between.has(pair(previousId, tableId))) break;
+        const previousChildren = children.get(previousId);
+        const joinTable = [...(children.get(tableId) ?? [])].find((id) => previousChildren?.has(id) && !used.has(id));
         if (!joinTable) continue;
+        used.add(joinTable);
         order.push(joinTable);
         break;
       }
@@ -62,12 +78,14 @@ export function describeJoinPath(schema: ERDSchema, from: string, to: string): s
     let hasMissingCondition = false;
     let isUncertain = confirmed.length === 0;
     const toJoin = (tableId: string, index: number) => {
-      const between = choices.map((choice) => listBetween(choice, order[index], tableId)).find((list) => list.length > 0) ?? [];
+      const key = pair(order[index], tableId);
+      const between = choices[0].between.get(key) ?? choices[1].between.get(key) ?? [];
       const [condition, ...others] = new Set(between
         .map((flow) => `${toColumn(flow.childEntityId, flow.childColumnId)} = ${toColumn(flow.parentEntityId, flow.parentColumnId)}`));
       if (!condition) {
         hasMissingCondition = true;
-        return `JOIN ${toTable(tableId)} -- no condition: N:M needs a join table, and the project has none for it`;
+        const remark = duplicate(tableId);
+        return `JOIN ${toTable(tableId)} -- no condition: N:M needs a join table, and the project has none for it${remark ? ` (${remark})` : ""}`;
       }
       for (const other of others) alternatives.push(`- ${other} instead of ${condition}`);
       isUncertain ||= between.every(({ isSuggested }) => isSuggested);

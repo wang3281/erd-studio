@@ -702,6 +702,11 @@ function readColumn(line: string, names: readonly string[]): ShownColumn {
   };
 }
 
+export function readAlternatives(reply: Reply): string[] {
+  const list = /^Several names look alike\. Use one of these exact names: (.+)$/.exec(reply.text);
+  return list ? JSON.parse("[" + list[1] + "]") : [];
+}
+
 /**
  * `names` are the tables and columns that the guard knows, for names with a space or a quote in them, which do not show
  * where they end. The name of another column ends at its first space, and that of another table where a comment can start.
@@ -826,7 +831,7 @@ export interface JoinAnswer {
 const NAME = /"(?:[^"]|"")*"|[^\s."]+/.source;
 /** PostgreSQL ignores the capitals of a name without quotes. */
 const storedName = (text: string) => (text.startsWith('"') ? text.slice(1, -1).replaceAll('""', '"') : text.toLowerCase());
-const JOIN_LINE = new RegExp(`^JOIN (${NAME})(?: ON (${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})(?: -- (.*))?|( -- no condition: .*))$`);
+const JOIN_LINE = new RegExp(`^JOIN (${NAME})(?: ON (${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})(?: -- (.*))?| -- no condition: N:M needs a join table, and the project has none for it(?: \\((.*)\\))?)$`);
 
 /** The two columns of a condition offered in place of another one. */
 export function readJoinCondition(text: string): NonNullable<JoinBlock["joins"][number]["condition"]> {
@@ -839,8 +844,8 @@ function readJoinBlock(sql: string, saysAll: boolean): JoinBlock {
   const [, table, remark] = new RegExp(`^FROM (${NAME})(?: -- (.*))?$`).exec(first) ?? refuse("the start of a join", first);
   const isNote = (line: string) => /^-- Uses suggested relations that nobody confirmed/.test(line);
   const joins = lines.filter((line) => !isNote(line)).map((line) => {
-    const [, name, a, b, c, d, joinRemark] = JOIN_LINE.exec(line) ?? refuse("a join", line);
-    if (a === undefined) return { table: storedName(name) };
+    const [, name, a, b, c, d, joinRemark, missingRemark] = JOIN_LINE.exec(line) ?? refuse("a join", line);
+    if (a === undefined) return { table: storedName(name), remark: missingRemark };
     const [left, right] = [[a, b], [c, d]].map((pair) => pair.map(storedName) as [string, string]);
     return { table: storedName(name), remark: joinRemark, condition: { left, right } };
   });

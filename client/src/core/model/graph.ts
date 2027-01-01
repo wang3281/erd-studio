@@ -1,4 +1,4 @@
-import type { Entity, ERDSchema, Relation } from "./types";
+import type { Column, Entity, ERDSchema, Relation } from "./types";
 
 /**
  * Direction and reachability over relations.
@@ -74,7 +74,11 @@ export function getTablesById(entities: readonly Entity[]): ReadonlyMap<string, 
   return byId;
 }
 
-export function getRelationFlow(relation: Relation, schema?: GraphSchema): RelationFlow {
+export function getRelationFlow(
+  relation: Relation,
+  schema?: GraphSchema,
+  columns?: ReadonlyMap<string, ReadonlyMap<string, Column>>,
+): RelationFlow {
   const asSourceParent: Omit<RelationFlow, "label"> = {
     parentEntityId: relation.sourceEntityId,
     parentColumnId: relation.sourceColumnId,
@@ -100,9 +104,10 @@ export function getRelationFlow(relation: Relation, schema?: GraphSchema): Relat
       // can go either way, so look at which column is the FK. Without that mark,
       // the end that is a primary key is the one referred to.
       if (relation.source !== "manual") return { ...asTargetParent, label: "1 : 1" };
-      const tables = schema && getTablesById(schema.entities);
-      const column = (entityId: string, columnId: string) => tables?.get(entityId)?.columns
-        .find((candidate) => candidate.id === columnId);
+      const tables = !columns && schema ? getTablesById(schema.entities) : undefined;
+      const column = (entityId: string, columnId: string) => columns
+        ? columns.get(entityId)?.get(columnId)
+        : tables?.get(entityId)?.columns.find((candidate) => candidate.id === columnId);
       const target = column(relation.targetEntityId, relation.targetColumnId);
       const source = column(relation.sourceEntityId, relation.sourceColumnId);
       const sourceIsParent = Boolean(target?.isForeignKey) !== Boolean(source?.isForeignKey)
@@ -231,9 +236,10 @@ export function findJoinPath(
   for (let id = toId; id !== fromId;) {
     const step = cameFrom.get(id)!;
     relationIds.add(step.relationId);
-    order.unshift(step.previousId);
+    order.push(step.previousId);
     id = step.previousId;
   }
+  order.reverse();
   return { order, entityIds: new Set(order), relationIds };
 }
 
@@ -248,7 +254,8 @@ export function listJoinPaths(
   limit: number,
   { showInferredRelations = true }: RelationVisibility = {},
 ): string[][] {
-  if (limit <= 0) return [];
+  limit = Math.trunc(limit);
+  if (!(limit > 0)) return [];
   const known = new Set(schema.entities.map((entity) => entity.id));
   if (!known.has(fromId) || !known.has(toId)) return [];
   const adjacency = buildAdjacency(schema, showInferredRelations);
@@ -262,12 +269,25 @@ export function listJoinPaths(
   if (!stepsLeft.has(fromId)) return [];
 
   // Every start that is kept leads to the end, so the others can go at each step.
-  let orders = [[fromId]];
+  interface Step { id: string; previous?: Step }
+  let ends: Step[] = [{ id: fromId }];
   for (let left = stepsLeft.get(fromId)! - 1; left >= 0; left--) {
-    orders = orders.flatMap((order) => {
-      const nextIds = new Set((adjacency.get(order.at(-1)!) ?? []).map(({ otherId }) => otherId));
-      return [...nextIds].filter((id) => stepsLeft.get(id) === left).map((id) => [...order, id]);
-    }).slice(0, limit);
+    const next: Step[] = [];
+    for (const previous of ends) {
+      const seen = new Set<string>();
+      for (const { otherId: id } of adjacency.get(previous.id) ?? []) {
+        if (stepsLeft.get(id) !== left || seen.has(id)) continue;
+        seen.add(id);
+        next.push({ id, previous });
+        if (next.length === limit) break;
+      }
+      if (next.length === limit) break;
+    }
+    ends = next;
   }
-  return orders;
+  return ends.map((end) => {
+    const order: string[] = [];
+    for (let step: Step | undefined = end; step; step = step.previous) order.push(step.id);
+    return order.reverse();
+  });
 }

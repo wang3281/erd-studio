@@ -82,7 +82,7 @@ https://erd.example.com/?project=shop&domain=order&focus=orders&depth=1&zoom=85
 | `inferred` | `1` also shows inferred relations. |
 | `sample` | `ecommerce` opens the built-in sample instead of a project. |
 
-When two tables have the same name, the second one is written `users~2`.
+When two tables have the same name, the second one is written `users~2`, or a higher number if taken.
 
 Links contain table names. Treat them like the schema itself when posting them outside your team.
 

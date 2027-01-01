@@ -6,10 +6,11 @@ import { compare, startMySQL, startPostgres } from "../lib/judges";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import {
-  createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, readDescription, readExport,
+  createColumn, createDiagram, createEntity, createRelation, ErdServer, isArgumentError, readAlternatives, readDescription, readExport,
   readJoin, readLines, readLink, readProjects, readSearch, selectedByLink, type AI, type Diagram, type Reply, type ToolName,
 } from "../product/mcp";
 import { TEXTS as SQL_TEXTS } from "../sql/texts";
+import { tableTitles } from "./ledger";
 import { checkSchema, invalidArgs, type Schema } from "./read-inputs";
 
 let erd: ErdServer;
@@ -206,17 +207,27 @@ it("read names lead back to the same table in the tool and in the app", async ()
   const faults = new Set<string>();
   let opened = 0;
   const names = [...new Set(['say "hi"', "x".repeat(256), "x".repeat(257), ...NAMES.filter(n => n.trim())])];
-  const groups = [["twins", "twins", "twins"], ["a", "a", "a~2"], ...range(Math.ceil(names.length / 10), i => names.slice(i * 10, i * 10 + 10))];
+  const groups = [["twins", "twins", "twins"], ["a", "a", "a~2"], [" a", "a ", "a\u200b", "a\u0001"], ...range(Math.ceil(names.length / 10), i => names.slice(i * 10, i * 10 + 10))];
   for (const group of groups) {
     const diagram = createDiagram(project, group.map((name, i) => createEntity({ name, domain: "Books", columns: [column("mark" + i)] })));
     erd.write(diagram);
     const all = readDescription(await ai.call("read_schema", { project }), group);
     expect(all.tables).toHaveLength(group.length);
     expect(sorted(all.tables.flatMap(t => t.columns.map(c => c.name)))).toEqual(sorted(group.map((_, i) => "mark" + i)));
+    const titles = tableTitles(diagram.entities);
     for (const table of all.tables) {
       const mark = table.columns[0].name;
       const original = diagram.entities.find(t => t.columns[0].name === mark)!;
-      const reply = await ai.call("read_schema", { project, tables: [table.name] });
+      let reply = await ai.call("read_schema", { project, tables: [table.name] });
+      if (reply.isError) {
+        lines(reply);
+        const alike = all.tables.filter((other) => other.name.normalize() === table.name.normalize());
+        const titleOf = (column: string) => titles[diagram.entities.findIndex(t => t.columns[0].name === column)];
+        const alternatives = readAlternatives(reply);
+        expect(alike.length).toBeGreaterThan(1);
+        expect(sorted(alternatives)).toEqual(sorted(alike.map(t => titleOf(t.columns[0].name))));
+        reply = await ai.call("read_schema", { project, tables: [titleOf(mark)] });
+      }
       const note = (what: string) => {
         const name = original.name;
         const show = (value: string) => value.length > 128 ? `${value.length} characters ending in ${value.slice(-3)}` :

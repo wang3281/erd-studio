@@ -59,19 +59,18 @@ function readItems(raw: string | null): string[] {
   return (raw ?? "")
     .split(",")
     .slice(0, MAX_LIST_ITEMS)
-    .map((item) => decodeItem(item).trim())
-    .filter((item) => item.length > 0 && item.length <= MAX_NAME_LENGTH);
+    .map(decodeItem)
+    .filter((item) => item.trim().length > 0 && item.length <= MAX_NAME_LENGTH);
 }
 
 /** A set of names, without repeats. */
-function readList(raw: string | null): string[] | undefined {
-  const items = readItems(raw);
+function readList(raw: string | null, trim = false): string[] | undefined {
+  const items = readItems(raw).map((item) => trim ? item.trim() : item);
   return items.length > 0 ? [...new Set(items)] : undefined;
 }
 
 function readName(raw: string | null): string | undefined {
-  const name = raw?.trim();
-  return name && name.length <= MAX_NAME_LENGTH ? name : undefined;
+  return raw?.trim() && raw.length <= MAX_NAME_LENGTH ? raw : undefined;
 }
 
 function readNumber(raw: string | null, min: number, max: number): number | undefined {
@@ -84,10 +83,10 @@ export function parseSharedView(search: string): SharedView {
   const params = new URLSearchParams(search);
   const view: SharedView = {};
 
-  const project = readName(params.get("project"));
+  const project = readName(params.get("project")?.trim() ?? null);
   if (project) view.project = project;
   else if (params.get("sample") === SAMPLE_NAME) view.sample = true;
-  const domains = readList(params.get("domain"));
+  const domains = readList(params.get("domain"), true);
   if (domains) view.domains = domains;
   const focus = readName(params.get("focus"));
   if (focus) view.focus = focus;
