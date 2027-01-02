@@ -1298,7 +1298,7 @@ describe("storage", () => {
       expect(projects.get(schema.name)?.schema.viewport.x).toBe(88);
     });
 
-    it("saveProject syncs listedProjectVersions, and a deleted project is only created again on purpose", async () => {
+    it("deletes only the version that the list showed, and a deleted project is only created again on purpose", async () => {
       const schema = createSchema({ name: "sync-and-delete" });
       projects.set(schema.name, { schema, updatedAt: "t0", version: 1 });
       await listProjects();
@@ -1307,7 +1307,8 @@ describe("storage", () => {
 
       // Save bumps version to 2
       await saveProject({ ...loaded!, viewport: { x: 12, y: 0, zoom: 1 } });
-      // Delete succeeds with updated validator
+      await expect(deleteProject(schema.name)).rejects.toBeInstanceOf(StorageConflictError);
+      await listProjects();
       await deleteProject(schema.name);
       expect(projects.has(schema.name)).toBe(false);
 

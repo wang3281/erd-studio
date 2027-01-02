@@ -5,7 +5,9 @@ import {
   listProjects,
   loadProject,
   deleteProject,
+  getListedVersion,
   StorageAuthError,
+  StorageConflictError,
   type ProjectMeta,
 } from "../core/storage/index";
 import { ModalFrame } from "./ModalFrame";
@@ -17,7 +19,7 @@ export function ProjectListModal() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ name: string; version?: string } | null>(null);
   const openRequestRef = useRef(0);
 
   const isOpen = state.ui.showProjectList;
@@ -71,14 +73,15 @@ export function ProjectListModal() {
     }
   };
 
-  const handleDelete = async (name: string) => {
+  const handleDelete = async ({ name, version }: { name: string; version?: string }) => {
     const { documentGeneration } = state;
     try {
-      const isOpenProject = await deleteProject(name);
+      const isOpenProject = await deleteProject(name, version);
       // At once, or the answer to a save that is still on its way would connect the screen with a project again.
       if (isOpenProject) flushSync(() => dispatch({ type: "LOSE_PROJECT", documentGeneration }));
       void refresh();
     } catch (err) {
+      if (err instanceof StorageConflictError) await refresh(); // What is there now can be looked at, and deleted.
       if (err instanceof StorageAuthError) {
         setError("Editor permission required to delete projects");
       } else {
@@ -130,7 +133,7 @@ export function ProjectListModal() {
                   </button>
                   <button
                     className="btn-delete"
-                    onClick={() => setPendingDelete(p.name)}
+                    onClick={() => setPendingDelete({ name: p.name, version: getListedVersion(p.name) })}
                     aria-label={`Delete ${p.name}`}
                     disabled={!state.isEditor}
                     title={state.isEditor ? undefined : "Unlock to delete"}
@@ -153,7 +156,7 @@ export function ProjectListModal() {
         title="Delete saved project?"
         message={
           pendingDelete
-            ? `Remove "${pendingDelete}" for the entire team? This cannot be undone.`
+            ? `Remove "${pendingDelete.name}" for the entire team? This cannot be undone.`
             : ""
         }
         confirmLabel="Delete"

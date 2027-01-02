@@ -417,7 +417,7 @@ test.describe("while an answer is on its way, a project is deleted in the list",
   };
 
   test("and a copy that was deleted is not what the screen is saved as", async ({ page }) => {
-    const { statusbar, comment, saveAs } = await openProject(page);
+    const { statusbar, banner, comment, saveAs } = await openProject(page);
     let isCopied = false;
     await page.route("**/api/projects", (route) => route.fulfill({ json: { projects: [{ name: "copy", updatedAt: "t", version: 1 }] } }));
     await page.route("**/api/projects/copy", (route) => {
@@ -425,6 +425,7 @@ test.describe("while an answer is on its way, a project is deleted in the list",
       return route.fulfill({ json: { ok: true, updatedAt: "t", version: 1, uid: "copy" } });
     });
     await comment("users", "회원");
+    await page.waitForTimeout(1_500); // Until the draft is written.
     const copied = await delay(page, "PUT");
     await page.locator(".toolbar").getByRole("button", { name: "Save As", exact: true }).click();
     await saveAs("copy");
@@ -433,9 +434,10 @@ test.describe("while an answer is on its way, a project is deleted in the list",
     await openList(page);
     await askToDelete(page, "copy");
     await confirm(page);
-    await expect.poll(() => isCopied).toBe(false);
     await copied.release();
-    expect(await statusbar.innerText()).toContain("Save failed"); // At once: the next check would find out as well.
+    await expect.poll(() => isCopied).toBe(false);
+    await expect(banner).toContainText("프로젝트 ‘copy’ · 서버에서 삭제되었습니다");
+    await expect(statusbar).toContainText("New draft — Save As required");
   });
 
   test("and a new one that took its name stays", async ({ page }) => {
@@ -456,6 +458,22 @@ test.describe("while an answer is on its way, a project is deleted in the list",
     await confirm(page);
     await page.waitForTimeout(300);
     expect(project).toMatchObject({ uid: "third", isDeleted: false });
+  });
+
+  test("and a new one that a refused save has opened stays", async ({ page }) => {
+    const { project, replaceElsewhere, statusbar, save } = await openProject(page);
+    const refused = await delay(page, "PUT");
+    project.beforeSave = replaceElsewhere;
+    await save();
+    await refused.dealtWith;
+    await page.route("**/api/projects", (route) => route.fulfill({ json: { projects: [{ name: "shop", updatedAt: "2026-12-29T00:00:00.first", version: 1, uid: "first" }] } }));
+    await openList(page);
+    await askToDelete(page, "shop");
+    await refused.release();
+    await expect(statusbar).toContainText("Entities: 1");
+    await confirm(page);
+    await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+    expect(project).toMatchObject({ uid: "second", isDeleted: false });
   });
 
   test("and is not opened again", async ({ page }) => {
@@ -481,11 +499,8 @@ test.describe("while an answer is on its way, a project is deleted in the list",
     await saved.dealtWith;
     await openList(page);
     await askToDelete(page, "shop");
-    const deleted = await delay(page, "DELETE");
     await confirm(page);
-    await deleted.dealtWith;
     await saved.release();
-    await deleted.release();
     await expect(banner).toContainText("서버에서 삭제되었습니다");
     await expect(statusbar).toContainText("New draft — Save As required");
   });
