@@ -14,6 +14,8 @@ export interface ProjectRow extends ProjectMetaRow {
 }
 
 export interface ProjectContentRow extends ProjectMetaRow {
+  /** Stays when the project is saved. A new project with the name of a deleted one gets another. */
+  uid: string;
   /** The stored JSON in UTF-8, as it is. */
   schemaJson: Buffer;
   /** SQLite's opinion. It also refuses JSON that is nested more than 1,000 levels deep. */
@@ -28,7 +30,7 @@ export interface UpsertProjectOptions {
 }
 
 export type UpsertProjectResult =
-  | { ok: true; updatedAt: string; version: number }
+  | { ok: true; updatedAt: string; version: number; uid: string }
   | {
       ok: false;
       reason: "already_exists" | "not_found" | "conflict";
@@ -228,7 +230,8 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
           schema_json TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
           updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-          version INTEGER NOT NULL DEFAULT 1
+          version INTEGER NOT NULL DEFAULT 1,
+          uid TEXT
         );
 
         CREATE TABLE IF NOT EXISTS users (
@@ -318,6 +321,21 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
           if (!(err instanceof Error) || !err.message.includes("duplicate column")) throw err;
         }
       }
+      if (!projectCols.some((col) => col.name === "uid")) {
+        try {
+          db.exec(`ALTER TABLE projects ADD COLUMN uid TEXT`);
+        } catch (err) {
+          if (!(err instanceof Error) || !err.message.includes("duplicate column")) throw err;
+        }
+      }
+      // Older servers and other programs insert projects without a uid.
+      db.exec(`
+        UPDATE projects SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+        CREATE TRIGGER IF NOT EXISTS projects_uid AFTER INSERT ON projects WHEN NEW.uid IS NULL
+        BEGIN
+          UPDATE projects SET uid = lower(hex(randomblob(16))) WHERE rowid = NEW.rowid;
+        END;
+      `);
       // updated_at and version come after the schema in a row, so listing the
       // projects without this reads through all schemas.
       db.exec(`CREATE INDEX IF NOT EXISTS idx_projects_meta ON projects(name, updated_at, version)`);
@@ -360,14 +378,14 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
   );
   const getContentStmt = db.prepare(
     `SELECT name, CAST(schema_json AS BLOB) AS schemaJson, json_valid(schema_json) AS isValidJson,
-            updated_at AS updatedAt, version
+            updated_at AS updatedAt, version, uid
        FROM projects WHERE name = ?`,
   );
   const dataVersionStmt = db.prepare(`PRAGMA data_version`).pluck();
   const existsStmt = db.prepare(`SELECT 1 FROM projects WHERE name = ?`);
   const upsertStmt = db.prepare(`
-    INSERT INTO projects (name, schema_json, updated_at, version)
-    VALUES (@name, @schemaJson, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1)
+    INSERT INTO projects (name, schema_json, updated_at, version, uid)
+    VALUES (@name, @schemaJson, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, lower(hex(randomblob(16))))
     ON CONFLICT(name) DO UPDATE SET
       schema_json = excluded.schema_json,
       updated_at  = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
@@ -376,6 +394,8 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
   const updatedAtStmt = db.prepare(
     `SELECT updated_at AS updatedAt, version FROM projects WHERE name = ?`,
   );
+  // Not in the statement above, which reads only the index.
+  const uidStmt = db.prepare(`SELECT uid FROM projects WHERE name = ?`).pluck();
   const upsertWithOptions = db.transaction(
     (name: string, schemaJson: string, upsertOpts: UpsertProjectOptions): UpsertProjectResult => {
       const needsCheck = Boolean(
@@ -426,7 +446,7 @@ export function initDb(dbPath: string, options?: InitDbOptions): DB {
 
       upsertStmt.run({ name, schemaJson });
       const row = updatedAtStmt.get(name) as { updatedAt: string; version: number };
-      return { ok: true, updatedAt: row.updatedAt, version: row.version };
+      return { ok: true, updatedAt: row.updatedAt, version: row.version, uid: uidStmt.get(name) as string };
     },
   );
   const deleteStmt = db.prepare(`DELETE FROM projects WHERE name = ?`);

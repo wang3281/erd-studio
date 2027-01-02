@@ -112,6 +112,64 @@ test("F10: deleteProject checks validators atomically and returns structured sta
   }
 });
 
+test("each project has a uid, also those that older servers and other programs insert", () => {
+  const root = mkdtempSync(join(tmpdir(), "erd-db-test-"));
+  try {
+    const path = join(root, "legacy.db");
+    // As the first servers made it, without version and uid.
+    const legacy = new Database(path);
+    legacy.exec(`
+      CREATE TABLE projects (
+        name TEXT PRIMARY KEY,
+        schema_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+      INSERT INTO projects (name, schema_json) VALUES ('a', '{}'), ('b', '{}');
+    `);
+    legacy.close();
+
+    /** The uids after a start, and after `change`. */
+    const start = (change?: (db: ReturnType<typeof initDb>, other: Database.Database) => void) => {
+      const db = initDb(path);
+      const other = new Database(path);
+      const read = () => Object.fromEntries(db.listProjects().map(({ name }) => [name, db.getProjectContent(name)!.uid]));
+      try {
+        const atStart = read();
+        change?.(db, other);
+        return [atStart, read()];
+      } finally {
+        other.close();
+        db.close();
+      }
+    };
+
+    const [first] = start();
+    assert.deepEqual(Object.keys(first!).sort(), ["a", "b"]);
+    for (const uid of Object.values(first!)) assert.match(uid, /^[0-9a-f]{32}$/);
+    assert.notEqual(first!.a, first!.b);
+
+    const [second, changed] = start((db, other) => {
+      other.exec("INSERT INTO projects (name, schema_json) VALUES ('c', '{}')");
+      // What an older server does when it saves.
+      other.exec("INSERT INTO projects (name, schema_json) VALUES ('a', '{}') ON CONFLICT(name) DO UPDATE SET version = version + 1");
+      const kept = db.upsertProject("a", "{}");
+      assert.equal(kept.ok && kept.uid, first!.a);
+      db.deleteProject("b");
+      const created = db.upsertProject("b", "{}", { createOnly: true });
+      assert.equal(created.ok && created.uid, db.getProjectContent("b")!.uid);
+    });
+    assert.deepEqual(second, first);
+    assert.equal(changed!.a, first!.a);
+    assert.match(changed!.b!, /^[0-9a-f]{32}$/);
+    assert.notEqual(changed!.b, first!.b);
+    assert.match(changed!.c!, /^[0-9a-f]{32}$/);
+    assert.deepEqual(start()[0], changed);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("F10: db.close() is idempotent and closes the underlying SQLite handle", () => {
   const db = initDb(":memory:");
   try {

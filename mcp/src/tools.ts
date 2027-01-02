@@ -17,10 +17,9 @@ import { createSchemaFromSql, describeSkippedParts, mergeSql, parseSql, readSql 
 import { describeJoinPath } from "./joinPath";
 import { createRelationNaming } from "./names";
 import { countOf, listUpTo } from "./text";
-import { takeBack } from "./undo";
+import { UndoHistory, type UndoProblem } from "./undo";
 
 const MAX_EXPORT_LENGTH = 80_000;
-const MAX_UNDO_STEPS = 20;
 /** Changed tables are shown again after a change, so that a mistake is noticed. */
 const MAX_ECHO_LENGTH = 6_000;
 
@@ -43,6 +42,17 @@ const WRITES = { readOnlyHint: false, openWorldHint: false } as const;
 function textResult(...parts: Array<string | undefined | false>) {
   return { content: [{ type: "text" as const, text: parts.filter(Boolean).join("\n\n") }] };
 }
+
+const describeLostAnswer = (what: string) =>
+  `Nothing was taken back. The answer to the last ${what} was lost, and others have saved since, so it cannot be known whether it was stored. read_schema shows what is there. If something of it should go, change it with edit_schema or in the app.`;
+
+const UNDO_PROBLEMS: Record<UndoProblem, (name: string) => string> = {
+  "nothing to undo": (name) => `There is nothing to undo in "${name}". People can undo their own changes in the app with Cmd/Ctrl+Z.`,
+  "taken back before": (name) => `Nothing more was taken back. The last change of "${name}" was taken back already, and only the answer to that undo was lost. Repeat undo_last_change to go back further.`,
+  "unknown change": (name) => describeLostAnswer(`change of "${name}"`),
+  "unknown undo": (name) => describeLostAnswer(`undo in "${name}"`),
+  "no effect": () => "Nothing was saved. What that change did is gone already, or somebody has changed it since then, and that stays.",
+};
 
 /** The part of a project that an export is about, and the relations that lead out of it. */
 function pickTables(schema: ERDSchema, names: readonly string[]): { schema: ERDSchema; cutRelations: string[] } {
@@ -84,8 +94,7 @@ function describeOmittedDefaults(entities: readonly Entity[], dialects: readonly
 }
 
 export function createMcpServer(api: ErdApi, appUrl: URL): McpServer {
-  /** What this server has changed, so that it can take back exactly that. */
-  const undoSteps = new Map<string, SavedChange[]>();
+  const history = new UndoHistory(api);
   let lastWrite: Promise<unknown> = Promise.resolve();
 
   /** One write at a time, so that the undo steps are in the order of the versions. */
@@ -102,13 +111,7 @@ export function createMcpServer(api: ErdApi, appUrl: URL): McpServer {
   async function create(schema: ERDSchema): Promise<void> {
     await api.createProject(schema);
     // Those of a deleted project with this name are about other tables.
-    undoSteps.delete(schema.name);
-  }
-
-  async function change(name: string, apply: (schema: ERDSchema) => ERDSchema): Promise<SavedChange> {
-    const saved = await api.updateProject(name, apply);
-    if (saved.isSaved) undoSteps.set(name, [...(undoSteps.get(name) ?? []), saved].slice(-MAX_UNDO_STEPS));
-    return saved;
+    history.forget(schema.name);
   }
 
   function describeChange(title: string, name: string, { before, after }: SavedChange): string {
@@ -247,7 +250,7 @@ add_relation needs the column to exist.`,
     annotations: { ...WRITES, destructiveHint: true, idempotentHint: false },
   }, ({ project: name, operations }, context) => write(context, async () => {
     let notes: string[] = [];
-    const saved = await change(name, (schema) => {
+    const saved = await history.change(name, (schema) => {
       const result = applyOperations(schema, operations);
       notes = result.notes;
       return result.schema;
@@ -280,7 +283,7 @@ add_relation needs the column to exist.`,
       const isChanged = merge(current) !== current;
       return textResult(isChanged ? "Preview. Nothing is saved." : "Preview. This SQL changes nothing.", report, ...describeSkippedParts(parsed));
     }
-    const { isSaved } = await change(name, merge);
+    const { isSaved } = await history.change(name, merge);
     return textResult(
       isSaved ? "Saved." : "Nothing to save.",
       report,
@@ -295,14 +298,10 @@ add_relation needs the column to exist.`,
     inputSchema: z.strictObject({ project }),
     annotations: { ...WRITES, destructiveHint: true, idempotentHint: false },
   }, ({ project: name }, context) => write(context, async () => {
-    const steps = undoSteps.get(name) ?? [];
-    const last = steps.at(-1);
-    if (!last) return textResult(`There is nothing to undo in "${name}". People can undo their own changes in the app with Cmd/Ctrl+Z.`);
-    const saved = await api.updateProject(name, (schema) => takeBack(last, schema));
-    undoSteps.set(name, steps.slice(0, -1));
-    return textResult(saved.isSaved
-      ? describeChange("Taken back. What others changed since then stays.", name, saved)
-      : "Nothing was saved. What that change did is gone already, or somebody has changed it since then, and that stays.");
+    const result = await history.undo(name);
+    return textResult(typeof result === "string"
+      ? UNDO_PROBLEMS[result](name)
+      : describeChange("Taken back. What others changed since then stays.", name, result));
   }));
 
   return server;

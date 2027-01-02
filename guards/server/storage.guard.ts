@@ -97,7 +97,7 @@ describe("With another program on the same database", () => {
             const answer = await watchQueries(() => { if (queries++ >= moment && !isWritten) write(); }, () => server.ask({ url, ...rest, headers: { ...headers, ...more } }));
             if (!isWritten) other.exec(sql);
             const left = other.prepare("SELECT schema_json, version FROM projects").all().map((row) => `${String(row.schema_json)} version ${String(row.version)}`);
-            const text = rest.method ? "" : answer.text.replace(/2\d{3}-[^"]+Z/g, "…");
+            const text = rest.method ? "" : answer.text.replace(/2\d{3}-[^"]+Z|(?<="uid":")\w+/g, "…");
             return { outcome: `${answer.status} ${text}, then ${left.join() || "nothing"}`, queries };
           };
           const after = await run(Infinity);

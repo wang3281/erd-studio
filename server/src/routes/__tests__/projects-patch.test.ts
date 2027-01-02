@@ -89,7 +89,9 @@ test("PATCH stores exactly what a PUT of the whole project stores", async () => 
     const res = await patch({ change: CHANGE, sha256: sha256(EDITED) });
     assert.equal(res.statusCode, 200);
     const row = db.getProject("shop")!;
-    assert.deepEqual(res.json(), { ok: true, updatedAt: row.updatedAt, version: 2 });
+    const { uid } = db.getProjectContent("shop")!;
+    assert.match(uid, /^[0-9a-f]{32}$/);
+    assert.equal(JSON.stringify(res.json()), JSON.stringify({ ok: true, updatedAt: row.updatedAt, version: 2, uid }));
     assert.equal(res.headers.etag, `"${row.updatedAt}:2"`);
     assert.equal(row.schemaJson, JSON.stringify(EDITED));
     assert.deepEqual((await read()).json().schema, EDITED);
