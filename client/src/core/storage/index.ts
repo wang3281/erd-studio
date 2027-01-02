@@ -39,7 +39,15 @@ export interface ProjectMeta {
   version?: number;
 }
 
-export interface SaveProjectOptions {
+interface AnswerOptions {
+  /**
+   * Whether the document that was asked for, or sent, is the one on the screen when
+   * the answer is here. If not, the answer changes nothing of what later saves build on.
+   */
+  isCurrent?: () => boolean;
+}
+
+export interface SaveProjectOptions extends AnswerOptions {
   createOnly?: boolean;
 }
 
@@ -67,10 +75,34 @@ export class StorageConflictError extends Error {
   }
 }
 
-const loadedProjectVersions = new Map<string, string>();
+/** For deleting a project that is not open. */
 const listedProjectVersions = new Map<string, string>();
-/** What the server has of the project that was opened or saved last. A save then sends only what changed. */
-let storedProject: { name: string; validator: string; lists: Pick<ERDSchema, "entities" | "relations"> } | null = null;
+
+/** The version of a project that the server has. */
+interface ProjectVersion {
+  name: string;
+  /** Missing if the server did not say it. Such a project cannot be saved. */
+  validator: string | undefined;
+  /** Another one if a new project has got the name of a deleted one. Older servers do not send it. */
+  uid: string | undefined;
+  /** One more after each save. */
+  version: number | undefined;
+  /** What the server has in it. A save then sends only what changed. Null if the next one should send everything. */
+  lists: Pick<ERDSchema, "entities" | "relations"> | null;
+}
+
+/**
+ * What the document on the screen builds on. It stays when the project is gone,
+ * so that the same one is known again if it comes back.
+ */
+let attached: ProjectVersion | null = null;
+
+function attach(project: ProjectVersion): void {
+  attached = project;
+  if (project.validator && listedProjectVersions.has(project.name)) {
+    listedProjectVersions.set(project.name, project.validator);
+  }
+}
 
 /**
  * After this many failed changes in a row, every save sends the whole project until
@@ -80,10 +112,8 @@ let storedProject: { name: string; validator: string; lists: Pick<ERDSchema, "en
 const MAX_FAILED_CHANGES = 2;
 let failedChanges = 0;
 
-/** How often a project was opened. An answer from before the last time is about another state of the screen. */
-let openCount = 0;
 /** Browsers wait for minutes, and a save may wait for this answer. */
-const NEWER_PROJECT_TIMEOUT_MS = 60_000;
+const CHECK_TIMEOUT_MS = 60_000;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -183,7 +213,7 @@ export async function listProjects(): Promise<ProjectMeta[]> {
   return projects;
 }
 
-export interface LoadProjectOptions {
+export interface LoadProjectOptions extends AnswerOptions {
   /**
    * For the project that the address bar named at the start. Uses the answer that
    * is on its way since then, and reports a missing session only to the caller,
@@ -196,60 +226,81 @@ export async function loadProject(name: string, options: LoadProjectOptions = {}
   const early = options.quietAuthFailure ? takeStartupProject(name) : undefined;
   const res = await (early ?? request(`/api/projects/${encodeURIComponent(name)}`, {}, !options.quietAuthFailure));
   if (res.status === 401 && options.quietAuthFailure) throw new StorageAuthError();
-  if (res.status === 404) {
-    loadedProjectVersions.delete(name);
-    listedProjectVersions.delete(name);
-    return null;
-  }
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
-  const opened = await readProject(res);
+  const opened = await readProject(name, res);
   if (!opened) return null;
-  openCount++;
-  rememberOpened(name, opened);
+  if (options.isCurrent?.() !== false) attach(opened.project);
   return opened.schema;
 }
+
+export type ServerFinding =
+  | { kind: "gone" }
+  | {
+    /** "back" is the same project after it was gone. "replaced" is another one, or an older backup. */
+    kind: "newer" | "replaced" | "back";
+    schema: ERDSchema;
+    /** Call this when the schema is on the screen. The next save then builds on it. */
+    attach: () => void;
+  };
 
 /**
- * The project as somebody else has saved it since it was opened or saved here, or
- * null. The next save then builds on that version, so what is unsaved here has to
- * be merged with it at once.
+ * What has become of the project that was opened or saved here last. Null if it is
+ * as it was, or if nobody knows. `isLost` says that it was gone the last time.
  */
-export async function loadNewerProject(name: string): Promise<ERDSchema | null> {
-  const known = loadedProjectVersions.get(name);
-  if (!known) return null;
-  const openCountBefore = openCount;
-  const res = await request(`/api/projects/${encodeURIComponent(name)}`, {
-    headers: { "If-None-Match": etagFor(known) },
-    signal: AbortSignal.timeout(NEWER_PROJECT_TIMEOUT_MS),
+export async function checkProject({ isLost }: { isLost: boolean }): Promise<ServerFinding | null> {
+  const known = attached;
+  if (!known?.validator) return null;
+  const res = await request(`/api/projects/${encodeURIComponent(known.name)}`, {
+    headers: isLost ? {} : { "If-None-Match": etagFor(known.validator) },
+    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
   }, false);
-  if (!res.ok) return null;
-  const opened = await readProject(res);
+  const isGone = await isGoneAnswer(res);
+  const found = res.ok ? await readProject(known.name, res) : null;
   // Opened or saved again while this answer was on its way.
-  if (openCount !== openCountBefore || loadedProjectVersions.get(name) !== known) return null;
-  if (!opened?.validator || opened.validator === known) return null;
-  rememberOpened(name, opened);
-  return opened.schema;
+  if (attached !== known) return null;
+  if (isGone) return { kind: "gone" };
+  if (!found?.project.validator) return null;
+  const { schema, project } = found;
+  const kind = isReplaced(known, project) ? "replaced" : isLost ? "back" : "newer";
+  if (kind === "newer" && project.validator === known.validator) return null;
+  return { kind, schema, attach: () => attach(project) };
 }
 
-interface OpenedProject {
-  schema: ERDSchema;
-  validator: string | undefined;
-  /** Not the sanitized lists, because what they left out is still on the server. */
-  lists: Pick<ERDSchema, "entities" | "relations">;
+/** Null for anything that the server does not send, such as the page of a proxy or a sign-in page. */
+function readAnswer(res: Response): Promise<Record<string, unknown> | null> {
+  return res.json().then((data: unknown) => isPlainObject(data) ? data : null, () => null);
 }
 
-async function readProject(res: Response): Promise<OpenedProject | null> {
-  const data = (await res.json().catch(() => null)) as {
-    schema?: unknown;
-    updatedAt?: unknown;
-    version?: unknown;
-  } | null;
+/** Whether the server itself says that there is no such project. A proxy can answer 404 as well. */
+async function isGoneAnswer(res: Response): Promise<boolean> {
+  return res.status === 404 && (await readAnswer(res))?.error === "not found";
+}
+
+function isReplaced(known: ProjectVersion, theirs: ProjectVersion): boolean {
+  if (known.uid && theirs.uid && known.uid !== theirs.uid) return true;
+  return known.version !== undefined && theirs.version !== undefined && theirs.version < known.version;
+}
+
+function readVersion(name: string, res: Response, data: Record<string, unknown>, lists: ProjectVersion["lists"]): ProjectVersion {
+  return {
+    name,
+    validator: validatorFromResponse(res, data),
+    uid: typeof data.uid === "string" ? data.uid : undefined,
+    version: typeof data.version === "number" ? data.version : undefined,
+    lists,
+  };
+}
+
+async function readProject(name: string, res: Response): Promise<{ schema: ERDSchema; project: ProjectVersion } | null> {
+  const data = await readAnswer(res);
   if (!data?.schema) return null;
   const { entities, relations = [] } = data.schema as ERDSchema;
   return {
-    schema: readStoredSchema(data.schema),
-    validator: validatorFromResponse(res, data),
-    lists: { entities, relations },
+    // A row that somebody copied in the database can have another name in its schema.
+    schema: { ...readStoredSchema(data.schema), name },
+    // Not the sanitized lists, because what they left out is still on the server.
+    project: readVersion(name, res, data, { entities, relations }),
   };
 }
 
@@ -258,16 +309,6 @@ export function readStoredSchema(schema: unknown): ERDSchema {
   const structureError = validateSchemaStructure(schema, { limitSize: false });
   if (structureError) throw new Error(`Invalid project schema: ${structureError}`);
   return sanitizeSchema(schema as ERDSchema);
-}
-
-function rememberOpened(name: string, { validator, lists }: OpenedProject): void {
-  if (!validator) {
-    loadedProjectVersions.delete(name);
-    return;
-  }
-  loadedProjectVersions.set(name, validator);
-  storedProject = { name, validator, lists };
-  if (listedProjectVersions.has(name)) listedProjectVersions.set(name, validator);
 }
 
 /** The answer to a change, or null if the whole project should be sent instead. */
@@ -284,28 +325,27 @@ async function sendChange(path: string, headers: Headers, body: string): Promise
   return res.status >= 502 ? res : null;
 }
 
-export async function saveProject(schema: ERDSchema, options?: SaveProjectOptions): Promise<void> {
-  const createOnly = options?.createOnly === true;
-  const expectedUpdatedAt = createOnly ? undefined : loadedProjectVersions.get(schema.name);
-  const headers = new Headers();
-  if (expectedUpdatedAt) {
-    headers.set("If-Match", etagFor(expectedUpdatedAt));
-  } else {
-    headers.set("If-None-Match", "*");
-  }
+/**
+ * Saves the open project over the version that it builds on, and only over that one.
+ * With `createOnly`, or if no project of this name is open, there must be none on the server.
+ */
+export async function saveProject(schema: ERDSchema, options: SaveProjectOptions = {}): Promise<void> {
+  const known = !options.createOnly && attached?.name === schema.name ? attached : null;
+  const validator = known?.validator;
+  if (known && !validator) throw new Error("Failed to save project: its version on the server is unknown");
+  const headers = new Headers(validator ? { "If-Match": etagFor(validator) } : { "If-None-Match": "*" });
 
   const path = `/api/projects/${encodeURIComponent(schema.name)}`;
   const schemaJson = JSON.stringify(schema);
-  const pendingChange = failedChanges < MAX_FAILED_CHANGES
-    && storedProject?.name === schema.name && storedProject.validator === expectedUpdatedAt
-    ? createProjectChange(storedProject.lists, schema, schemaJson)
+  const pendingChange = failedChanges < MAX_FAILED_CHANGES && known?.lists
+    ? createProjectChange(known.lists, schema, schemaJson)
     : null;
   // Unless this save succeeds, the next one sends the whole project.
-  storedProject = null;
+  if (known) known.lists = null;
   const change = await pendingChange;
   let res = change && await sendChange(path, headers, change);
   if (!res) {
-    const expected = expectedUpdatedAt ? `,"expectedUpdatedAt":${JSON.stringify(expectedUpdatedAt)}` : "";
+    const expected = validator ? `,"expectedUpdatedAt":${JSON.stringify(validator)}` : "";
     res = await request(path, { method: "PUT", headers, body: `{"schema":${schemaJson}${expected}}` });
   }
   if (res.status === 401) throw new StorageAuthError();
@@ -323,29 +363,20 @@ export async function saveProject(schema: ERDSchema, options?: SaveProjectOption
     const text = await res.text().catch(() => "");
     throw new Error(`Failed to save project (${res.status}): ${text}`);
   }
-  const data = (await res.json().catch(() => null)) as {
-    updatedAt?: unknown;
-    version?: unknown;
-  } | null;
-  const validator = validatorFromResponse(res, data);
-  if (validator) {
-    loadedProjectVersions.set(schema.name, validator);
-    storedProject = { name: schema.name, validator, lists: schema };
-    if (listedProjectVersions.has(schema.name)) {
-      listedProjectVersions.set(schema.name, validator);
-    }
-  } else {
-    loadedProjectVersions.delete(schema.name);
-    listedProjectVersions.delete(schema.name);
-  }
+  const data = await readAnswer(res);
+  const saved = data && readVersion(schema.name, res, data, schema);
+  // Nothing says that the server has stored it.
+  if (!saved?.validator) throw new Error("Failed to save project: unexpected answer");
+  if (options.isCurrent?.() !== false) attach(saved);
 }
 
 export async function deleteProject(name: string): Promise<void> {
-  if (!loadedProjectVersions.has(name) && !listedProjectVersions.has(name)) {
+  const openValidator = attached?.name === name ? attached.validator : undefined;
+  if (!openValidator && !listedProjectVersions.has(name)) {
     const projects = await listProjects();
     if (!projects.some((project) => project?.name === name)) return;
   }
-  const expectedValidator = listedProjectVersions.get(name) ?? loadedProjectVersions.get(name);
+  const expectedValidator = listedProjectVersions.get(name) ?? openValidator;
   if (!expectedValidator) throw new Error("Project validator is unavailable");
   const headers = new Headers({ "If-Match": etagFor(expectedValidator) });
   const res = await request(`/api/projects/${encodeURIComponent(name)}`, {
@@ -353,11 +384,6 @@ export async function deleteProject(name: string): Promise<void> {
     headers,
   });
   if (res.status === 401) throw new StorageAuthError();
-  if (res.status === 404) {
-    loadedProjectVersions.delete(name);
-    listedProjectVersions.delete(name);
-    return;
-  }
   if (res.status === 409) {
     const data = (await res.json().catch(() => null)) as {
       currentUpdatedAt?: unknown;
@@ -367,10 +393,8 @@ export async function deleteProject(name: string): Promise<void> {
     const message = typeof data?.error === "string" && data.error.length > 0 ? data.error : undefined;
     throw new StorageConflictError(currentUpdatedAt, message);
   }
-  if (!res.ok) {
-    throw new Error(`Failed to delete project (${res.status})`);
-  }
-  loadedProjectVersions.delete(name);
+  const isDeleted = res.ok ? (await readAnswer(res))?.ok === true : await isGoneAnswer(res);
+  if (!isDeleted) throw new Error(`Failed to delete project (${res.status})`);
   listedProjectVersions.delete(name);
 }
 

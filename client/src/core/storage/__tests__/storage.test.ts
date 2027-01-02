@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   saveProject,
   loadProject,
-  loadNewerProject,
+  checkProject,
   listProjects,
   deleteProject,
   exportToJSON,
@@ -22,7 +22,7 @@ import { generateMermaid } from "../../generator/mermaid";
 import type { ERDSchema } from "../../model/types";
 
 const store: Record<string, string> = {};
-let projects: Map<string, { schema: ERDSchema; updatedAt: string; version: number }>;
+let projects: Map<string, { schema: ERDSchema; updatedAt: string; version: number; uid?: string }>;
 let clock: number;
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -85,7 +85,7 @@ beforeEach(() => {
         return new Response(null, { status: 304 });
       }
       return jsonResponse(
-        { schema: project.schema, updatedAt: project.updatedAt, version: project.version },
+        { schema: project.schema, updatedAt: project.updatedAt, version: project.version, uid: project.uid },
         200,
         { ETag: `"${validatorFor(project.updatedAt, project.version)}"` },
       );
@@ -195,38 +195,65 @@ describe("storage", () => {
     expect(projects.has(schema.name)).toBe(true);
   });
 
-  it("deleteProject clears cached validator so the same name can be recreated", async () => {
+  it("does not create a project again that was deleted here or elsewhere, unless it has to be new", async () => {
     const schema = createSchema({ name: "recreate" });
     await saveProject(schema);
-    await loadProject(schema.name);
     await deleteProject(schema.name);
-
-    await expect(saveProject(schema)).resolves.toBeUndefined();
-    expect(projects.get(schema.name)?.version).toBe(1);
-  });
-
-  it("deleteProject clears cached validator when the server already deleted the project", async () => {
-    const schema = createSchema({ name: "recreate-404" });
-    await saveProject(schema);
-    await loadProject(schema.name);
-    projects.delete(schema.name);
-
+    await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
     await deleteProject(schema.name);
-
-    await expect(saveProject(schema)).resolves.toBeUndefined();
-    expect(projects.get(schema.name)?.version).toBe(1);
-  });
-
-  it("loadProject clears cached validator when the server no longer has the project", async () => {
-    const schema = createSchema({ name: "load-404-recreate" });
-    await saveProject(schema);
-    await loadProject(schema.name);
-    projects.delete(schema.name);
-
     await expect(loadProject(schema.name)).resolves.toBeNull();
+    await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
+    expect(projects.size).toBe(0);
 
-    await expect(saveProject(schema)).resolves.toBeUndefined();
-    expect(projects.get(schema.name)?.version).toBe(1);
+    await saveProject(schema, { createOnly: true });
+    await saveProject(schema);
+    expect(projects.get(schema.name)?.version).toBe(2);
+  });
+
+  it("does not take the page of a proxy for the end of a project", async () => {
+    await saveProject(createSchema({ name: "del-proxy" }));
+    for (const status of [200, 404]) {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response("<html></html>", { status }));
+      await expect(deleteProject("del-proxy")).rejects.toThrow("Failed to delete project");
+    }
+    await deleteProject("del-proxy");
+    expect(projects.size).toBe(0);
+  });
+
+  it("builds the next save on what is on the screen, not on what was only loaded", async () => {
+    const schema = createSchema({ name: "cancelled" });
+    await saveProject(schema);
+    const theirs = { ...schema, viewport: { x: 9, y: 0, zoom: 1 } };
+    projects.set(schema.name, { schema: theirs, updatedAt: "external", version: 2 });
+    projects.set("other", { schema: createSchema({ name: "other" }), updatedAt: "external", version: 1 });
+    await loadProject(schema.name, { isCurrent: () => false });
+    await loadProject("other", { isCurrent: () => false });
+    await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
+
+    await loadProject("other");
+    await saveProject(schema, { createOnly: true, isCurrent: () => false }).catch(() => {});
+    await saveProject({ ...schema, name: "copy" }, { createOnly: true, isCurrent: () => false });
+    await saveProject({ ...schema, name: "other" });
+    expect(projects.get("other")?.version).toBe(2);
+    expect(projects.get(schema.name)?.schema).toBe(theirs);
+  });
+
+  it("does not count an answer without a version as saved, and keeps the version that it knows", async () => {
+    const schema = createSchema({ name: "sign-in" });
+    await saveProject(schema);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("<html></html>", { status: 200, headers: { ETag: '"page"' } }));
+    await expect(saveProject(schema)).rejects.toThrow("Failed to save project");
+    await saveProject(schema);
+    expect(projects.get(schema.name)?.version).toBe(2);
+  });
+
+  it("opens a project under the name that the server has for it", async () => {
+    projects.set("copied", { schema: createSchema({ name: "original" }), updatedAt: "external", version: 1 });
+    const opened = (await loadProject("copied"))!;
+    expect(opened.name).toBe("copied");
+    await saveProject(opened);
+    expect([...projects.keys()]).toEqual(["copied"]);
+    expect(projects.get("copied")?.version).toBe(2);
   });
 
   it("uses loaded updatedAt as If-Match and rejects stale saves", async () => {
@@ -244,72 +271,120 @@ describe("storage", () => {
     expect(projects.get(schema.name)?.schema.viewport.x).toBe(100);
   });
 
-  describe("loadNewerProject", () => {
+  describe("checkProject", () => {
     const saveElsewhere = (schema: ERDSchema, x: number) => {
       const version = projects.get(schema.name)!.version + 1;
       projects.set(schema.name, { schema: { ...schema, viewport: { x, y: 0, zoom: 1 } }, updatedAt: `external${version}`, version });
     };
+    /** As the app does when the answer gets onto the screen. */
+    const follow = async (isLost = false) => {
+      const found = await checkProject({ isLost });
+      if (found && found.kind !== "gone") found.attach();
+      return found;
+    };
+    const put = (name: string, version: number, uid?: string) =>
+      projects.set(name, { schema: createSchema({ name }), updatedAt: `u${version}${uid}`, version, uid });
 
     it("answers only what somebody else saved, once, and lets the next save build on it", async () => {
       const schema = createSchema({ name: "live" });
       await saveProject(schema);
-      expect(await loadNewerProject("live")).toBeNull();
+      expect(await follow()).toBeNull();
 
       saveElsewhere(schema, 100);
-      expect((await loadNewerProject("live"))?.viewport?.x).toBe(100);
-      expect(await loadNewerProject("live")).toBeNull();
+      expect(await follow()).toMatchObject({ kind: "newer", schema: { viewport: { x: 100 } } });
+      expect(await follow()).toBeNull();
       await saveProject({ ...schema, viewport: { x: 1, y: 0, zoom: 1 } });
       expect(projects.get("live")?.schema.viewport?.x).toBe(1);
     });
 
-    it("asks for nothing that was not opened here", async () => {
-      expect(await loadNewerProject("never-opened")).toBeNull();
-      expect(fetch).not.toHaveBeenCalled();
+    it("lets no save build on an answer that was not used", async () => {
+      const schema = createSchema({ name: "live-unused" });
+      await saveProject(schema);
+      saveElsewhere(schema, 100);
+      expect(await checkProject({ isLost: false })).toMatchObject({ kind: "newer" });
+      await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
     });
 
-    it("leaves a refused, missing or broken answer to the next save", async () => {
+    it("tells another project, or an older backup, from a newer version", async () => {
+      const cases = [
+        [["a", 5], ["a", 6], "newer"], [["a", 5], ["a", 5], "newer"], [["a", 5], ["a", 4], "replaced"],
+        [["a", 5], ["b", 9], "replaced"], [["a", 5], [undefined, 6], "newer"],
+        // A server that does not know uids.
+        [[undefined, 5], [undefined, 6], "newer"], [[undefined, 5], [undefined, 1], "replaced"],
+      ] as const;
+      for (const [[uid, version], [theirUid, theirVersion], kind] of cases) {
+        put("identity", version, uid);
+        await loadProject("identity");
+        projects.set("identity", { ...projects.get("identity")!, updatedAt: "later", version: theirVersion, uid: theirUid });
+        expect(await checkProject({ isLost: false })).toMatchObject({ kind });
+      }
+    });
+
+    it("knows the identity from a save too", async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ ok: true, updatedAt: "t", version: 1, uid: "a" }));
+      await saveProject(createSchema({ name: "saved" }), { createOnly: true });
+      put("saved", 2, "b");
+      expect(await checkProject({ isLost: false })).toMatchObject({ kind: "replaced" });
+    });
+
+    it("says that a project is gone only if the server itself says so", async () => {
+      const schema = createSchema({ name: "live-gone" });
+      await saveProject(schema);
+      for (const answer of [new Response("<html></html>", { status: 404 }), jsonResponse({ ok: false }, 404), jsonResponse({ ok: false }, 401), new Response("", { status: 502 })]) {
+        vi.mocked(fetch).mockResolvedValueOnce(answer);
+        expect(await checkProject({ isLost: false })).toBeNull();
+      }
+      projects.delete(schema.name);
+      expect(await checkProject({ isLost: false })).toEqual({ kind: "gone" });
+    });
+
+    it("finds a lost project again, also in the version that was known", async () => {
+      put("lost", 3, "a");
+      await loadProject("lost");
+      const project = projects.get("lost")!;
+      projects.delete("lost");
+      expect(await checkProject({ isLost: true })).toEqual({ kind: "gone" });
+      projects.set("lost", project);
+      expect(await checkProject({ isLost: true })).toMatchObject({ kind: "back", schema: { name: "lost" } });
+      put("lost", 1, "b");
+      expect(await checkProject({ isLost: true })).toMatchObject({ kind: "replaced" });
+    });
+
+    it("leaves a refused or broken answer to the next save", async () => {
       const schema = createSchema({ name: "live-refused" });
       await saveProject(schema);
       const asked = vi.fn();
       vi.stubGlobal("window", { dispatchEvent: asked });
       const answer = vi.mocked(fetch);
       answer.mockResolvedValueOnce(jsonResponse({ ok: false }, 401));
-      expect(await loadNewerProject(schema.name)).toBeNull();
-      answer.mockResolvedValueOnce(jsonResponse({ ok: false }, 404));
-      expect(await loadNewerProject(schema.name)).toBeNull();
+      expect(await follow()).toBeNull();
       answer.mockResolvedValueOnce(jsonResponse({ schema: { version: 1 }, updatedAt: "x", version: 9 }));
-      await expect(loadNewerProject(schema.name)).rejects.toThrow("Invalid project schema");
+      await expect(follow()).rejects.toThrow("Invalid project schema");
       expect(asked).not.toHaveBeenCalled();
 
       saveElsewhere(schema, 100);
       await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
     });
 
-    it("drops an answer that a save has overtaken", async () => {
+    it("drops an answer that a save or another project has overtaken, also that it is gone", async () => {
       const schema = createSchema({ name: "live-late" });
       await saveProject(schema);
-      let answer: (response: Response) => void = () => {};
-      vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-      const newer = loadNewerProject(schema.name);
-      await saveProject({ ...schema, viewport: { x: 7, y: 0, zoom: 1 } });
-      answer(jsonResponse({ schema, updatedAt: "old", version: 1 }, 200, { ETag: '"old:1"' }));
-      expect(await newer).toBeNull();
-      await saveProject({ ...schema, viewport: { x: 8, y: 0, zoom: 1 } });
-      expect(projects.get(schema.name)?.schema.viewport?.x).toBe(8);
-    });
-
-    it("drops an answer if the project was opened again meanwhile, so that the next one is not empty", async () => {
-      const schema = createSchema({ name: "live-reopened" });
-      await saveProject(schema);
-      let answer: (response: Response) => void = () => {};
-      vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-      const newer = loadNewerProject(schema.name);
-      await loadProject(schema.name);
-      const changed = { ...schema, viewport: { x: 7, y: 0, zoom: 1 } };
-      projects.set(schema.name, { schema: changed, updatedAt: "new", version: 2 });
-      answer(jsonResponse({ schema: changed, updatedAt: "new", version: 2 }, 200, { ETag: '"new:2"' }));
-      expect(await newer).toBeNull();
-      expect((await loadNewerProject(schema.name))?.viewport?.x).toBe(7);
+      projects.set("next", { schema: createSchema({ name: "next" }), updatedAt: "external", version: 1 });
+      const late = [
+        () => jsonResponse({ schema, updatedAt: "old", version: 1 }, 200, { ETag: '"old:1"' }),
+        () => jsonResponse({ ok: false, error: "not found" }, 404),
+      ];
+      for (const overtake of [() => saveProject(schema), () => loadProject("next")]) {
+        for (const answerLate of late) {
+          await loadProject(schema.name);
+          let answer: (response: Response) => void = () => {};
+          vi.mocked(fetch).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+          const found = checkProject({ isLost: false });
+          await overtake();
+          answer(answerLate());
+          expect(await found).toBeNull();
+        }
+      }
     });
 
     it("does not wait for ever", async () => {
@@ -317,7 +392,7 @@ describe("storage", () => {
       await saveProject(schema);
       const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new Error("too late")));
       vi.mocked(fetch).mockImplementationOnce((_, init) => (init?.signal?.aborted ? Promise.reject(init.signal.reason) : new Promise(() => {})));
-      await expect(loadNewerProject(schema.name)).rejects.toThrow("too late");
+      await expect(follow()).rejects.toThrow("too late");
       timeout.mockRestore();
     });
   });
@@ -1140,7 +1215,7 @@ describe("storage", () => {
       }
     });
 
-    it("clears stale cached validator when saveProject receives 200 without valid ETag or updatedAt", async () => {
+    it("keeps the version it knows when saveProject receives 200 without valid ETag or updatedAt", async () => {
       const schema = createSchema({ name: "no-validator-save" });
       await saveProject(schema);
       const loaded = await loadProject(schema.name);
@@ -1162,14 +1237,12 @@ describe("storage", () => {
         return baseFetch(input, init);
       }));
 
-      await saveProject({ ...loaded!, viewport: { x: 11, y: 0, zoom: 1 } });
-
-      // Next save must NOT reuse the stale pre-save If-Match validator
-      await expect(
-        saveProject({ ...loaded!, viewport: { x: 22, y: 0, zoom: 1 } }),
-      ).rejects.toBeInstanceOf(StorageConflictError);
-      expect(observedHeaders!.get("If-Match")).toBeNull();
-      expect(observedHeaders!.get("If-None-Match")).toBe("*");
+      // Nothing says that it was stored, and the next save must not create the project again.
+      for (const x of [11, 22]) {
+        await expect(saveProject({ ...loaded!, viewport: { x, y: 0, zoom: 1 } })).rejects.toThrow("Failed to save project");
+        expect(observedHeaders!.get("If-Match")).toBe('"t1:1"');
+        expect(observedHeaders!.get("If-None-Match")).toBeNull();
+      }
     });
   });
 
@@ -1225,7 +1298,7 @@ describe("storage", () => {
       expect(projects.get(schema.name)?.schema.viewport.x).toBe(88);
     });
 
-    it("saveProject syncs listedProjectVersions and deleteProject clears both caches", async () => {
+    it("saveProject syncs listedProjectVersions, and a deleted project is only created again on purpose", async () => {
       const schema = createSchema({ name: "sync-and-delete" });
       projects.set(schema.name, { schema, updatedAt: "t0", version: 1 });
       await listProjects();
@@ -1238,8 +1311,8 @@ describe("storage", () => {
       await deleteProject(schema.name);
       expect(projects.has(schema.name)).toBe(false);
 
-      // Recreating with same name succeeds as create-only (both caches cleared)
-      await expect(saveProject(schema)).resolves.toBeUndefined();
+      await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
+      await expect(saveProject(schema, { createOnly: true })).resolves.toBeUndefined();
       expect(projects.get(schema.name)?.version).toBe(1);
     });
 

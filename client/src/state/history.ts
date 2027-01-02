@@ -122,7 +122,8 @@ export function withHistory(
       return { ...newState, future: [] };
     }
 
-    if (action.type === "LOAD_SCHEMA" || action.type === "RESTORE_DRAFT") {
+    const isReopened = action.type === "REOPEN_PROJECT" && newState.persistence.hasPersistedProject;
+    if (action.type === "LOAD_SCHEMA" || action.type === "RESTORE_DRAFT" || isReopened) {
       return {
         ...newState,
         history: [],

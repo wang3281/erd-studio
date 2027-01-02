@@ -1,5 +1,5 @@
 import { beforeAll, describe, it, expect, vi } from "vitest";
-import { reducer, createInitialState, deriveOAuthAIAccess } from "../reducer";
+import { reducer, createInitialState, deriveOAuthAIAccess, isWaitingForProject } from "../reducer";
 import { withHistory } from "../history";
 import { createEntity, createColumn, createRelation } from "../../core/model/factory";
 import { generateDDL } from "../../core/generator/ddl";
@@ -127,6 +127,79 @@ describe("changes that somebody else saved", () => {
     const typing = merge(save(comment(edited, "Typing"), edited), (schema) => { schema.entities[0].comment = "Saved"; });
     expect(table(typing, users.id)?.comment).toBe("Typing");
     expect(typing.persistence.dirty).toBe(true);
+  });
+});
+
+describe("a project that is no longer on the server", () => {
+  const history = withHistory(reducer);
+  const users = createEntity({ name: "users" });
+  const documentOf = (...entities: AppState["schema"]["entities"]) => ({ ...createInitialState().schema, name: "shop", entities });
+  const opened = history(
+    history(createInitialState(), { type: "LOAD_SCHEMA", schema: documentOf(users) }),
+    { type: "SET_SELECTION", selection: { type: "entity", entityId: users.id } },
+  );
+  const edited = history(opened, { type: "UPDATE_ENTITY", entityId: users.id, changes: { comment: "Mine" } });
+  const lose = (state: AppState, documentGeneration = state.documentGeneration) => history(state, { type: "LOSE_PROJECT", documentGeneration });
+  const reopen = (state: AppState, documentGeneration = state.documentGeneration) =>
+    history(state, { type: "REOPEN_PROJECT", schema: documentOf(createEntity({ name: "customers" })), documentGeneration });
+  const namesOf = (state: AppState) => state.schema.entities.map(({ name }) => name);
+  const DRAFT = { hasPersistedProject: false, serverSchema: null, saveState: "idle" };
+
+  it("leaves unsaved edits as a draft, with everything that is on the screen and the steps to undo", () => {
+    for (const [after, reason] of [[lose(edited), "gone"], [reopen(edited), "replaced"]] as const) {
+      expect(after.persistence).toMatchObject({ ...DRAFT, dirty: true, lostProject: { name: "shop", reason } });
+      expect(after.documentGeneration).toBe(edited.documentGeneration + 1);
+      for (const key of ["schema", "view", "viewport", "selection", "history", "future"] as const) expect(after[key]).toBe(edited[key]);
+      const undone = history(after, { type: "UNDO" });
+      expect(undone.persistence).toMatchObject({ ...DRAFT, dirty: true });
+      expect(history(undone, { type: "REDO" }).persistence).toMatchObject({ ...DRAFT, dirty: true });
+    }
+  });
+
+  it("waits without unsaved edits, until somebody edits, undoes or redoes", () => {
+    const saved = history(edited, { type: "MARK_SAVED", savedSchema: edited.schema, documentGeneration: edited.documentGeneration });
+    const waiting = lose(saved);
+    expect(waiting.persistence).toMatchObject({ ...DRAFT, dirty: false });
+    const looked = history(waiting, { type: "SET_VIEWPORT", viewport: { offsetX: 1, offsetY: 2, zoom: 1 } });
+    expect(isWaitingForProject(looked.persistence)).toBe(true);
+    const undone = history(looked, { type: "UNDO" });
+    const redone = history(lose(history(history(saved, { type: "UNDO" }), { type: "MARK_SAVED", documentGeneration: saved.documentGeneration })), { type: "REDO" });
+    for (const state of [undone, redone, history(looked, { type: "DELETE_ENTITY", entityId: users.id })]) {
+      expect(isWaitingForProject(state.persistence)).toBe(false);
+      // The answer that was on its way is too late.
+      expect(reopen(state)).toBe(state);
+    }
+    expect(reopen(looked).persistence).toMatchObject({ hasPersistedProject: true, lostProject: null });
+  });
+
+  it("is opened again like from the list without unsaved edits, and undo does not bring the old one back", () => {
+    const saved = history(edited, { type: "MARK_SAVED", savedSchema: edited.schema, documentGeneration: edited.documentGeneration });
+    const after = reopen(saved);
+    expect(namesOf(after)).toEqual(["customers"]);
+    expect(after).toMatchObject({ selection: { type: "none" }, history: [], future: [], documentGeneration: saved.documentGeneration + 1 });
+    expect(after.persistence).toMatchObject({ dirty: false, hasPersistedProject: true, saveState: "saved", lostProject: null });
+    expect(history(after, { type: "UNDO" })).toBe(after);
+  });
+
+  it("is no matter for another document, nor for a draft", () => {
+    const draft = history(opened, { type: "IMPORT_SCHEMA", schema: documentOf() });
+    expect(lose(opened, opened.documentGeneration - 1)).toBe(opened);
+    expect(reopen(opened, opened.documentGeneration - 1)).toBe(opened);
+    expect(lose(draft)).toBe(draft);
+    expect(reopen(draft)).toBe(draft);
+  });
+
+  it("is forgotten once the draft is saved, or something else is opened", () => {
+    const lost = lose(edited);
+    const { schema, documentGeneration } = lost;
+    const next: Action[] = [
+      { type: "MARK_SAVED", savedSchema: schema, name: "shop", documentGeneration },
+      { type: "LOAD_SCHEMA", schema }, { type: "LOAD_SAMPLE", schema }, { type: "RESTORE_DRAFT", schema }, { type: "IMPORT_SCHEMA", schema },
+    ];
+    for (const action of next) expect(history(lost, action).persistence.lostProject).toBeNull();
+    // Late answers of an earlier save.
+    expect(history(lost, { type: "MARK_SAVED", savedSchema: schema, documentGeneration: edited.documentGeneration })).toBe(lost);
+    expect(history(lost, { type: "SET_SAVE_STATE", saveState: "error", documentGeneration: edited.documentGeneration })).toBe(lost);
   });
 });
 
@@ -615,6 +688,7 @@ describe("reducer", () => {
       dirty: false,
       hasPersistedProject: false,
       saveState: "idle",
+      lostProject: null,
       browserDraftAvailable: null,
       serverSchema: null,
     });

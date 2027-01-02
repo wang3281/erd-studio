@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { flushSync } from "react-dom";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import {
   listProjects,
@@ -53,24 +54,30 @@ export function ProjectListModal() {
 
   const handleOpen = async (name: string) => {
     const requestId = ++openRequestRef.current;
+    const isCurrent = () => requestId === openRequestRef.current;
     try {
-      const schema = await loadProject(name);
-      if (requestId !== openRequestRef.current) return;
+      const schema = await loadProject(name, { isCurrent });
+      if (!isCurrent()) return;
       if (!schema) {
         setError(`Project "${name}" not found on server`);
         return;
       }
-      dispatch({ type: "LOAD_SCHEMA", schema });
+      // At once, or the answer to a save of the previous document would count for this one.
+      flushSync(() => dispatch({ type: "LOAD_SCHEMA", schema }));
       close();
     } catch (err) {
-      if (requestId !== openRequestRef.current) return;
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : "Failed to open project");
     }
   };
 
   const handleDelete = async (name: string) => {
+    const { schema, documentGeneration, persistence } = state;
+    const isOpenProject = persistence.hasPersistedProject && schema.name === name;
     try {
       await deleteProject(name);
+      // At once, or the answer to a save that is still on its way would connect the screen with a project again.
+      if (isOpenProject) flushSync(() => dispatch({ type: "LOSE_PROJECT", documentGeneration }));
       void refresh();
     } catch (err) {
       if (err instanceof StorageAuthError) {

@@ -210,6 +210,15 @@ export const MAKERS: { [T in Action["type"]]: Maker<T> } = {
     const { documentGeneration } = random.next() < 0.7 ? state : sent;
     return { type: "MERGE_SERVER_SCHEMA", schema: theirs.schema, documentGeneration };
   },
+  LOSE_PROJECT: (random, state, sent) => {
+    if (!state.persistence.hasPersistedProject) return null;
+    return { type: "LOSE_PROJECT", documentGeneration: (random.next() < 0.7 ? state : sent).documentGeneration };
+  },
+  REOPEN_PROJECT: (random, state, sent) => {
+    // The answer can also be about a project that was gone, which the app still asks for.
+    if (!state.persistence.hasPersistedProject && !state.persistence.lostProject) return null;
+    return { type: "REOPEN_PROJECT", schema: makeDocument(random), documentGeneration: (random.next() < 0.7 ? state : sent).documentGeneration };
+  },
   LOAD_SAMPLE: () => ({ type: "LOAD_SAMPLE", schema: createArrangedSample() }),
   RESTORE_DRAFT: (random) => ({ type: "RESTORE_DRAFT", schema: makeDocument(random) }),
   SET_BROWSER_DRAFT_AVAILABLE: (random) => ({ type: "SET_BROWSER_DRAFT_AVAILABLE", available: random.next() < 0.5 }),
@@ -243,7 +252,13 @@ const EDITS = [
 
 /** The actions that change the document or how it is looked at come up more often than the rest. */
 export const WEIGHTED = (Object.keys(MAKERS) as Action["type"][])
+  .filter((type) => type !== "LOSE_PROJECT" && type !== "REOPEN_PROJECT")
   .flatMap((type) => Array.from({ length: /^(ADD|UPDATE|DELETE|MOVE|APPLY|MERGE|UNDO|REDO|SET_VIEW|SET_SELECTION|SET_MODE|SET_ADD|MARK|SET_SAVE)/.test(type) ? 4 : 1 }, () => type));
+
+/** What matters when somebody else deletes a project or puts another in its place, which needs a mix of its own to come up often. */
+export const AROUND_A_LOSS = [
+  "LOSE_PROJECT", "REOPEN_PROJECT", "LOAD_SCHEMA", "MERGE_SERVER_SCHEMA", "SET_SAVE_STATE", "MARK_SAVED", "UNDO", "REDO", "ADD_ENTITY", "DELETE_ENTITY",
+] as const satisfies readonly Action["type"][];
 
 /** Pairs of columns, by name, and among them the ones that a guess joins. Only tables whose name is theirs alone. */
 export function suggestPairs(random: Random, { entities, relations }: ERDSchema): [string, string, string, string][] {

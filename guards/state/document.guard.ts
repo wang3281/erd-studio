@@ -41,8 +41,8 @@ function findUnusable({ entities, viewport }: ERDSchema): string | null {
   return fits ? null : "opens with a place that cannot be drawn";
 }
 
-/** Cards are measured again when they are drawn. */
-const withoutSizes = (schema: ERDSchema) => ({ ...schema, entities: schema.entities.map((entity) => ({ ...entity, width: 0, height: 0 })) });
+/** What is the same from a file and from the server. Cards are measured again when they are drawn, and a project has the name that the server keeps it under. */
+const comparable = (schema: ERDSchema) => ({ ...schema, name: "stored", entities: schema.entities.map((entity) => ({ ...entity, width: 0, height: 0 })) });
 
 /** The first field whose value is of another kind than in the whole document. */
 function findOddField(value: unknown, whole: unknown, path = ""): string | null {
@@ -114,7 +114,7 @@ describe("Documents", () => {
       expect(importFromJSON(exportToJSON(schema)), text).toEqual({ schema, error: null });
       const stored = await openStored(schema);
       expect(stored.told).toBe("done");
-      expect(withoutSizes(stored.schema)).toEqual(withoutSizes(schema));
+      expect(comparable(stored.schema)).toEqual(comparable(schema));
     }
   });
 
@@ -136,7 +136,7 @@ describe("Documents", () => {
 
       const stored = await openStored(damaged);
       if (stored.told !== (error === null ? "done" : "failed")) report(`opening it from the server ends in: ${stored.told}`);
-      else if (error === null && !isDeepStrictEqual(withoutSizes(stored.schema), withoutSizes(schema))) report("opens from the server as something else than from a file");
+      else if (error === null && !isDeepStrictEqual(comparable(stored.schema), comparable(schema))) report("opens from the server as something else than from a file");
     }
     expectAtLeast(500, "damaged documents", count);
     expect([...findings]).toEqual([]);

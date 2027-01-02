@@ -84,6 +84,14 @@ export async function startServer() {
     /** What somebody else does to a project, past the API. */
     write: (name: string, schema: ERDSchema) => db.upsertProject(name, JSON.stringify(schema), {}),
     remove: (name: string) => db.deleteProject(name),
+    /** Deletes the project and creates another one with its name. The server tells versions apart by the millisecond, so this waits for the next one. */
+    replace: (name: string, schema: ERDSchema) => {
+      db.deleteProject(name);
+      for (const start = performance.now(); performance.now() - start < 2;);
+      db.upsertProject(name, JSON.stringify(schema), {});
+    },
+    /** Another one for each project that has had this name. Null if there is none now. */
+    identify: (name: string): string | null => db.getProjectContent(name)?.uid ?? null,
     addEditorSession: (cookies: Map<string, string>) =>
       addCookie(cookies, "erd-editor-session", (hash) => db.createEditorSession("editor", hash, expires)),
     /** A sign-in with GitHub, for an account that may use the AI. */
@@ -109,6 +117,7 @@ export type Server = Awaited<ReturnType<typeof startServer>>;
 // The hooks of the app only work with the very same React.
 const requireFromClient = createRequire(new URL("../../client/package.json", import.meta.url));
 const { createElement: h, useEffect, useLayoutEffect, useReducer, useState } = requireFromClient("react") as typeof import("../../client/node_modules/@types/react/index");
+const { flushSync } = requireFromClient("react-dom") as typeof import("../../client/node_modules/@types/react-dom/index");
 const { createRoot } = requireFromClient("react-dom/client") as typeof import("../../client/node_modules/@types/react-dom/client");
 
 /** A container for React, which draws nothing in it. */
@@ -141,10 +150,13 @@ export async function loadApp() {
 
   /** Is told of each merge with what somebody else has saved. */
   let onMerge = (_before: AppState, _after: AppState): void => {};
+  /** Is told when the app lets go of a project that is gone or replaced, or opens the one that has its name now. */
+  let onLetGo = (_before: AppState, _after: AppState): void => {};
   const change = addHistory(reduceState);
   const appReducer = (before: AppState, action: Action): AppState => {
     const after = change(before, action);
     if (action.type === "MERGE_SERVER_SCHEMA" && after !== before) onMerge(before, after);
+    if ((action.type === "LOSE_PROJECT" || action.type === "REOPEN_PROJECT") && after !== before) onLetGo(before, after);
     return after;
   };
   const size = { width: 1200, height: 800 };
@@ -171,7 +183,7 @@ export async function loadApp() {
       if (viewport) dispatch({ type: "SET_VIEWPORT", viewport });
       // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each move, as on the canvas
     }, [move]);
-    const pull = useServerChanges({ state, dispatch, isPaused: state.persistence.saveState === "saving", onMerged: () => messages.push("merged") });
+    const pull = useServerChanges({ state, dispatch, isPaused: state.persistence.saveState === "saving", onMerged: () => messages.push("merged"), onReplaced: () => messages.push("replaced") });
     const { dirty, hasPersistedProject, serverReachable } = state.persistence;
     const savesItself = state.isEditor && serverReachable === true && hasPersistedProject && dirty;
     useEffect(() => {
@@ -194,18 +206,19 @@ export async function loadApp() {
     if (!isEditor || persistence.serverReachable !== true || (newName === undefined && !persistence.hasPersistedProject)) return "not possible now";
     if (isSaving) return "busy";
     isSaving = true;
+    const isCurrent = () => now.state.documentGeneration === documentGeneration;
     now.dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration });
     try {
       let savedSchema = schema;
-      if (newName !== undefined) await storage.saveProject({ ...schema, name: newName }, { createOnly: true });
+      if (newName !== undefined) await storage.saveProject({ ...schema, name: newName }, { createOnly: true, isCurrent });
       else for (let attempt = 1; ; attempt++) {
         try {
-          await storage.saveProject(savedSchema);
+          await storage.saveProject(savedSchema, { isCurrent });
           break;
         } catch (error) {
           if (!(error instanceof storage.StorageConflictError) || attempt === 3) throw error;
           await now.pull().catch(() => null);
-          if (now.state.documentGeneration !== documentGeneration) throw error;
+          if (!isCurrent()) return "not there"; // The banner or the message about the other project says it.
           savedSchema = now.state.schema;
         }
       }
@@ -224,15 +237,16 @@ export async function loadApp() {
     get offers() { return now.drafts.offers; },
     messages,
     set onMerge(listener: typeof onMerge) { onMerge = listener; },
+    set onLetGo(listener: typeof onLetGo) { onLetGo = listener; },
     dispatch: (action: Action) => now.dispatch(action),
     save,
     /** ProjectListModal: handleOpen. With `isWanted` false, the dialog was closed before the answer came. */
     open: async (name: string, isWanted = () => true): Promise<Told> => {
       try {
-        const schema = await storage.loadProject(name);
+        const schema = await storage.loadProject(name, { isCurrent: isWanted });
         if (!isWanted()) return "done";
         if (!schema) return "not there";
-        now.dispatch({ type: "LOAD_SCHEMA", schema });
+        flushSync(() => now.dispatch({ type: "LOAD_SCHEMA", schema }));
         return "done";
       } catch (error) {
         return nameError(error);
@@ -241,8 +255,10 @@ export async function loadApp() {
     list: () => storage.listProjects(),
     /** ProjectListModal: handleDelete. */
     remove: async (name: string): Promise<Told> => {
+      const { schema, documentGeneration, persistence } = now.state;
       try {
         await storage.deleteProject(name);
+        if (persistence.hasPersistedProject && schema.name === name) flushSync(() => now.dispatch({ type: "LOSE_PROJECT", documentGeneration }));
         return "done";
       } catch (error) {
         return nameError(error);

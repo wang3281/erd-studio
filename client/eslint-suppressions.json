@@ -62,7 +62,7 @@
   },
   "src/core/storage/index.ts": {
     "erd/no-swallowed-answer": {
-      "count": 2
+      "count": 1
     }
   }
 }

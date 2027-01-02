@@ -8,6 +8,7 @@ import { CanvasView, type CameraRequest } from "./components/CanvasView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { InviteDialog } from "./components/InviteDialog";
 import { LinkNotice } from "./components/LinkNotice";
+import { LostProjectNotice } from "./components/LostProjectNotice";
 import { Minimap } from "./components/Minimap";
 import { PathBanner } from "./components/PathBanner";
 import { TableDrawer } from "./components/TableDrawer";
@@ -219,7 +220,10 @@ function AppInner() {
   const viewUrl = useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissingTables: reportMissingTables });
   const [showWelcome, setShowWelcome] = useState(() => !viewUrl.openedFromLink && !isWelcomeDismissed());
 
-  const { serverReachable, hasPersistedProject, dirty } = state.persistence;
+  const { serverReachable, hasPersistedProject, dirty, lostProject } = state.persistence;
+  /** What the message about a lost project said when it was closed. It says something else once there are unsaved edits. */
+  const [closedNotice, setClosedNotice] = useState<{ project: typeof lostProject; dirty: boolean } | null>(null);
+  const isNoticeClosed = closedNotice?.project === lostProject && closedNotice.dirty === dirty;
   const members = usePresence(
     serverReachable === true && hasPersistedProject ? state.schema.name : null,
     displayName,
@@ -375,31 +379,38 @@ function AppInner() {
   const pullServerChanges = useServerChanges({
     state,
     dispatch,
-    isPaused: isPreviewOpen || state.persistence.saveState === "saving",
+    isPaused: isPreviewOpen || showSaveAsDialog || state.persistence.saveState === "saving",
     onMerged: (changes) => {
       const hint = state.isEditor ? " (실행 취소: Cmd/Ctrl+Z)" : "";
       showToast("다른 곳에서 바뀐 내용을 반영했습니다", "info", `${describeTableChanges(changes)}${hint}`);
     },
+    onReplaced: () => showToast(
+      "서버에서 프로젝트가 바뀌어 새로 열었습니다",
+      "info",
+      "삭제 후 다시 만들어졌거나 이전 백업으로 되돌려졌습니다.",
+    ),
   });
 
   const saveOpenProject = useCallback(async ({ isAutomatic }: { isAutomatic: boolean }) => {
     if (inFlightSaveRef.current) return;
     inFlightSaveRef.current = true;
     const docGen = documentGenerationRef.current;
+    const isCurrent = () => documentGenerationRef.current === docGen;
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
       let hasMerged = false;
       let snapshot = schemaRef.current;
       for (let attempt = 1; ; attempt += 1) {
         try {
-          await saveProject(snapshot);
+          await saveProject(snapshot, { isCurrent });
           break;
         } catch (err) {
           if (!(err instanceof StorageConflictError) || attempt === MAX_SAVE_ATTEMPTS) throw err;
           // Somebody else was faster. Their changes and these ones are saved together. Also
           // without a newer version now, because a check that was on its way can have brought it.
           const changes = await pullServerChanges().catch(() => null);
-          if (documentGenerationRef.current !== docGen) throw err;
+          // Another document, or the project is gone or replaced, which has its own message.
+          if (!isCurrent()) throw err;
           hasMerged ||= changes !== null && hasTableChanges(changes);
           snapshot = schemaRef.current;
         }
@@ -407,12 +418,12 @@ function AppInner() {
       const unchanged = isSameContent(schemaRef.current, snapshot);
       dispatch({ type: "MARK_SAVED", savedSchema: snapshot, documentGeneration: docGen });
       // The message about the merge says more.
-      if (documentGenerationRef.current === docGen && unchanged && !hasMerged) {
+      if (isCurrent() && unchanged && !hasMerged) {
         showToast(isAutomatic ? "Auto-saved" : "Saved", isAutomatic ? "info" : "success");
       }
     } catch (err) {
       dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
-      if (documentGenerationRef.current === docGen) {
+      if (isCurrent()) {
         if (err instanceof StorageConflictError) {
           showToast("Save conflict — reload the project before saving again", "info");
         } else if (err instanceof StorageSizeError) {
@@ -463,12 +474,13 @@ function AppInner() {
     inFlightSaveRef.current = true;
     const snapshot = schemaRef.current;
     const docGen = documentGenerationRef.current;
+    const isCurrent = () => documentGenerationRef.current === docGen;
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
     try {
-      await saveProject({ ...snapshot, name }, { createOnly: true });
+      await saveProject({ ...snapshot, name }, { createOnly: true, isCurrent });
       const unchanged = isSameContent(schemaRef.current, snapshot);
       dispatch({ type: "MARK_SAVED", savedSchema: snapshot, name, documentGeneration: docGen });
-      if (documentGenerationRef.current === docGen) {
+      if (isCurrent()) {
         if (unchanged) {
           showToast(`Saved as "${name}"`, "success");
         } else {
@@ -479,7 +491,7 @@ function AppInner() {
       }
     } catch (err) {
       dispatch({ type: "SET_SAVE_STATE", saveState: "error", documentGeneration: docGen });
-      if (documentGenerationRef.current === docGen) {
+      if (isCurrent()) {
         if (err instanceof StorageAuthError) {
           showToast("Editor permission expired — unlock again", "info");
         } else if (err instanceof StorageConflictError) {
@@ -691,6 +703,16 @@ function AppInner() {
           onUnlock={() => setUnlockRequest((current) => current + 1)}
           onRetry={viewUrl.retryLink}
           onDismiss={viewUrl.dismissLink}
+        />
+      )}
+      {lostProject && !isNoticeClosed && (
+        <LostProjectNotice
+          {...lostProject}
+          isUnsaved={dirty}
+          canEdit={state.isEditor}
+          canSave={state.isEditor && serverReachable === true}
+          onSaveAs={openSaveAsDialog}
+          onDismiss={() => setClosedNotice({ project: lostProject, dirty })}
         />
       )}
       {offers.length > 0 && (
