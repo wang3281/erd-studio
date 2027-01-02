@@ -392,6 +392,105 @@ test("a late answer to deleting one project lets go of no other one", async ({ p
   await expect(statusbar).toContainText("Saved");
 });
 
+test.describe("while an answer is on its way, a project is deleted in the list", () => {
+  const openList = (page: Page) => page.locator(".toolbar").getByRole("button", { name: "Open", exact: true }).click();
+  const askToDelete = (page: Page, name: string) => page.getByRole("button", { name: `Delete ${name}` }).click();
+  const confirm = (page: Page) => page.getByRole("button", { name: "Delete", exact: true }).click();
+  const closeList = (page: Page) => page.getByRole("button", { name: "Close", exact: true }).click();
+  /** Holds back the next answer to a request of this kind, which the server has dealt with already. */
+  const delay = async (page: Page, method: string) => {
+    const [dealtWith, released] = [createMoment(), createMoment()];
+    let isHeld = false;
+    await page.route("**/api/projects/*", async (route) => {
+      if (isHeld || route.request().method() !== method) return route.fallback();
+      isHeld = true;
+      const fulfill = route.fulfill.bind(route);
+      route.fulfill = async (answer) => {
+        dealtWith.reach();
+        await released.reached;
+        return fulfill(answer);
+      };
+      return route.fallback();
+    });
+    const answer = page.waitForResponse((response) => response.request().method() === method && !response.url().endsWith("/projects"));
+    return { dealtWith: dealtWith.reached, release: async () => { released.reach(); await answer; await page.waitForTimeout(300); } };
+  };
+
+  test("and a copy that was deleted is not what the screen is saved as", async ({ page }) => {
+    const { statusbar, comment, saveAs } = await openProject(page);
+    let isCopied = false;
+    await page.route("**/api/projects", (route) => route.fulfill({ json: { projects: [{ name: "copy", updatedAt: "t", version: 1 }] } }));
+    await page.route("**/api/projects/copy", (route) => {
+      isCopied = route.request().method() === "PUT";
+      return route.fulfill({ json: { ok: true, updatedAt: "t", version: 1, uid: "copy" } });
+    });
+    await comment("users", "회원");
+    const copied = await delay(page, "PUT");
+    await page.locator(".toolbar").getByRole("button", { name: "Save As", exact: true }).click();
+    await saveAs("copy");
+    await copied.dealtWith;
+    await page.keyboard.press("Escape");
+    await openList(page);
+    await askToDelete(page, "copy");
+    await confirm(page);
+    await expect.poll(() => isCopied).toBe(false);
+    await copied.release();
+    expect(await statusbar.innerText()).toContain("Save failed"); // At once: the next check would find out as well.
+  });
+
+  test("and a new one that took its name stays", async ({ page }) => {
+    const { project, saveAs } = await openProject(page);
+    const copied = await delay(page, "PUT");
+    await openList(page);
+    await expect(page.getByRole("button", { name: "Delete shop" })).toBeVisible();
+    await closeList(page);
+    project.isDeleted = true; // By somebody else. The list does not know yet.
+    await page.locator(".toolbar").getByRole("button", { name: "Save As", exact: true }).click();
+    await page.route("**/api/projects", (route) => route.fulfill({ json: { projects: [{ name: "shop", updatedAt: "2026-12-29T00:00:00.first", version: 1, uid: "first" }] } }));
+    await saveAs("shop");
+    await copied.dealtWith;
+    await page.keyboard.press("Escape");
+    await openList(page);
+    await askToDelete(page, "shop");
+    await copied.release();
+    await confirm(page);
+    await page.waitForTimeout(300);
+    expect(project).toMatchObject({ uid: "third", isDeleted: false });
+  });
+
+  test("and is not opened again", async ({ page }) => {
+    const { project, statusbar } = await openProject(page);
+    await openList(page);
+    await expect(page.getByRole("button", { name: "Open shop" })).toBeVisible();
+    const opened = await delay(page, "GET");
+    await page.getByRole("button", { name: "Open shop" }).click();
+    await opened.dealtWith;
+    await askToDelete(page, "shop");
+    await confirm(page);
+    await expect(statusbar).toContainText("New draft — Save As required");
+    await opened.release();
+    expect(await statusbar.innerText()).toContain("New draft — Save As required"); // At once: the next check would find out as well.
+    expect(project.isDeleted).toBe(true);
+  });
+
+  test("and the answer to an earlier save does not hide that", async ({ page }) => {
+    const { banner, statusbar, comment, save } = await openProject(page);
+    await comment("users", "회원");
+    const saved = await delay(page, "PUT");
+    await save();
+    await saved.dealtWith;
+    await openList(page);
+    await askToDelete(page, "shop");
+    const deleted = await delay(page, "DELETE");
+    await confirm(page);
+    await deleted.dealtWith;
+    await saved.release();
+    await deleted.release();
+    await expect(banner).toContainText("서버에서 삭제되었습니다");
+    await expect(statusbar).toContainText("New draft — Save As required");
+  });
+});
+
 test("a late refusal of a save is not taken for news about the project that is open now", async ({ page }) => {
   const { statusbar, banner, comment, save } = await openProject(page);
   const [sent, answered] = [createMoment(), createMoment()];

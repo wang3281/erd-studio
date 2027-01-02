@@ -77,6 +77,8 @@ export class StorageConflictError extends Error {
 
 /** For deleting a project that is not open. */
 const listedProjectVersions = new Map<string, string>();
+/** How often a project of this name was deleted here. An answer to a question from before that is about one that is gone. */
+const deletions = new Map<string, number>();
 
 /** The version of a project that the server has. */
 interface ProjectVersion {
@@ -87,6 +89,8 @@ interface ProjectVersion {
   uid: string | undefined;
   /** One more after each save. */
   version: number | undefined;
+  /** Stays the same while the document on the screen is saved and merged. */
+  origin: object;
   /** What the server has in it. A save then sends only what changed. Null if the next one should send everything. */
   lists: Pick<ERDSchema, "entities" | "relations"> | null;
 }
@@ -97,9 +101,10 @@ interface ProjectVersion {
  */
 let attached: ProjectVersion | null = null;
 
-function attach(project: ProjectVersion): void {
+function attach(project: ProjectVersion, { isCreated = false } = {}): void {
   attached = project;
-  if (project.validator && listedProjectVersions.has(project.name)) {
+  // The list may still ask about deleting the project that had the name of a created one before.
+  if (project.validator && listedProjectVersions.has(project.name) && !isCreated) {
     listedProjectVersions.set(project.name, project.validator);
   }
 }
@@ -223,13 +228,14 @@ export interface LoadProjectOptions extends AnswerOptions {
 }
 
 export async function loadProject(name: string, options: LoadProjectOptions = {}): Promise<ERDSchema | null> {
+  const deletionsBefore = deletions.get(name);
   const early = options.quietAuthFailure ? takeStartupProject(name) : undefined;
   const res = await (early ?? request(`/api/projects/${encodeURIComponent(name)}`, {}, !options.quietAuthFailure));
   if (res.status === 401 && options.quietAuthFailure) throw new StorageAuthError();
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
   const opened = await readProject(name, res);
-  if (!opened) return null;
+  if (!opened || deletions.get(name) !== deletionsBefore) return null;
   if (options.isCurrent?.() !== false) attach(opened.project);
   return opened.schema;
 }
@@ -264,7 +270,7 @@ export async function checkProject({ isLost }: { isLost: boolean }): Promise<Ser
   const { schema, project } = found;
   const kind = isReplaced(known, project) ? "replaced" : isLost ? "back" : "newer";
   if (kind === "newer" && project.validator === known.validator) return null;
-  return { kind, schema, attach: () => attach(project) };
+  return { kind, schema, attach: () => attach(kind === "newer" ? { ...project, origin: known.origin } : project) };
 }
 
 /** Null for anything that the server does not send, such as the page of a proxy or a sign-in page. */
@@ -290,6 +296,7 @@ function readVersion(name: string, res: Response, data: Record<string, unknown>,
     validator: validatorFromResponse(res, data),
     uid: typeof data.uid === "string" ? data.uid : undefined,
     version: typeof data.version === "number" ? data.version : undefined,
+    origin: {},
     lists,
   };
 }
@@ -337,6 +344,7 @@ export async function saveProject(schema: ERDSchema, options: SaveProjectOptions
   if (known && !validator) throw new Error("Failed to save project: its version on the server is unknown");
   const headers = new Headers(validator ? { "If-Match": etagFor(validator) } : { "If-None-Match": "*" });
 
+  const deletionsBefore = deletions.get(schema.name);
   const path = `/api/projects/${encodeURIComponent(schema.name)}`;
   const schemaJson = JSON.stringify(schema);
   const pendingChange = failedChanges < MAX_FAILED_CHANGES && known?.lists
@@ -369,7 +377,10 @@ export async function saveProject(schema: ERDSchema, options: SaveProjectOptions
   const saved = data && readVersion(schema.name, res, data, schema);
   // Nothing says that the server has stored it.
   if (!saved?.validator) throw new Error("Failed to save project: unexpected answer");
-  if (options.isCurrent?.() !== false) attach(saved);
+  if (deletions.get(schema.name) !== deletionsBefore) throw new Error("Failed to save project: it was deleted meanwhile");
+  if (options.isCurrent?.() === false) return;
+  if (known) attach({ ...saved, origin: known.origin });
+  else attach(saved, { isCreated: true });
 }
 
 /** Returns whether the document on the screen is still of that project. A new one can have been saved under its name meanwhile. */
@@ -377,7 +388,7 @@ export async function deleteProject(name: string): Promise<boolean> {
   const open = attached?.name === name ? attached : null;
   if (!open?.validator && !listedProjectVersions.has(name)) {
     const projects = await listProjects();
-    if (!projects.some((project) => project?.name === name)) return open !== null && open === attached;
+    if (!projects.some((project) => project?.name === name)) return open !== null && open.origin === attached?.origin;
   }
   const expectedValidator = listedProjectVersions.get(name) ?? open?.validator;
   if (!expectedValidator) throw new Error("Project validator is unavailable");
@@ -399,7 +410,8 @@ export async function deleteProject(name: string): Promise<boolean> {
   const isDeleted = res.ok ? (await readAnswer(res))?.ok === true : await isGoneAnswer(res);
   if (!isDeleted) throw new Error(`Failed to delete project (${res.status})`);
   listedProjectVersions.delete(name);
-  return open !== null && open === attached;
+  deletions.set(name, (deletions.get(name) ?? 0) + 1);
+  return open !== null && open.origin === attached?.origin;
 }
 
 export function exportToJSON(schema: ERDSchema): string {
