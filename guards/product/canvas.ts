@@ -180,7 +180,7 @@ export function reopenFromLink(diagram: Diagram, view: View, size: Size) {
     schema: { version: 1, name: "", viewport: { x: 0, y: 0, zoom: 1 }, ...diagram },
     viewport: view.viewport, selection: view.selection, view, isSample: false,
     ui: { showDDLModal: false, showProjectList: false, showInferredRelations: view.showInferred, showAIModal: false, showAISettingsModal: false },
-    persistence: { serverReachable: true, dirty: false, hasPersistedProject: false, serverSchema: null, saveState: "saved", browserDraftAvailable: null },
+    persistence: { serverReachable: true, dirty: false, hasPersistedProject: false, serverSchema: null, saveState: "saved", lostProject: null, browserDraftAvailable: null },
   }, size, "");
   return { search, ...applySharedView(parseSharedView(search), diagram, resolveDomains(diagram.entities)) };
 }

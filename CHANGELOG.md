@@ -17,6 +17,10 @@ All notable changes will be documented in this file. The project follows Semanti
 - DDL import says so when it skips a `COMMENT ON` for a table that the SQL does not create.
 - Links find tables and columns whose names have spaces at their ends or line breaks. If several names look alike, a link selects none of them. If tables are called `a`, `a` and `a~2`, the second one is now `a~3` in links, because `a~2` is the name of the third.
 
+### Fixed
+
+- An open project that somebody deletes, or replaces with another one of the same name or an older backup, is no longer merged with the new one or created again. Unsaved edits stay on the screen as a draft for Save As, and without any the new project opens. A save that gets a sign-in page as its answer no longer counts as saved, and opening a project and cancelling no longer lets the next save overwrite what somebody else saved.
+
 ## 0.1.0-alpha.4 — 2026-12-29
 
 ### Upgrading from 0.1.0-alpha.3

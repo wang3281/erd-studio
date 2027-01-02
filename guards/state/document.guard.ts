@@ -114,7 +114,7 @@ describe("Documents", () => {
       expect(importFromJSON(exportToJSON(schema)), text).toEqual({ schema, error: null });
       const stored = await openStored(schema);
       expect(stored.told).toBe("done");
-      expect(withoutSizes(stored.schema)).toEqual(withoutSizes(schema));
+      expect(withoutSizes(stored.schema)).toEqual(withoutSizes({ ...schema, name: "stored" })); // The name that the server keeps it under.
     }
   });
 
@@ -136,7 +136,7 @@ describe("Documents", () => {
 
       const stored = await openStored(damaged);
       if (stored.told !== (error === null ? "done" : "failed")) report(`opening it from the server ends in: ${stored.told}`);
-      else if (error === null && !isDeepStrictEqual(withoutSizes(stored.schema), withoutSizes(schema))) report("opens from the server as something else than from a file");
+      else if (error === null && !isDeepStrictEqual(withoutSizes(stored.schema), withoutSizes({ ...schema, name: "stored" }))) report("opens from the server as something else than from a file");
     }
     expectAtLeast(500, "damaged documents", count);
     expect([...findings]).toEqual([]);

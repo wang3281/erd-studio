@@ -25,6 +25,7 @@ const PLAIN = {
   "discard": (world) => world.discard(),
   "somebody else saves": (world) => world.changeElsewhere(),
   "somebody else deletes": (world) => world.deleteElsewhere(),
+  "somebody else puts another project in its place": (world) => world.replaceElsewhere(),
   "the browser closes the database": (world) => world.closeDatabase(),
   "the disk is full": (world) => world.fillDisk(),
   "the disk has room again": (world) => world.freeDisk(),
@@ -33,6 +34,7 @@ const ASKING = {
   "save": (world) => world.save(),
   "save as new": (world) => world.saveAs(`${world.project} copy ${++world.copies}`),
   "save as an existing one": (world) => world.saveAs(world.other),
+  "save as the same name": (world) => world.saveAs(world.project),
   "open again": (world) => world.open(world.project),
   "open another": (world) => world.open(world.other),
   "open, and cancel": (world) => world.open(world.project, false),
@@ -60,6 +62,8 @@ interface Visit {
   app: App;
   /** The project on the canvas, by the name that it was opened or saved under. */
   name: string | null;
+  /** Which of the projects that had this name it is. Missing if the answer was so slow that nobody knows. */
+  uid?: string | null;
   /** The work that had time to be written down. */
   written?: string;
   /** Whether the address named a project, which the view in it belongs to. */
@@ -75,7 +79,7 @@ interface Place {
 const createPlace = (): Place => ({ tab: new Tab(), own: new Set() });
 let worlds = 0;
 /** What all worlds together have seen, so that a guard can tell that it still sees something. */
-export const seen = { saves: 0, refusals: 0, offers: 0 };
+export const seen = { saves: 0, refusals: 0, offers: 0, losses: 0 };
 
 /**
  * One person with two tabs, somebody else who works on the same project, and
@@ -108,9 +112,12 @@ export class World {
   private merges = 0;
   /** What was on the canvas since a save began, because the app may save again with what it has merged. */
   private readonly merged = new Set<string>();
+  /** Which project a table was made for, as a number. All that is there at the start is 0. */
+  private readonly origins = new Map<string, number>();
+  /** That of the project on the server. */
+  private origin = 0;
   /** Whether somebody else changed the project, and this person has not been shown. */
   private isNews = false;
-  private isKnownDeleted = false;
   /** How often the project was changed or deleted other than by a save of this person. */
   private changes = 0;
   private trouble: Trouble | null = null;
@@ -129,6 +136,9 @@ export class World {
     return schema && workOf(schema);
   }
   private report(problem: string): void { this.problems.add(problem); }
+  private originsOf(work: string | null): number[] { return [...new Set(tablesOf(work).map((table) => this.origins.get(table) ?? 0))]; }
+  /** Whether the project that is open there is gone, or another one has its name. */
+  private isLost({ name, uid }: Visit): boolean { return name === this.project && uid !== undefined && uid !== this.server.identify(name); }
 
   async begin(): Promise<void> {
     const schema = createProject(this.project, this.setting.start === "a large project" ? 80 : 1);
@@ -146,9 +156,12 @@ export class World {
     await this.browser.load(place.tab, url, async () => {
       const app = await loadApp();
       app.onMerge = (before, after) => this.follow(place, before, after);
+      app.onLetGo = (before, after) => this.letGo(place, before, after);
       place.visit = { app, name: null, isLinked: url.includes("project=") };
     });
-    if (this.app.state.persistence.hasPersistedProject) this.visit.name = new URLSearchParams(url.slice(1)).get("project");
+    if (!this.app.state.persistence.hasPersistedProject) return;
+    this.visit.name = new URLSearchParams(url.slice(1)).get("project");
+    this.visit.uid = this.server.identify(this.visit.name!);
   }
 
   /** Law: when the app brings in what somebody else saved, it takes all of it, and keeps all that is unsaved here. */
@@ -169,6 +182,35 @@ export class World {
     own.add(to);
     if (this.browser.isDiskFull) this.unsure.add(to);
   }
+  /** Law: unsaved work stays as it is when its project is gone or replaced. Without any, the app shows what has the name now, and nothing of it gets lost or mixed. */
+  private letGo({ visit, own }: Place, before: AppState, after: AppState): void {
+    const [from, to] = [before, after].map(({ schema }) => workOf(schema));
+    seen.losses++;
+    if (visit!.name !== null && visit!.uid && visit!.uid === this.server.identify(visit!.name)) this.report("lets go of a project that is still there");
+    this.isNews = false;
+    if (after.persistence.hasPersistedProject) {
+      if (before.persistence.dirty) this.report("loses unsaved work when another project has the name");
+      this.look(to);
+      this.merges++;
+      // A slow answer can be about an earlier one.
+      Object.assign(visit!, { name: this.project, uid: to === this.stored ? this.server.identify(this.project) : undefined });
+      return;
+    }
+    visit!.name = null;
+    if (to !== from || after.persistence.dirty !== before.persistence.dirty) this.report("changes what is on the canvas when its project is gone");
+    if (!after.persistence.lostProject) this.report("does not say that the project is gone");
+    if (after.persistence.dirty) own.add(to);
+  }
+  /** Law: no work of one project gets into another one with its name, neither on a canvas nor on the server. */
+  private checkOrigins(): void {
+    const works = this.places.flatMap(({ visit }) => (visit ? [workOf(visit.app.state.schema)] : []));
+    if ([this.stored, ...works].some((work) => this.originsOf(work).length > 1)) this.report("mixes a project with another one of the same name");
+    for (const { visit } of this.places) {
+      if (visit?.name !== this.project || visit.uid === undefined || this.isLost(visit)) continue;
+      const [origin] = this.originsOf(workOf(visit.app.state.schema));
+      if (origin !== undefined && origin !== this.origin) this.report("shows the work of a project that is gone as the one that has its name");
+    }
+  }
   private look(work: string): void { tablesOf(work).forEach((table) => this.shown.add(table)); }
 
   async take(step: Step): Promise<void> {
@@ -176,6 +218,7 @@ export class World {
     tablesOf(this.stored).forEach((table) => this.published.add(table));
     const { merges } = this;
     const toldBefore = this.app.messages.length;
+    const wasGone = this.stored === null;
     const { app } = this;
     const [name, trouble] = step.split(", but ") as [PlainStep | AskingStep, Trouble | undefined];
     const page = this.here.tab.page!;
@@ -188,6 +231,8 @@ export class World {
     // A slow answer arrives after the step that follows.
     if (isWaiting && this.here.tab.page === page) await page.receive();
     if (this.merges > merges && this.app === app && app.messages.length === toldBefore) this.report("brings in the work of others without a word");
+    if (wasGone && this.stored !== null && !["save as the same name", "somebody else puts another project in its place"].includes(name)) this.report("brings back a project that was deleted, without being asked");
+    this.checkOrigins();
   }
 
   // What the person does.
@@ -205,7 +250,10 @@ export class World {
     if (this.browser.isDiskFull) this.unsure.add(this.work);
   }
   edit(): Promise<void> {
-    return this.change(() => this.app.dispatch({ type: "ADD_ENTITY", entity: createEntity({ name: `edit_${++this.edits}` }) }));
+    const name = `edit_${++this.edits}`;
+    const [origin = this.visit.name === this.project ? this.origin : this.edits] = this.originsOf(this.work);
+    this.origins.set(name, origin);
+    return this.change(() => this.app.dispatch({ type: "ADD_ENTITY", entity: createEntity({ name }) }));
   }
   undo(): Promise<void> { return this.change(() => this.app.dispatch({ type: "UNDO" })); }
 
@@ -260,22 +308,23 @@ export class World {
   async leaveOpen(): Promise<void> {
     const page = this.here.tab.page!;
     const isDue = this.app.state.persistence.dirty && this.app.state.persistence.hasPersistedProject;
-    const isGone = this.stored === null;
     const judge = this.watchSave();
     await this.passTime(60_000);
     this.noteWritten();
-    if (isGone && this.stored !== null) this.report("brings back a project that was deleted, without being asked");
     if (this.stored === this.work) this.settleWork(this.work);
+    if (!page.isWaiting && this.isLost(this.visit)) this.report("does not notice that the project is gone");
     if (!isDue || page.isWaiting) return;
     // It tries twice in a minute, so on a good day it is done now, or somebody has to decide.
-    if (!this.app.state.persistence.dirty) judge("done");
+    if (!this.app.state.persistence.hasPersistedProject) judge("not there");
+    else if (!this.app.state.persistence.dirty) judge("done");
     else if (this.isNews) judge("conflict");
   }
 
   /** Remembers how things are before a save. The function that it returns compares them with the outcome. */
   private watchSave(): (told: Told) => void {
-    const { work, trouble, isNews, isKnownDeleted, stored: before, changes } = this;
+    const { work, trouble, stored: before, changes } = this;
     const isProject = this.visit.name === this.project;
+    const isLost = this.isLost(this.visit);
     this.merged.clear();
     return (told) => {
       if (told === "not possible now" || told === "busy") return;
@@ -283,11 +332,10 @@ export class World {
       const isOverlapped = this.changes !== changes; // The answer was slow, and is about how it was before.
       if (isProject && !isOverlapped) {
         const after = this.stored;
-        const isGone = before === null;
         if (tablesOf(before).some((table) => !this.shown.has(table) && !tablesOf(after).includes(table))) this.report("overwrites what somebody else saved, which was never on this canvas");
         else if (told === "done" && after !== work && !this.merged.has(after ?? "")) this.report("says that it is saved, but it is not");
-        else if (!trouble && isNews && isGone && told !== "conflict") this.report(`does not say that somebody else deleted the project, but: ${told}`);
-        if (!trouble && !isGone && !isKnownDeleted && told !== "done") this.report(`refuses to save (${told}), although nothing is in the way`);
+        else if (!trouble && isLost && told !== "not there") this.report(`does not say that somebody else deleted the project, but: ${told}`);
+        if (!trouble && !isLost && told !== "done") this.report(`refuses to save (${told}), although nothing is in the way`);
       }
       if (told !== "done") return;
       this.settleWork(work);
@@ -297,17 +345,21 @@ export class World {
   }
 
   saveAs(name: string): Promise<void> {
-    const { work, trouble, visit } = this;
+    const { work, trouble, visit, changes } = this;
     const before = this.server.read(name);
     return this.ask(() => this.app.save(name), (told) => {
       if (told === "not possible now" || told === "busy") return;
-      const after = this.server.read(name);
-      if (before && workOf(before) !== workOf(after!)) this.report("Save As replaces a project that was there");
-      if (told === "done" && (!after || workOf(after) !== work)) this.report("says that it is saved, but it is not");
+      // The answer was slow, and is about how it was before.
+      const isOverlapped = name === this.project && this.changes !== changes;
+      const after = isOverlapped ? null : this.server.read(name);
+      if (before && after && workOf(before) !== workOf(after)) this.report("Save As replaces a project that was there");
+      if (told === "done" && !isOverlapped && (!after || workOf(after) !== work)) this.report("says that it is saved, but it is not");
       if (!trouble && told !== (before ? "conflict" : "done")) this.report(`Save As ends in: ${told}`);
       if (told !== "done") return;
       this.settleWork(work);
       visit.name = name;
+      visit.uid = isOverlapped ? undefined : this.server.identify(name);
+      if (name === this.project && !isOverlapped) [this.origin = this.origin] = this.originsOf(work);
     });
   }
 
@@ -317,18 +369,18 @@ export class World {
   }
 
   open(name: string, isWanted = true): Promise<void> {
-    const { trouble, visit } = this;
+    const { trouble, visit, changes } = this;
     return this.ask(() => this.app.open(name, () => isWanted), (told) => {
       const stored = this.server.read(name);
       if (!isWanted) return;
-      if (told === "done") visit.name = name;
-      if (name === this.project && (told === "done" || told === "not there")) this.learn(told === "not there");
+      if (told === "done") Object.assign(visit, { name, uid: this.changes === changes ? this.server.identify(name) : undefined });
+      if (name === this.project && told === "done") this.isNews = false;
       if (!trouble && told !== (stored ? "done" : "not there")) this.report(`cannot open a project: ${told}`);
     });
   }
 
   async remove(): Promise<void> {
-    const { trouble, visit } = this;
+    const { trouble } = this;
     const isThere = this.stored !== null;
     this.here.tab.page!.trouble = null;
     await this.app.list(); // The dialog shows the list first.
@@ -338,19 +390,24 @@ export class World {
       if (!trouble && isThere && told !== "done") this.report(`cannot delete a project: ${told}`);
       if (told !== "done") return;
       this.changes++;
-      this.learn(true);
-      if (visit.name === this.project) visit.name = null;
+      this.isNews = false;
     });
-  }
-  /** This person now knows how the project is on the server. */
-  private learn(isDeleted: boolean): void {
-    this.isNews = false;
-    this.isKnownDeleted = isDeleted;
   }
 
   async changeElsewhere(): Promise<void> {
     if (this.stored === null) return;
-    this.server.write(this.project, { ...createProject(this.project, 1), entities: [createEntity({ name: `elsewhere_${++this.edits}` })] });
+    this.server.write(this.project, this.createElsewhere());
+    this.isNews = true;
+    this.changes++;
+  }
+  private createElsewhere(): ERDSchema {
+    const name = `elsewhere_${++this.edits}`;
+    this.origins.set(name, this.origin);
+    return { ...createProject(this.project, 1), entities: [createEntity({ name })] };
+  }
+  async replaceElsewhere(): Promise<void> {
+    this.origin = this.edits + 1;
+    this.server.replace(this.project, this.createElsewhere());
     this.isNews = true;
     this.changes++;
   }

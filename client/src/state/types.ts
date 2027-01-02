@@ -55,6 +55,11 @@ export interface AppState {
     /** The project as the server had it when it was opened, saved or compared last. Null for a local draft. */
     serverSchema: ERDSchema | null;
     saveState: SaveState;
+    /**
+     * The project that this local draft was, until it was no longer on the server.
+     * Without unsaved changes the draft waits for a project that is gone. See isWaitingForProject().
+     */
+    lostProject: { name: string; reason: "gone" | "replaced" } | null;
     /** Whether unsaved changes can be backed up in this browser (null until first attempt). */
     browserDraftAvailable: boolean | null;
   };
@@ -100,6 +105,8 @@ export type Action =
   | { type: "SET_SCHEMA_NAME"; name: string }
   | { type: "LOAD_SCHEMA"; schema: ERDSchema }
   | { type: "MERGE_SERVER_SCHEMA"; schema: ERDSchema; documentGeneration: number }
+  | { type: "LOSE_PROJECT"; documentGeneration: number }
+  | { type: "REOPEN_PROJECT"; schema: ERDSchema; documentGeneration: number }
   | { type: "LOAD_SAMPLE"; schema: ERDSchema }
   | { type: "RESTORE_DRAFT"; schema: ERDSchema }
   | { type: "SET_BROWSER_DRAFT_AVAILABLE"; available: boolean }

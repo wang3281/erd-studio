@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { flushSync } from "react-dom";
 import { useAppState, useAppDispatch } from "../state/hooks";
 import {
   listProjects,
   loadProject,
   deleteProject,
   StorageAuthError,
+  StorageConflictError,
   type ProjectMeta,
 } from "../core/storage/index";
 import { ModalFrame } from "./ModalFrame";
@@ -16,7 +18,8 @@ export function ProjectListModal() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ProjectMeta | null>(null);
+  const deleteRequestRef = useRef(0);
   const openRequestRef = useRef(0);
 
   const isOpen = state.ui.showProjectList;
@@ -53,33 +56,41 @@ export function ProjectListModal() {
 
   const handleOpen = async (name: string) => {
     const requestId = ++openRequestRef.current;
+    const isCurrent = () => requestId === openRequestRef.current;
     try {
-      const schema = await loadProject(name);
-      if (requestId !== openRequestRef.current) return;
+      const schema = await loadProject(name, { isCurrent });
+      if (!isCurrent()) return;
       if (!schema) {
         setError(`Project "${name}" not found on server`);
         return;
       }
-      dispatch({ type: "LOAD_SCHEMA", schema });
+      // At once, or the answer to a save of the previous document would count for this one.
+      flushSync(() => dispatch({ type: "LOAD_SCHEMA", schema }));
       close();
     } catch (err) {
-      if (requestId !== openRequestRef.current) return;
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : "Failed to open project");
     }
   };
 
-  const handleDelete = async (name: string) => {
+  const handleDelete = async (project: ProjectMeta) => {
+    const { documentGeneration } = state;
+    const requestId = ++deleteRequestRef.current;
+    const isWanted = () => requestId === deleteRequestRef.current;
     try {
-      await deleteProject(name);
+      const isOpenProject = await deleteProject(project, isWanted);
+      // At once, or the answer to a save that is still on its way would connect the screen with a project again.
+      if (isOpenProject) flushSync(() => dispatch({ type: "LOSE_PROJECT", documentGeneration }));
       void refresh();
     } catch (err) {
+      if (err instanceof StorageConflictError) await refresh(); // What is there now can be looked at, and deleted.
       if (err instanceof StorageAuthError) {
         setError("Editor permission required to delete projects");
       } else {
         setError(err instanceof Error ? err.message : "Delete failed");
       }
     } finally {
-      setPendingDelete(null);
+      if (isWanted()) setPendingDelete(null);
     }
   };
 
@@ -124,7 +135,7 @@ export function ProjectListModal() {
                   </button>
                   <button
                     className="btn-delete"
-                    onClick={() => setPendingDelete(p.name)}
+                    onClick={() => setPendingDelete(p)}
                     aria-label={`Delete ${p.name}`}
                     disabled={!state.isEditor}
                     title={state.isEditor ? undefined : "Unlock to delete"}
@@ -147,13 +158,16 @@ export function ProjectListModal() {
         title="Delete saved project?"
         message={
           pendingDelete
-            ? `Remove "${pendingDelete}" for the entire team? This cannot be undone.`
+            ? `Remove "${pendingDelete.name}" for the entire team? This cannot be undone.`
             : ""
         }
         confirmLabel="Delete"
         cancelLabel="Keep"
         variant="danger"
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => {
+          deleteRequestRef.current += 1;
+          setPendingDelete(null);
+        }}
         onConfirm={() => pendingDelete && handleDelete(pendingDelete)}
       />
     </>

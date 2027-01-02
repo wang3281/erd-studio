@@ -14,7 +14,7 @@ describe("Projects on the server, with a network that fails and somebody else wh
   beforeAll(async () => { server = await startServer(); });
   afterAll(() => server.stop());
 
-  /** The app never says that work is saved when it is not, writes over nothing that it has not shown, and tells of each save that was refused. */
+  /** The app never says that work is saved when it is not, writes over nothing that it has not shown, tells of each save that was refused, and never takes a project for another one of the same name. */
   it("saves what it says it saved, and nothing over the work of others", async () => {
     const cookies = new Map<string, string>();
     server.addEditorSession(cookies);
@@ -22,12 +22,14 @@ describe("Projects on the server, with a network that fails and somebody else wh
     const found = await explore({
       random, count: 160, length: 9, settings: SETTINGS, run: runWorld(server, cookies), pickTrouble: pickTrouble(random, 40),
       steps: {
-        "edit": 4, "undo": 1, "save": 5, "save as new": 1, "save as an existing one": 1, "leave it open for a minute": 2,
+        "edit": 4, "undo": 1, "save": 5, "save as new": 1, "save as an existing one": 1, "save as the same name": 1, "leave it open for a minute": 2,
         "open again": 2, "open another": 1, "open, and cancel": 2, "delete": 1, "somebody else saves": 2, "somebody else deletes": 1,
+        "somebody else puts another project in its place": 2,
       } satisfies { [Step in StepName]?: number },
     });
     expectAtLeast(100, "saves", seen.saves);
     expectAtLeast(30, "saves that were refused", seen.refusals);
+    expectAtLeast(30, "open projects that were gone or replaced", seen.losses);
     await expectOnlyKnown("saving", found);
   }, TIME_LIMIT);
 });

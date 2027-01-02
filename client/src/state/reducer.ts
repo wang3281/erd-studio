@@ -74,6 +74,7 @@ export function createInitialState(): AppState {
       hasPersistedProject: false,
       serverSchema: null,
       saveState: "idle",
+      lostProject: null,
       browserDraftAvailable: null,
     },
     ui: { showDDLModal: false, showProjectList: false, showInferredRelations: false, showAIModal: false, showAISettingsModal: false },
@@ -105,6 +106,51 @@ function addRelations(state: AppState, added: Relation[]): AppState {
   const { selection } = state;
   const isGone = selection.type === "relation" && !relations.some(({ id }) => id === selection.relationId);
   return { ...state, schema: { ...state.schema, relations }, selection: isGone ? { type: "none" } : selection };
+}
+
+function openProject(state: AppState, opened: AppState["schema"]): AppState {
+  const schema = recalcAllEntities(opened);
+  return {
+    ...state,
+    schema,
+    viewport: opened.viewport
+      ? { offsetX: opened.viewport.x, offsetY: opened.viewport.y, zoom: opened.viewport.zoom }
+      : state.viewport,
+    view: resetView(state.view),
+    selection: { type: "none" },
+    mode: "select",
+    addRelationState: null,
+    documentGeneration: state.documentGeneration + 1,
+    isSample: false,
+    persistence: {
+      ...state.persistence,
+      dirty: false,
+      hasPersistedProject: true,
+      serverSchema: schema,
+      saveState: "saved",
+      lostProject: null,
+    },
+  };
+}
+
+/** Everything on the screen stays, but as a local draft, which no save and no check may connect with a project. */
+function detach(state: AppState, reason: "gone" | "replaced"): AppState {
+  return {
+    ...state,
+    documentGeneration: state.documentGeneration + 1,
+    persistence: {
+      ...state.persistence,
+      hasPersistedProject: false,
+      serverSchema: null,
+      saveState: "idle",
+      lostProject: { name: state.schema.name, reason },
+    },
+  };
+}
+
+/** Whether the project on the screen is gone from the server, and may still come back. An edit ends that. */
+export function isWaitingForProject({ lostProject, dirty }: AppState["persistence"]): boolean {
+  return lostProject !== null && !dirty;
 }
 
 function reduceCore(state: AppState, action: Action): AppState {
@@ -276,6 +322,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           ...state.persistence,
           hasPersistedProject: false,
           serverSchema: null,
+          lostProject: null,
         },
       };
 
@@ -348,28 +395,19 @@ function reduceCore(state: AppState, action: Action): AppState {
     case "SET_SCHEMA_NAME":
       return { ...state, schema: { ...state.schema, name: action.name } };
 
-    case "LOAD_SCHEMA": {
-      const schema = recalcAllEntities(action.schema);
-      return {
-        ...state,
-        schema,
-        viewport: action.schema.viewport
-          ? { offsetX: action.schema.viewport.x, offsetY: action.schema.viewport.y, zoom: action.schema.viewport.zoom }
-          : state.viewport,
-        view: resetView(state.view),
-        selection: { type: "none" },
-        mode: "select",
-        addRelationState: null,
-        documentGeneration: state.documentGeneration + 1,
-        isSample: false,
-        persistence: {
-          ...state.persistence,
-          dirty: false,
-          hasPersistedProject: true,
-          serverSchema: schema,
-          saveState: "saved",
-        },
-      };
+    case "LOAD_SCHEMA":
+      return openProject(state, action.schema);
+
+    case "LOSE_PROJECT":
+      if (action.documentGeneration !== state.documentGeneration || !state.persistence.hasPersistedProject) return state;
+      return detach(state, "gone");
+
+    case "REOPEN_PROJECT": {
+      // Another project has the name of the open one now, or the one that was gone is back.
+      const { dirty, hasPersistedProject } = state.persistence;
+      if (action.documentGeneration !== state.documentGeneration) return state;
+      if (hasPersistedProject && dirty) return detach(state, "replaced");
+      return hasPersistedProject || isWaitingForProject(state.persistence) ? openProject(state, action.schema) : state;
     }
 
     case "MERGE_SERVER_SCHEMA": {
@@ -415,6 +453,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           dirty: false,
           hasPersistedProject: false,
           serverSchema: null,
+          lostProject: null,
           saveState: "idle",
         },
       };
@@ -437,6 +476,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           dirty: true,
           hasPersistedProject: false,
           serverSchema: null,
+          lostProject: null,
           saveState: "idle",
         },
       };
@@ -534,6 +574,7 @@ function reduceCore(state: AppState, action: Action): AppState {
           hasPersistedProject: true,
           serverSchema: action.savedSchema ?? schema,
           saveState: isCurrent ? "saved" : "idle",
+          lostProject: null,
         },
       };
     }

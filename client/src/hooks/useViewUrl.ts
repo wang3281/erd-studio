@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch } from "react";
+import { flushSync } from "react-dom";
 import { loadProject, StorageAuthError } from "../core/storage/index";
 import { isEmptySharedView, mergeSharedView, parseSharedView, type SharedView } from "../core/share/viewUrl";
 import { resolveDomains } from "../core/model/domains";
@@ -55,18 +56,19 @@ export function useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissi
     if (!linkProject || serverReachable !== true) return;
     let cancelled = false;
     const generation = latest.current.documentGeneration;
-    loadProject(linkProject, { quietAuthFailure: true }).then(
+    // Someone who started working while this was loading keeps their work.
+    const isUntouched = () => latest.current.documentGeneration === generation && !latest.current.persistence.dirty;
+    loadProject(linkProject, { quietAuthFailure: true, isCurrent: () => !cancelled && isUntouched() }).then(
       (loaded) => {
         if (cancelled) return;
-        // Someone who started working while this was loading keeps their work.
-        const now = latest.current;
-        if (now.documentGeneration !== generation || now.persistence.dirty) {
+        if (!isUntouched()) {
           setLink(null);
         } else if (loaded) {
           expectedRef.current = "link";
           if (loaded.entities.length === 0) pendingRef.current = null; // nothing to apply it to
           setLink(null);
-          dispatch({ type: "LOAD_SCHEMA", schema: loaded });
+          // At once, or the answer to a save of the previous document would count for this one.
+          flushSync(() => dispatch({ type: "LOAD_SCHEMA", schema: loaded }));
         } else {
           setLink({ project: linkProject, status: "missing" });
         }

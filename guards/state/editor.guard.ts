@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAKERS, suggestPairs, WEIGHTED, type Maker, type Random, type Snapshot } from "./actions";
+import { AROUND_A_LOSS, MAKERS, suggestPairs, WEIGHTED, type Maker, type Random, type Snapshot } from "./actions";
 import { expectAtLeast, expectOnlyKnown } from "../lib/known";
 import { createRandom } from "../lib/random";
 import {
@@ -8,6 +8,7 @@ import {
 } from "../product/state";
 
 const WALKS = 150;
+const WALKS_AROUND_A_LOSS = 50;
 const STEPS = 30;
 
 /** A document as the person knows it, without where the camera is. */
@@ -30,7 +31,7 @@ const REPLACING: Partial<Record<Type, (after: AppState) => Document>> = {
   LOAD_SAMPLE: ({ schema }) => ({ clean: contentOf(schema), isStored: false }),
 };
 /** Nobody expects these to be undone. */
-const NOT_UNDONE = new Set<Type>(["UNDO", "REDO", "LOAD_SCHEMA", "RESTORE_DRAFT", "SET_SCHEMA_NAME", "MARK_SAVED"]);
+const NOT_UNDONE = new Set<Type>(["UNDO", "REDO", "LOAD_SCHEMA", "RESTORE_DRAFT", "SET_SCHEMA_NAME", "MARK_SAVED", "LOSE_PROJECT", "REOPEN_PROJECT"]);
 
 /** Everything that the lines and cards are worked out from. That takes seconds in a large project, so it is only done for a new list. */
 const pictureOf = ({ schema, view }: AppState) => [schema.entities, schema.relations, view.hiddenEntityIds];
@@ -152,12 +153,13 @@ describe("The editor, in random sequences of everything that it can do", () => {
     for (const what of findLostReferences(after)) if (!findLostReferences(before).includes(what)) found.add(`${type}: leaves ${what}`);
     if (reduce(after, { type: "REMEASURE" }) !== after) found.add(`${type}: leaves cards of the wrong size`);
     const isUndo = type === "UNDO" || type === "REDO";
+    const isReplacing = REPLACING[type] || (type === "REOPEN_PROJECT" && after.schema !== before.schema);
     // Marks that were wrong when somebody else saved them are not the fault of the merge.
     const wrongMarks = new Set([before.schema, ...(type === "MERGE_SERVER_SCHEMA" ? [action.schema] : [])].flatMap((schema) => [...findWrongMarks(schema).keys()]));
-    for (const [side, problem] of REPLACING[type] || isUndo ? [] : findWrongMarks(after.schema)) {
+    for (const [side, problem] of isReplacing || isUndo ? [] : findWrongMarks(after.schema)) {
       if (problem !== UNCLEAR && !wrongMarks.has(side)) found.add(`${type}: the foreign key mark of a column ${problem}`);
     }
-    if (!REPLACING[type] && !isUndo && JSON.stringify(pictureOf(before)) === JSON.stringify(pictureOf(after))
+    if (!isReplacing && !isUndo && JSON.stringify(pictureOf(before)) === JSON.stringify(pictureOf(after))
       && pictureOf(after).some((list, index) => list !== pictureOf(before)[index])) found.add(`${type}: has the same picture worked out again`);
 
     if (after.schema !== before.schema && hasSettledGuess(after.schema) && !hasSettledGuess(before.schema)) found.add(`${type}: a guess stays beside the line that settles it`);
@@ -182,7 +184,7 @@ describe("The editor, in random sequences of everything that it can do", () => {
     }
   }
 
-  function walk(seed: number): void {
+  function walk(seed: number, types: readonly Type[]): void {
     const random = createRandom(seed);
     let state = createInitialState();
     let open: Document = { clean: contentOf(state.schema), isStored: false };
@@ -206,7 +208,7 @@ describe("The editor, in random sequences of everything that it can do", () => {
     };
 
     for (let i = 0; i < STEPS; i++) {
-      const type = random.pick(WEIGHTED);
+      const type = random.pick(types);
       const action = makeAction(random, type, state, sent);
       if (!action) continue;
       const before = state;
@@ -216,7 +218,7 @@ describe("The editor, in random sequences of everything that it can do", () => {
       let isStep = hasEdit && !NOT_UNDONE.has(type);
       // More could be done here than the one step that is taken.
       for (let more = 0; more < 2; more++) {
-        const other = makeAction(random, random.pick(WEIGHTED), state, sent);
+        const other = makeAction(random, random.pick(types), state, sent);
         if (other) checkStep(before, other);
       }
       if (random.next() < 0.2) checkSuggestions(before.schema, suggestPairs(random, before.schema));
@@ -251,6 +253,25 @@ describe("The editor, in random sequences of everything that it can do", () => {
         if (isStep) past = [...past, open];
         if (countUndone(after) !== countUndone(before)) found.add("MERGE_SERVER_SCHEMA: what was undone cannot be done again");
         if (!isStep && wordsOf(after.schema) !== wordsOf(before.schema)) found.add("MERGE_SERVER_SCHEMA: what somebody else changed cannot be undone");
+      } else if (action.type === "LOSE_PROJECT" || action.type === "REOPEN_PROJECT") {
+        const { dirty, hasPersistedProject, lostProject } = before.persistence;
+        const isLate = action.documentGeneration !== before.documentGeneration || (!hasPersistedProject && (dirty || !lostProject));
+        if (isLate || (!hasPersistedProject && type === "LOSE_PROJECT")) {
+          if (after !== before) found.add(`${type}: news about another document changes this one`);
+          continue;
+        }
+        if (type === "REOPEN_PROJECT" && !dirty) {
+          [past, future] = [[], []];
+          open = { clean: contentOf(after.schema), isStored: true };
+        } else {
+          if (screenOf(after) !== screenOf(before) || countSteps(after) !== countSteps(before) || countUndone(after) !== countUndone(before)) {
+            found.add(`${type}: changes what is on the screen, or what can be undone`);
+          }
+          // The server has nothing of it any more. An answer to a save from before is about another document.
+          const draft: Document = { clean: dirty ? null : open.clean, isStored: false };
+          [past, future] = [past, future].map((steps) => steps.map((step) => (step === open ? draft : step)));
+          open = draft;
+        }
       } else if (action.type === "SET_SAVE_STATE") {
         if (action.saveState === "saving") sent = { schema: before.schema, documentGeneration: before.documentGeneration, document: open };
         else if (sent.document !== open && before.persistence.saveState !== after.persistence.saveState) {
@@ -278,8 +299,9 @@ describe("The editor, in random sequences of everything that it can do", () => {
   }
 
   it("keeps its marks, references and history right", async () => {
-    for (let seed = 1; seed <= WALKS; seed++) walk(seed);
-    for (const type of new Set(WEIGHTED)) expectAtLeast(10, `${type} actions`, seen.get(type) ?? 0);
+    for (let seed = 1; seed <= WALKS; seed++) walk(seed, WEIGHTED);
+    for (let seed = 1; seed <= WALKS_AROUND_A_LOSS; seed++) walk(seed, AROUND_A_LOSS);
+    for (const type of new Set([...WEIGHTED, ...AROUND_A_LOSS])) expectAtLeast(10, `${type} actions`, seen.get(type) ?? 0);
     expectAtLeast(500, "suggestions", suggestions);
     await expectOnlyKnown("editor", [...found].sort());
   });

@@ -231,12 +231,12 @@ describe("saving only what changed", () => {
     expect(methods().at(-1)).toBe("PATCH");
   });
 
-  it("does not build on a project that was deleted or has to be new", async () => {
+  it("does not build on a project that has to be new, and does not create a deleted one", async () => {
     const opened = await open();
     await saveProject(move(opened, 1, 1), { createOnly: true });
-    await deleteProject("shop");
+    await deleteProject({ name: "shop", updatedAt: "t", version: 2 });
     await saveProject(move(opened, 1, 2));
-    expect(sent.map(({ method, ifNoneMatch }) => [method, ifNoneMatch]))
-      .toEqual([["PUT", "*"], ["DELETE", null], ["PUT", "*"]]);
+    expect(sent.map(({ method, ifMatch, ifNoneMatch }) => [method, ifMatch, ifNoneMatch]))
+      .toEqual([["PUT", null, "*"], ["DELETE", '"t:2"', null], ["PATCH", '"t:2"', null]]);
   });
 });

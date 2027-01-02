@@ -213,7 +213,7 @@ test("T1-F15-03: saveProject -> loadProject -> listProjects -> deleteProject CRU
     await saveProject(loaded);
     assert.equal(api.store.get(projectName).version, 2);
 
-    await deleteProject(projectName);
+    await deleteProject((await listProjects()).find((p) => p.name === projectName));
     assert.equal(await loadProject(projectName), null);
   } finally {
     restoreFetch();
