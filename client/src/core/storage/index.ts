@@ -75,8 +75,6 @@ export class StorageConflictError extends Error {
   }
 }
 
-/** As the list showed them last, for deleting just what it showed. */
-const listedProjectVersions = new Map<string, string>();
 /** How often a project of this name was deleted here. What was asked for before that is gone. */
 const deletions = new Map<string, number>();
 /** Done when no save is on its way any more. The app sends one at a time. */
@@ -190,22 +188,16 @@ export async function listProjects(): Promise<ProjectMeta[]> {
   const data = (await res.json().catch(() => null)) as { projects?: unknown } | null;
   const rawProjects = Array.isArray(data?.projects) ? data.projects : [];
   const projects: ProjectMeta[] = [];
-  listedProjectVersions.clear();
   for (const project of rawProjects) {
     if (!isPlainObject(project) || typeof project.name !== "string") continue;
     const updatedAt = typeof project.updatedAt === "string" ? project.updatedAt : "";
-    const meta: ProjectMeta = {
+    projects.push({
       name: project.name,
       updatedAt,
       ...(typeof project.version === "number" && Number.isFinite(project.version)
         ? { version: project.version }
         : {}),
-    };
-    projects.push(meta);
-    const validator = validatorFromMeta(meta.updatedAt, meta.version);
-    if (validator) {
-      listedProjectVersions.set(meta.name, validator);
-    }
+    });
   }
   return projects;
 }
@@ -376,19 +368,16 @@ async function sendProject(schema: ERDSchema, options: SaveProjectOptions): Prom
   if (options.isCurrent?.() !== false) attached = saved;
 }
 
-/** The version that the list shows. Whoever is asked about deleting a project means this one, whatever gets its name before the answer. */
-export const getListedVersion = (name: string): string | undefined => listedProjectVersions.get(name);
-
-/** Returns whether the document on the screen is still of that project. A new one can have been saved under its name meanwhile. */
-export async function deleteProject(name: string, listedVersion = getListedVersion(name)): Promise<boolean> {
+/**
+ * Deletes just what the list showed, and not what has got its name since. Returns
+ * whether the document on the screen was that project, and still is.
+ */
+export async function deleteProject({ name, updatedAt, version }: ProjectMeta, isWanted = () => true): Promise<boolean> {
   // It may be what is being saved. Its answer would otherwise count for what is not there any more.
   await lastSave;
+  if (!isWanted()) return false;
   const open = attached?.name === name ? attached : null;
-  if (!open?.validator && !listedVersion) {
-    const projects = await listProjects();
-    if (!projects.some((project) => project?.name === name)) return open !== null && open === attached;
-  }
-  const expectedValidator = listedVersion ?? listedProjectVersions.get(name) ?? open?.validator;
+  const expectedValidator = validatorFromMeta(updatedAt, version);
   if (!expectedValidator) throw new Error("Project validator is unavailable");
   const headers = new Headers({ "If-Match": etagFor(expectedValidator) });
   const res = await request(`/api/projects/${encodeURIComponent(name)}`, {
@@ -407,7 +396,6 @@ export async function deleteProject(name: string, listedVersion = getListedVersi
   }
   const isDeleted = res.ok ? (await readAnswer(res))?.ok === true : await isGoneAnswer(res);
   if (!isDeleted) throw new Error(`Failed to delete project (${res.status})`);
-  listedProjectVersions.delete(name);
   deletions.set(name, (deletions.get(name) ?? 0) + 1);
   return open !== null && open === attached;
 }

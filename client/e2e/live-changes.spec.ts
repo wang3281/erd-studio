@@ -476,6 +476,49 @@ test.describe("while an answer is on its way, a project is deleted in the list",
     expect(project).toMatchObject({ uid: "second", isDeleted: false });
   });
 
+  test("and a new one that the list could not show yet stays", async ({ page }) => {
+    const { project, replaceElsewhere } = await openProject(page);
+    await page.goto("/"); // With no project open, only the list knows a version.
+    await openList(page);
+    await expect(page.getByRole("button", { name: "Delete shop" })).toBeVisible();
+    let isRefused = false;
+    await page.route("**/api/projects", (route) => {
+      isRefused = true;
+      return route.fulfill({ status: 503, json: { ok: false } });
+    }, { times: 1 });
+    await askToDelete(page, "shop");
+    await confirm(page);
+    await expect.poll(() => project.isDeleted && isRefused).toBe(true);
+    replaceElsewhere();
+    await askToDelete(page, "shop"); // The list still shows the one that is gone.
+    await confirm(page);
+    await expect(page.getByRole("button", { name: "Keep", exact: true })).toBeHidden();
+    await page.waitForTimeout(300);
+    expect(project).toMatchObject({ uid: "second", isDeleted: false });
+  });
+
+  test("but not if it is kept after all", async ({ page }) => {
+    const { project, statusbar, comment, save } = await openProject(page);
+    await comment("users", "회원");
+    const saved = await delay(page, "PUT");
+    await save();
+    await saved.dealtWith;
+    const deletes: string[] = [];
+    page.on("request", (request) => { if (request.method() === "DELETE") deletes.push(request.url()); });
+    await openList(page);
+    await askToDelete(page, "shop");
+    await confirm(page); // Waits for the save.
+    await page.getByRole("button", { name: "Keep", exact: true }).click();
+    await askToDelete(page, "shop");
+    await saved.release();
+    expect(await page.getByRole("button", { name: "Keep", exact: true }).count()).toBe(1); // This question is not answered yet.
+    await page.getByRole("button", { name: "Keep", exact: true }).click();
+    await closeList(page);
+    await expect(statusbar).toContainText("Saved");
+    expect(deletes).toEqual([]);
+    expect(project.isDeleted).toBe(false);
+  });
+
   test("and is not opened again", async ({ page }) => {
     const { project, statusbar } = await openProject(page);
     await openList(page);

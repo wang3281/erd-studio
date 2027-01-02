@@ -5,7 +5,6 @@ import {
   listProjects,
   loadProject,
   deleteProject,
-  getListedVersion,
   StorageAuthError,
   StorageConflictError,
   type ProjectMeta,
@@ -19,7 +18,8 @@ export function ProjectListModal() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<{ name: string; version?: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ProjectMeta | null>(null);
+  const deleteRequestRef = useRef(0);
   const openRequestRef = useRef(0);
 
   const isOpen = state.ui.showProjectList;
@@ -73,10 +73,12 @@ export function ProjectListModal() {
     }
   };
 
-  const handleDelete = async ({ name, version }: { name: string; version?: string }) => {
+  const handleDelete = async (project: ProjectMeta) => {
     const { documentGeneration } = state;
+    const requestId = ++deleteRequestRef.current;
+    const isWanted = () => requestId === deleteRequestRef.current;
     try {
-      const isOpenProject = await deleteProject(name, version);
+      const isOpenProject = await deleteProject(project, isWanted);
       // At once, or the answer to a save that is still on its way would connect the screen with a project again.
       if (isOpenProject) flushSync(() => dispatch({ type: "LOSE_PROJECT", documentGeneration }));
       void refresh();
@@ -88,7 +90,7 @@ export function ProjectListModal() {
         setError(err instanceof Error ? err.message : "Delete failed");
       }
     } finally {
-      setPendingDelete(null);
+      if (isWanted()) setPendingDelete(null);
     }
   };
 
@@ -133,7 +135,7 @@ export function ProjectListModal() {
                   </button>
                   <button
                     className="btn-delete"
-                    onClick={() => setPendingDelete({ name: p.name, version: getListedVersion(p.name) })}
+                    onClick={() => setPendingDelete(p)}
                     aria-label={`Delete ${p.name}`}
                     disabled={!state.isEditor}
                     title={state.isEditor ? undefined : "Unlock to delete"}
@@ -162,7 +164,10 @@ export function ProjectListModal() {
         confirmLabel="Delete"
         cancelLabel="Keep"
         variant="danger"
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => {
+          deleteRequestRef.current += 1;
+          setPendingDelete(null);
+        }}
         onConfirm={() => pendingDelete && handleDelete(pendingDelete)}
       />
     </>

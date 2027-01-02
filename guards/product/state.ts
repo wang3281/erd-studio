@@ -162,6 +162,7 @@ export async function loadApp() {
   const size = { width: 1200, height: 800 };
   const getCanvasSize = () => size;
   const messages: string[] = [];
+  let listed: Awaited<ReturnType<typeof storage.listProjects>> = [];
   let now!: { state: AppState; dispatch: (action: Action) => void; drafts: ReturnType<typeof useBrowserDraft>; view: ReturnType<typeof useViewUrl>; pull: ReturnType<typeof useServerChanges>; setIsSaveRunning: (isRunning: boolean) => void };
 
   /** What App.tsx does, down to the save that runs every half a minute. */
@@ -256,12 +257,14 @@ export async function loadApp() {
         return nameError(error);
       }
     },
-    list: () => storage.listProjects(),
+    list: async () => (listed = await storage.listProjects()),
     /** ProjectListModal: handleDelete. */
     remove: async (name: string): Promise<Told> => {
       const { documentGeneration } = now.state;
       try {
-        if (await storage.deleteProject(name)) flushSync(() => now.dispatch({ type: "LOSE_PROJECT", documentGeneration }));
+        const project = listed.find((entry) => entry.name === name);
+        if (!project) return "not there"; // There is no button for it.
+        if (await storage.deleteProject(project)) flushSync(() => now.dispatch({ type: "LOSE_PROJECT", documentGeneration }));
         return "done";
       } catch (error) {
         return nameError(error);

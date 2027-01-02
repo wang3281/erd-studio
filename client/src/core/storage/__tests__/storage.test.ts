@@ -168,39 +168,40 @@ describe("storage", () => {
   it("deleteProject", async () => {
     const schema = createSchema({ name: "del" });
     await saveProject(schema);
-    await deleteProject("del");
+    await deleteProject((await listProjects())[0]);
     await expect(loadProject("del")).resolves.toBeNull();
   });
 
-  it("loads an exact list validator before deleting an uncached project", async () => {
+  it("deletes a project that was never opened", async () => {
     const schema = createSchema({ name: "uncached-delete" });
     projects.set(schema.name, { schema, updatedAt: "listed", version: 4 });
 
-    await deleteProject(schema.name);
+    await deleteProject((await listProjects())[0]);
 
     expect(projects.has(schema.name)).toBe(false);
   });
 
-  it("does not delete a project changed after its list validator was cached", async () => {
+  it("does not delete a project changed after the list showed it", async () => {
     const schema = createSchema({ name: "delete-race" });
     projects.set(schema.name, { schema, updatedAt: "listed", version: 1 });
-    await listProjects();
+    const [listed] = await listProjects();
     projects.set(schema.name, {
       schema: { ...schema, viewport: { x: 200, y: 0, zoom: 1 } },
       updatedAt: "newer",
       version: 2,
     });
 
-    await expect(deleteProject(schema.name)).rejects.toBeInstanceOf(StorageConflictError);
+    await expect(deleteProject(listed)).rejects.toBeInstanceOf(StorageConflictError);
     expect(projects.has(schema.name)).toBe(true);
   });
 
   it("does not create a project again that was deleted here or elsewhere, unless it has to be new", async () => {
     const schema = createSchema({ name: "recreate" });
     await saveProject(schema);
-    await deleteProject(schema.name);
+    const [listed] = await listProjects();
+    await deleteProject(listed);
     await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
-    await deleteProject(schema.name);
+    await deleteProject(listed);
     await expect(loadProject(schema.name)).resolves.toBeNull();
     await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
     expect(projects.size).toBe(0);
@@ -212,11 +213,12 @@ describe("storage", () => {
 
   it("does not take the page of a proxy for the end of a project", async () => {
     await saveProject(createSchema({ name: "del-proxy" }));
+    const [listed] = await listProjects();
     for (const status of [200, 404]) {
       vi.mocked(fetch).mockResolvedValueOnce(new Response("<html></html>", { status }));
-      await expect(deleteProject("del-proxy")).rejects.toThrow("Failed to delete project");
+      await expect(deleteProject(listed)).rejects.toThrow("Failed to delete project");
     }
-    await deleteProject("del-proxy");
+    await deleteProject(listed);
     expect(projects.size).toBe(0);
   });
 
@@ -1301,15 +1303,14 @@ describe("storage", () => {
     it("deletes only the version that the list showed, and a deleted project is only created again on purpose", async () => {
       const schema = createSchema({ name: "sync-and-delete" });
       projects.set(schema.name, { schema, updatedAt: "t0", version: 1 });
-      await listProjects();
+      const [listed] = await listProjects();
       const loaded = await loadProject(schema.name);
       expect(loaded).not.toBeNull();
 
       // Save bumps version to 2
       await saveProject({ ...loaded!, viewport: { x: 12, y: 0, zoom: 1 } });
-      await expect(deleteProject(schema.name)).rejects.toBeInstanceOf(StorageConflictError);
-      await listProjects();
-      await deleteProject(schema.name);
+      await expect(deleteProject(listed)).rejects.toBeInstanceOf(StorageConflictError);
+      await deleteProject((await listProjects())[0]);
       expect(projects.has(schema.name)).toBe(false);
 
       await expect(saveProject(schema)).rejects.toBeInstanceOf(StorageConflictError);
@@ -1317,7 +1318,7 @@ describe("storage", () => {
       expect(projects.get(schema.name)?.version).toBe(1);
     });
 
-    it("deleteProject uses fresh listedProjectVersions after external update while saveProject stays isolated on stale loadedProjectVersions", async () => {
+    it("deleteProject takes the version of a fresh list after an external update, while saveProject keeps to the one that was opened", async () => {
       const schema = createSchema({ name: "projA" });
       projects.set("projA", { schema, updatedAt: "t1", version: 1 });
 
@@ -1331,8 +1332,7 @@ describe("storage", () => {
         version: 2,
       });
 
-      // Refresh project list -> listedProjectVersions updates to v2, loadedProjectVersions remains v1
-      await listProjects();
+      const [listed] = await listProjects();
 
       // Saving stale loaded projA MUST still send v1 and fail with 409
       await expect(
@@ -1340,12 +1340,11 @@ describe("storage", () => {
       ).rejects.toBeInstanceOf(StorageConflictError);
       expect(projects.get("projA")?.version).toBe(2);
 
-      // Deleting projA uses fresh listedProjectVersions (v2) and succeeds
-      await expect(deleteProject("projA")).resolves.toBe(true);
+      await expect(deleteProject(listed)).resolves.toBe(true);
       expect(projects.has("projA")).toBe(false);
     });
 
-    it("handles null entries in /api/projects cleanly without throwing in listProjects or deleteProject", async () => {
+    it("handles null entries in /api/projects cleanly without throwing in listProjects", async () => {
       const okSchema = createSchema({ name: "ok" });
       projects.set("ok", { schema: okSchema, updatedAt: "t1", version: 1 });
 
@@ -1359,9 +1358,7 @@ describe("storage", () => {
         return baseFetch(input, init);
       }));
 
-      await expect(deleteProject("uncached")).resolves.toBe(false);
-      await expect(deleteProject("ok")).resolves.toBe(false);
-      expect(projects.has("ok")).toBe(false);
+      await expect(listProjects()).resolves.toEqual([{ name: "ok", updatedAt: "t1", version: 1 }]);
     });
 
     it("CLI-BUG-02 & CLI-GAP-02: HTTP 401 on saveProject, deleteProject, and listProjects dispatches scope='editor' CustomEvent and preserves cached validators", async () => {
@@ -1378,10 +1375,9 @@ describe("storage", () => {
       });
 
       try {
-        // Seed and load a project so both loadedProjectVersions and listedProjectVersions are populated
         const schema = createSchema({ name: "auth-401-proj" });
         await saveProject(schema);
-        await listProjects();
+        const [listed] = await listProjects();
         const loaded = await loadProject(schema.name);
         expect(loaded).not.toBeNull();
 
@@ -1397,7 +1393,7 @@ describe("storage", () => {
         ).rejects.toBeInstanceOf(StorageAuthError);
 
         // 2. deleteProject 401 -> StorageAuthError + CustomEvent('erd-auth-fail', { detail: { scope: 'editor' } })
-        await expect(deleteProject(schema.name)).rejects.toBeInstanceOf(StorageAuthError);
+        await expect(deleteProject(listed)).rejects.toBeInstanceOf(StorageAuthError);
 
         // 3. listProjects 401 -> Error + CustomEvent('erd-auth-fail', { detail: { scope: 'editor' } })
         await expect(listProjects()).rejects.toThrow("Failed to list projects (401)");
