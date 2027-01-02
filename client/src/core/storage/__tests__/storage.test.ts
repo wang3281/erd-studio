@@ -330,7 +330,7 @@ describe("storage", () => {
     it("says that a project is gone only if the server itself says so", async () => {
       const schema = createSchema({ name: "live-gone" });
       await saveProject(schema);
-      for (const answer of [new Response("<html></html>", { status: 404 }), jsonResponse({ ok: false }, 404), jsonResponse({ ok: false }, 401), new Response("", { status: 502 })]) {
+      for (const answer of [new Response("<html></html>", { status: 404 }), jsonResponse({ ok: false }, 404), jsonResponse({ error: "not found" }, 404), jsonResponse({ ok: false }, 401), new Response("", { status: 502 })]) {
         vi.mocked(fetch).mockResolvedValueOnce(answer);
         expect(await checkProject({ isLost: false })).toBeNull();
       }
@@ -1340,7 +1340,7 @@ describe("storage", () => {
       expect(projects.get("projA")?.version).toBe(2);
 
       // Deleting projA uses fresh listedProjectVersions (v2) and succeeds
-      await expect(deleteProject("projA")).resolves.toBeUndefined();
+      await expect(deleteProject("projA")).resolves.toBe(true);
       expect(projects.has("projA")).toBe(false);
     });
 
@@ -1358,8 +1358,8 @@ describe("storage", () => {
         return baseFetch(input, init);
       }));
 
-      await expect(deleteProject("uncached")).resolves.toBeUndefined();
-      await expect(deleteProject("ok")).resolves.toBeUndefined();
+      await expect(deleteProject("uncached")).resolves.toBe(false);
+      await expect(deleteProject("ok")).resolves.toBe(false);
       expect(projects.has("ok")).toBe(false);
     });
 

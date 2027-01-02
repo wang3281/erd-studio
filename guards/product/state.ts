@@ -162,12 +162,13 @@ export async function loadApp() {
   const size = { width: 1200, height: 800 };
   const getCanvasSize = () => size;
   const messages: string[] = [];
-  let now!: { state: AppState; dispatch: (action: Action) => void; drafts: ReturnType<typeof useBrowserDraft>; view: ReturnType<typeof useViewUrl>; pull: ReturnType<typeof useServerChanges> };
+  let now!: { state: AppState; dispatch: (action: Action) => void; drafts: ReturnType<typeof useBrowserDraft>; view: ReturnType<typeof useViewUrl>; pull: ReturnType<typeof useServerChanges>; setIsSaveRunning: (isRunning: boolean) => void };
 
   /** What App.tsx does, down to the save that runs every half a minute. */
   function App() {
     const [state, dispatch] = useReducer(appReducer, undefined, createState);
     const [move, moveCamera] = useState<CameraMove | null>(null);
+    const [isSaveRunning, setIsSaveRunning] = useState(false);
     const drafts = useBrowserDraft(state, dispatch);
     const view = useViewUrl({ state, dispatch, getCanvasSize, moveCamera, onMissingTables: (names) => messages.push(...names) });
     useEffect(() => bootstrapSession({ getSessionInfo: auth.getSessionInfo, getSessionGeneration: auth.getSessionGeneration, dispatch }).cancel, []);
@@ -183,7 +184,7 @@ export async function loadApp() {
       if (viewport) dispatch({ type: "SET_VIEWPORT", viewport });
       // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each move, as on the canvas
     }, [move]);
-    const pull = useServerChanges({ state, dispatch, isPaused: state.persistence.saveState === "saving", onMerged: () => messages.push("merged"), onReplaced: () => messages.push("replaced") });
+    const pull = useServerChanges({ state, dispatch, isPaused: isSaveRunning, onMerged: () => messages.push("merged"), onReplaced: () => messages.push("replaced") });
     const { dirty, hasPersistedProject, serverReachable } = state.persistence;
     const savesItself = state.isEditor && serverReachable === true && hasPersistedProject && dirty;
     useEffect(() => {
@@ -191,7 +192,7 @@ export async function loadApp() {
       const timer = window.setInterval(() => void save(), 30_000);
       return () => window.clearInterval(timer);
     }, [savesItself]);
-    useLayoutEffect(() => { now = { state, dispatch, drafts, view, pull }; });
+    useLayoutEffect(() => { now = { state, dispatch, drafts, view, pull, setIsSaveRunning }; });
     return null;
   }
   createRoot(createRootElement()).render(h(App));
@@ -206,6 +207,7 @@ export async function loadApp() {
     if (!isEditor || persistence.serverReachable !== true || (newName === undefined && !persistence.hasPersistedProject)) return "not possible now";
     if (isSaving) return "busy";
     isSaving = true;
+    now.setIsSaveRunning(true);
     const isCurrent = () => now.state.documentGeneration === documentGeneration;
     now.dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration });
     try {
@@ -216,9 +218,10 @@ export async function loadApp() {
           await storage.saveProject(savedSchema, { isCurrent });
           break;
         } catch (error) {
-          if (!(error instanceof storage.StorageConflictError) || attempt === 3) throw error;
+          if (!(error instanceof storage.StorageConflictError) || !isCurrent()) throw error;
           await now.pull().catch(() => null);
           if (!isCurrent()) return "not there"; // The banner or the message about the other project says it.
+          if (attempt === 3) throw error;
           savedSchema = now.state.schema;
         }
       }
@@ -229,6 +232,7 @@ export async function loadApp() {
       return nameError(error);
     } finally {
       isSaving = false;
+      now.setIsSaveRunning(false);
     }
   };
 
@@ -255,10 +259,9 @@ export async function loadApp() {
     list: () => storage.listProjects(),
     /** ProjectListModal: handleDelete. */
     remove: async (name: string): Promise<Told> => {
-      const { schema, documentGeneration, persistence } = now.state;
+      const { documentGeneration } = now.state;
       try {
-        await storage.deleteProject(name);
-        if (persistence.hasPersistedProject && schema.name === name) flushSync(() => now.dispatch({ type: "LOSE_PROJECT", documentGeneration }));
+        if (await storage.deleteProject(name)) flushSync(() => now.dispatch({ type: "LOSE_PROJECT", documentGeneration }));
         return "done";
       } catch (error) {
         return nameError(error);

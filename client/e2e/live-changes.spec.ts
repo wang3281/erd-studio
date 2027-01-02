@@ -364,6 +364,122 @@ test("deleting the open project here does not save it again", async ({ page }) =
   expect(project).toMatchObject({ isDeleted: true, saves: 0 });
 });
 
+test("a late answer to deleting one project lets go of no other one", async ({ page }) => {
+  const { project, statusbar, banner, saveAs } = await openProject(page);
+  const [deleted, answered] = [createMoment(), createMoment()];
+  await page.route("**/api/projects/shop", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    project.isDeleted = true;
+    deleted.reach();
+    await answered.reached;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.locator(".toolbar").getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Delete shop" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await deleted.reached;
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  // Under the same name, so that only its identity tells it from the deleted one.
+  await page.locator(".toolbar").getByRole("button", { name: "Save As", exact: true }).click();
+  await saveAs("shop");
+  await expect(page.locator(".toast-text")).toContainText('Saved as "shop"');
+  const answer = page.waitForResponse((response) => response.request().method() === "DELETE");
+  answered.reach();
+  await answer;
+  await page.waitForTimeout(300);
+  expect(await banner.count()).toBe(0); // At once: the next check would find the new project, and hide the fault.
+  await expect(statusbar).toContainText("Saved");
+});
+
+test("a late refusal of a save is not taken for news about the project that is open now", async ({ page }) => {
+  const { statusbar, banner, comment, save } = await openProject(page);
+  const [sent, answered] = [createMoment(), createMoment()];
+  await page.route("**/api/projects/shop", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    sent.reach();
+    await answered.reached;
+    return route.fulfill({ status: 409, json: { ok: false } });
+  });
+  let checks = 0;
+  const other = { schema: { version: 1, name: "other", entities: [table("coupons", 0)], relations: [], viewport: { x: 0, y: 0, zoom: 1 } }, updatedAt: "t", version: 1, uid: "other" };
+  await page.route("**/api/projects/other", (route) => {
+    if (!route.request().headers()["if-none-match"]) return route.fulfill({ json: other });
+    checks += 1;
+    return route.fulfill({ status: 304 });
+  });
+  await page.route("**/api/projects", (route) => route.fulfill({ json: { projects: [{ name: "other", updatedAt: "t", version: 1 }] } }));
+  await comment("users", "회원");
+  await save();
+  await sent.reached;
+  await page.locator(".toolbar").getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Open other" }).click();
+  await expect(statusbar).toContainText("Entities: 1");
+  const checksBefore = checks;
+  const answer = page.waitForResponse((response) => response.request().method() === "PUT");
+  answered.reach();
+  await answer;
+  await page.waitForTimeout(300);
+  expect(checks).toBe(checksBefore);
+  await expect(banner).toHaveText(/Unsaved changes found/); // Of the first project, which was not saved.
+});
+
+test("an edit during a save does not let a check look at a half-saved project", async ({ page }) => {
+  await page.clock.install();
+  const { replaceElsewhere, statusbar, banner, comment, save } = await openProject(page);
+  const [stored, answered] = [createMoment(), createMoment()];
+  await page.route("**/api/projects/shop", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    stored.reach();
+    await answered.reached;
+    return route.fallback();
+  }, { times: 1 });
+  await comment("users", "회원");
+  await save();
+  await stored.reached;
+  await comment("users", "회원 정보");
+  replaceElsewhere();
+  await page.clock.runFor(5_100);
+  await page.waitForTimeout(300);
+  expect(await banner.count()).toBe(0);
+  answered.reach(); // The save is refused, and looks for itself.
+  await expect(banner).toContainText("서버에서 다시 만들어졌거나");
+  await expect(statusbar).toContainText("New draft");
+});
+
+test("the last try of a save finds out as well that the project is gone", async ({ page }) => {
+  const { project, saveElsewhere, toast, banner, comment, save } = await openProject(page);
+  await comment("users", "회원");
+  project.beforeSave = () => {
+    if (project.saves < 3) saveElsewhere((tables) => tables.push(table(`more_${project.saves}`, 800 * project.saves)));
+    else project.isDeleted = true;
+  };
+  await save();
+  await expect(banner).toContainText("서버에서 삭제되어");
+  await expect(toast).not.toContainText("Save conflict");
+  expect(project.saves).toBe(3);
+});
+
+test("an emptied project that is gone leaves no empty draft behind", async ({ page }) => {
+  const { project, statusbar, banner, comeBack } = await openProject(page);
+  for (const name of ["users", "orders"]) {
+    await page.locator(".tree-table button", { hasText: name }).click();
+    await page.getByRole("tab", { name: "편집", exact: true }).click();
+    await page.getByRole("button", { name: "Delete Entity", exact: true }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+  }
+  await expect(statusbar).toContainText("Entities: 0");
+  await page.waitForTimeout(1_500); // Until the draft is written.
+  project.isDeleted = true;
+  await comeBack();
+  await expect(banner).toContainText("서버에서 삭제되어");
+  await page.waitForTimeout(1_500);
+  await page.goto("/");
+  await expect(statusbar).toContainText("Entities: 0");
+  await page.waitForTimeout(500);
+  expect(await banner.count()).toBe(0);
+});
+
 test("opening and cancelling does not let the next save replace what was never shown", async ({ page }) => {
   const { saveElsewhere, statusbar, comment, save, names } = await openProject(page);
   await comment("users", "회원");

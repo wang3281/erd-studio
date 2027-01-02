@@ -189,6 +189,8 @@ function AppInner() {
   const schemaRef = useRef(state.schema);
   const documentGenerationRef = useRef(state.documentGeneration);
   const inFlightSaveRef = useRef(false);
+  /** The save state on the screen ends with the next edit, but the save does not. */
+  const [isSaving, setIsSaving] = useState(false);
   const browserDraft = useBrowserDraft(state, dispatch);
   const offlineSaveMessage = state.persistence.browserDraftAvailable === false
     ? "Local draft — export JSON to keep your work"
@@ -379,7 +381,7 @@ function AppInner() {
   const pullServerChanges = useServerChanges({
     state,
     dispatch,
-    isPaused: isPreviewOpen || showSaveAsDialog || state.persistence.saveState === "saving",
+    isPaused: isPreviewOpen || showSaveAsDialog || isSaving,
     onMerged: (changes) => {
       const hint = state.isEditor ? " (실행 취소: Cmd/Ctrl+Z)" : "";
       showToast("다른 곳에서 바뀐 내용을 반영했습니다", "info", `${describeTableChanges(changes)}${hint}`);
@@ -394,6 +396,7 @@ function AppInner() {
   const saveOpenProject = useCallback(async ({ isAutomatic }: { isAutomatic: boolean }) => {
     if (inFlightSaveRef.current) return;
     inFlightSaveRef.current = true;
+    setIsSaving(true);
     const docGen = documentGenerationRef.current;
     const isCurrent = () => documentGenerationRef.current === docGen;
     dispatch({ type: "SET_SAVE_STATE", saveState: "saving", documentGeneration: docGen });
@@ -405,12 +408,12 @@ function AppInner() {
           await saveProject(snapshot, { isCurrent });
           break;
         } catch (err) {
-          if (!(err instanceof StorageConflictError) || attempt === MAX_SAVE_ATTEMPTS) throw err;
+          if (!(err instanceof StorageConflictError) || !isCurrent()) throw err;
           // Somebody else was faster. Their changes and these ones are saved together. Also
           // without a newer version now, because a check that was on its way can have brought it.
           const changes = await pullServerChanges().catch(() => null);
           // Another document, or the project is gone or replaced, which has its own message.
-          if (!isCurrent()) throw err;
+          if (!isCurrent() || attempt === MAX_SAVE_ATTEMPTS) throw err;
           hasMerged ||= changes !== null && hasTableChanges(changes);
           snapshot = schemaRef.current;
         }
@@ -435,6 +438,7 @@ function AppInner() {
       }
     } finally {
       inFlightSaveRef.current = false;
+      setIsSaving(false);
     }
   }, [dispatch, pullServerChanges, showToast]);
 
@@ -472,6 +476,7 @@ function AppInner() {
     }
     if (inFlightSaveRef.current) return;
     inFlightSaveRef.current = true;
+    setIsSaving(true);
     const snapshot = schemaRef.current;
     const docGen = documentGenerationRef.current;
     const isCurrent = () => documentGenerationRef.current === docGen;
@@ -504,6 +509,7 @@ function AppInner() {
       }
     } finally {
       inFlightSaveRef.current = false;
+      setIsSaving(false);
     }
   }, [dispatch, offlineSaveMessage, showToast, state.isEditor, state.persistence.serverReachable]);
 

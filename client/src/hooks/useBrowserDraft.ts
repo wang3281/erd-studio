@@ -163,7 +163,8 @@ export function useBrowserDraft(state: AppState, dispatch: Dispatch<Action>) {
   useEffect(() => {
     if (dirty) writeSoon();
     else cancelWrite();
-  }, [cancelWrite, dirty, entities, name, relations, writeSoon]);
+    // Without its project, an empty canvas is no work that could be restored.
+  }, [cancelWrite, dirty, entities, hasPersistedProject, name, relations, writeSoon]);
 
   // The last step of a pan can arrive after the write that hiding the page causes.
   useEffect(() => {

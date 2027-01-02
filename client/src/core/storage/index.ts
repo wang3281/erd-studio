@@ -274,7 +274,9 @@ function readAnswer(res: Response): Promise<Record<string, unknown> | null> {
 
 /** Whether the server itself says that there is no such project. A proxy can answer 404 as well. */
 async function isGoneAnswer(res: Response): Promise<boolean> {
-  return res.status === 404 && (await readAnswer(res))?.error === "not found";
+  if (res.status !== 404) return false;
+  const data = await readAnswer(res);
+  return data?.ok === false && data.error === "not found";
 }
 
 function isReplaced(known: ProjectVersion, theirs: ProjectVersion): boolean {
@@ -370,13 +372,14 @@ export async function saveProject(schema: ERDSchema, options: SaveProjectOptions
   if (options.isCurrent?.() !== false) attach(saved);
 }
 
-export async function deleteProject(name: string): Promise<void> {
-  const openValidator = attached?.name === name ? attached.validator : undefined;
-  if (!openValidator && !listedProjectVersions.has(name)) {
+/** Returns whether the document on the screen is still of that project. A new one can have been saved under its name meanwhile. */
+export async function deleteProject(name: string): Promise<boolean> {
+  const open = attached?.name === name ? attached : null;
+  if (!open?.validator && !listedProjectVersions.has(name)) {
     const projects = await listProjects();
-    if (!projects.some((project) => project?.name === name)) return;
+    if (!projects.some((project) => project?.name === name)) return open !== null && open === attached;
   }
-  const expectedValidator = listedProjectVersions.get(name) ?? openValidator;
+  const expectedValidator = listedProjectVersions.get(name) ?? open?.validator;
   if (!expectedValidator) throw new Error("Project validator is unavailable");
   const headers = new Headers({ "If-Match": etagFor(expectedValidator) });
   const res = await request(`/api/projects/${encodeURIComponent(name)}`, {
@@ -396,6 +399,7 @@ export async function deleteProject(name: string): Promise<void> {
   const isDeleted = res.ok ? (await readAnswer(res))?.ok === true : await isGoneAnswer(res);
   if (!isDeleted) throw new Error(`Failed to delete project (${res.status})`);
   listedProjectVersions.delete(name);
+  return open !== null && open === attached;
 }
 
 export function exportToJSON(schema: ERDSchema): string {

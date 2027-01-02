@@ -72,10 +72,9 @@ export function ProjectListModal() {
   };
 
   const handleDelete = async (name: string) => {
-    const { schema, documentGeneration, persistence } = state;
-    const isOpenProject = persistence.hasPersistedProject && schema.name === name;
+    const { documentGeneration } = state;
     try {
-      await deleteProject(name);
+      const isOpenProject = await deleteProject(name);
       // At once, or the answer to a save that is still on its way would connect the screen with a project again.
       if (isOpenProject) flushSync(() => dispatch({ type: "LOSE_PROJECT", documentGeneration }));
       void refresh();

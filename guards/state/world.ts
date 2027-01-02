@@ -186,7 +186,7 @@ export class World {
   private letGo({ visit, own }: Place, before: AppState, after: AppState): void {
     const [from, to] = [before, after].map(({ schema }) => workOf(schema));
     seen.losses++;
-    if (visit!.name === this.project && visit!.uid !== undefined && !this.isLost(visit!)) this.report("lets go of a project that is still there");
+    if (visit!.name !== null && visit!.uid && visit!.uid === this.server.identify(visit!.name)) this.report("lets go of a project that is still there");
     this.isNews = false;
     if (after.persistence.hasPersistedProject) {
       if (before.persistence.dirty) this.report("loses unsaved work when another project has the name");
