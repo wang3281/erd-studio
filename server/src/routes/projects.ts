@@ -298,7 +298,7 @@ export function registerProjectRoutes(
     }
     forget(name);
     reply.header("ETag", etagFor(result.updatedAt, result.version));
-    return { ok: true, updatedAt: result.updatedAt, version: result.version };
+    return { ok: true, updatedAt: result.updatedAt, version: result.version, uid: result.uid };
   };
 
   app.get("/projects", async (req, reply) => {
@@ -336,7 +336,7 @@ export function registerProjectRoutes(
       if (!row.isValidJson && !isJson(row.schemaJson.toString())) {
         return reply.code(500).send({ ok: false, error: "corrupt schema" });
       }
-      const { updatedAt, version } = row;
+      const { updatedAt, version, uid } = row;
       project = {
         name,
         etag: etagFor(updatedAt, version),
@@ -344,7 +344,7 @@ export function registerProjectRoutes(
         body: Buffer.concat([
           Buffer.from('{"schema":'),
           row.schemaJson,
-          Buffer.from(`,${JSON.stringify({ updatedAt, version }).slice(1)}`),
+          Buffer.from(`,${JSON.stringify({ updatedAt, version, uid }).slice(1)}`),
         ]),
       };
     }

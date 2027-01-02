@@ -44,6 +44,8 @@
 
 `GET /api/projects/:name`은 `If-None-Match`가 현재 버전이면 본문 없이 `304`로 응답합니다. 앱은 열려 있는 프로젝트를 5초마다 이렇게 확인하며, 이 응답은 익명 읽기 횟수 제한에 포함되지 않습니다.
 
+프로젝트에 대한 `GET`, `PUT`, `PATCH` 응답의 끝에는 `updatedAt`, `version`, `uid`가 있습니다. `uid`는 프로젝트를 저장해도 그대로이고, 삭제한 프로젝트와 같은 이름으로 새로 만들면 달라집니다.
+
 OAuth와 편집자 세션은 서로 다른 쿠키를 사용합니다. 편집자 쿠키는 로컬 HTTP 개발 환경에서 `erd-editor-session`, 보안 운영 환경에서 `__Host-erd-editor-session`입니다. OAuth 세션 쿠키는 별도로 유지됩니다.
 
 ## 설정
@@ -111,7 +113,7 @@ npm run build
 
 ## SQLite 수명주기
 
-서버 시작 시 짧은 `CREATE TABLE/INDEX IF NOT EXISTS` 문으로 additive `editor_sessions` 테이블과 인덱스를 생성하고, `password_fingerprint` 컬럼이 없으면 추가합니다. 프로젝트 row는 다시 쓰거나 backfill하지 않습니다. fingerprint가 없거나 비밀번호가 바뀐 편집자·관리자 세션은 삭제하므로, `0.1.0-alpha.2`에서 업그레이드하면 모두 한 번씩 다시 잠금을 해제해야 합니다. 이전 binary로 rollback해도 테이블을 그대로 둘 수 있으며 프로젝트 데이터에는 영향을 주지 않습니다. 의도적인 offline 정리 작업에서만 테이블을 제거하세요.
+서버 시작 시 짧은 `CREATE TABLE/INDEX IF NOT EXISTS` 문으로 additive `editor_sessions` 테이블과 인덱스를 생성하고, `password_fingerprint` 컬럼이 없으면 추가합니다. `uid`를 아는 버전을 처음 시작할 때는 `projects`에도 이 컬럼을 추가하고 값을 채우므로, 모든 프로젝트 row를 한 번씩 다시 씁니다. 그 전에 데이터베이스를 백업하고 이전 서버를 멈춘 뒤, 데이터베이스 크기만큼 디스크 여유 공간을 확보하세요. 그다음 시작부터는 프로젝트 row를 다시 쓰지 않습니다. fingerprint가 없거나 비밀번호가 바뀐 편집자·관리자 세션은 삭제하므로, `0.1.0-alpha.2`에서 업그레이드하면 모두 한 번씩 다시 잠금을 해제해야 합니다. 이전 binary로 rollback해도 테이블을 그대로 둘 수 있으며 프로젝트 데이터에는 영향을 주지 않습니다. 의도적인 offline 정리 작업에서만 테이블을 제거하세요.
 
 실시간 백업에는 SQLite 온라인 백업 기능을 사용하세요.
 

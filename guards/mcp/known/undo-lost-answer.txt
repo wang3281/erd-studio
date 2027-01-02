@@ -1,14 +1,1 @@
-undo: takes back an earlier change than the last one, whose answer was lost
-    CREATE TABLE imported (id integer PRIMARY KEY, note varchar(50) UNIQUE);
-    {"op":"delete_table","table":"order lines"}
-    The answer was cut off or cut short
 
-undo: takes back an earlier change than the last one, whose answer was lost
-    {"op":"add_column","table":"users","column":"first","type":"date"}
-    CREATE TABLE imported (id integer PRIMARY KEY, note varchar(50) UNIQUE);
-    The answer was cut off or cut short
-
-undo: takes back an earlier change than the last one, whose answer was lost
-    {"op":"update_table","table":"users","comment":"The first change"}
-    {"op":"update_table","table":"Orders","comment":"The last change"}
-    The answer was cut off or cut short
