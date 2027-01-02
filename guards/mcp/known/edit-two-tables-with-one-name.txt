@@ -1,5 +1,1 @@
-changes: calls a table deleted that is not, users  (two tables with one name)
-    1. {"op":"delete_table","table":"users~2"}
 
-changes: does not name a table that is deleted, users~2  (two tables with one name)
-    1. {"op":"delete_table","table":"users~2"}

@@ -1,7 +1,7 @@
 import { normName } from "../../client/src/core/merge/diff";
 import { getRelationFlow, getTablesById } from "../../client/src/core/model/graph";
-import { createTableNaming } from "../../client/src/core/model/tableNaming";
-import type { ERDSchema, Relation } from "../../client/src/core/model/types";
+import { createTableNaming, matchColumns } from "../../client/src/core/model/tableNaming";
+import type { Entity, ERDSchema, Relation } from "../../client/src/core/model/types";
 import { oneLine } from "./text";
 
 const MAX_SUGGESTIONS = 5;
@@ -49,4 +49,39 @@ export function suggestNames(name: string, known: readonly string[], more: strin
     .map(({ candidate }) => oneLine(candidate));
   if (similar.length > 0) return `Similar names: ${similar.join(", ")}.`;
   return known.length <= MAX_LISTED ? `Known names: ${known.map(oneLine).join(", ")}.` : more;
+}
+
+/** JSON also permits invisible characters and short escapes such as \n. */
+function exactName(name: string): string {
+  return '"' + Array.from(name, (char) => {
+    if (!/[\p{Cc}\p{DI}\u2028\u2029]/u.test(char)) return JSON.stringify(char).slice(1, -1);
+    return char.split("").map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+  }).join("") + '"';
+}
+
+/** A name for an answer: on one line, or exactly, as a JSON string, if that line would lead to something else or to several. */
+function toTitle(name: string, find: (name: string) => string | undefined): string {
+  const line = oneLine(name);
+  return line === name || find(line) === name ? line : exactName(name);
+}
+
+export function createTableTitles(entities: readonly Entity[], { nameOf, find } = createTableNaming(entities)): (id: string) => string {
+  return (id) => toTitle(nameOf(id)!, (name) => {
+    const table = find(name);
+    return table && nameOf(table.id);
+  });
+}
+
+export function toColumnTitle(name: string, { columns }: Entity): string {
+  return toTitle(name, (line) => {
+    const alike = matchColumns(columns, line);
+    return alike.length === 1 ? alike[0].name : undefined;
+  });
+}
+
+export function uniqueMatch<T>(matches: T[], nameOf: (item: T) => string): T | undefined {
+  if (matches.length > 1) {
+    throw new Error("Several names look alike. Use one of these exact names: " + matches.map(nameOf).map(exactName).join(", "));
+  }
+  return matches[0];
 }

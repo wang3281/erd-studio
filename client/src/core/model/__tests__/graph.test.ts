@@ -198,3 +198,34 @@ describe("listJoinPaths", () => {
     expect(listJoinPaths(graph([line("a", "b"), line("c", "d")]), "a", "d", 5)).toEqual([]);
   });
 });
+
+it("agrees with breadth-first enumeration on small random multigraphs", () => {
+  let seed = 47;
+  const random = (n: number) => Math.floor(((seed = (1664525 * seed + 1013904223) >>> 0) / 2 ** 32) * n);
+  for (let trial = 0; trial < 300; trial++) {
+    const entities = Array.from({ length: 2 + random(6) }, (_, i) => ({ id: String(i) }));
+    const pick = () => entities[random(entities.length)].id;
+    const relations = Array.from({ length: random(18) }, () => createRelation({
+      sourceEntityId: pick(), targetEntityId: pick(), sourceColumnId: "a", targetColumnId: "b",
+      cardinality: "N:1", source: random(2) ? "manual" : "inferred",
+    }));
+    const from = pick(), to = pick(), limit = 1 + random(5);
+    const showInferredRelations = Boolean(random(2));
+    let paths = [[from]];
+    while (paths.length && !paths.some((path) => path.at(-1) === to)) {
+      paths = paths.flatMap((path) => {
+        const next = new Set<string>();
+        for (const edge of relations) {
+          if (!showInferredRelations && edge.source === "inferred") continue;
+          const ends = [edge.sourceEntityId, edge.targetEntityId];
+          if (ends.includes(path.at(-1)!)) for (const end of ends) if (!path.includes(end)) next.add(end);
+        }
+        return [...next].map((end) => [...path, end]);
+      });
+    }
+    const expected = paths.filter((path) => path.at(-1) === to).slice(0, limit);
+    const schema = { entities, relations };
+    expect(listJoinPaths(schema, from, to, limit, { showInferredRelations })).toEqual(expected);
+    expect(findJoinPath(schema, from, to, { showInferredRelations })?.order).toEqual(expected[0]);
+  }
+});

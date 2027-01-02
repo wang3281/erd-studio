@@ -185,15 +185,15 @@ it.each(modes)("join paths with %s agree with PostgreSQL", async (mode) => {
   if (mode === "suggestions") expectAtLeast(100, "paths using suggestions", seen.suggested);
 });
 
-it("join paths tell tables with the same name apart", async () => {
+it.each([false, true])("join paths tell tables with the same name apart (occupied number: %s)", async (occupied) => {
   let skipped = 0;
   const found = new Map<string, string>();
   for (const name of names) {
     for (const kind of ["N:1", "N:M"] as const) {
       const project = `join doubles ${names.indexOf(name)} ${kind.replace(":", "")}`;
-      const { diagram } = draw(project, [name, name, name, "link"], [[1, 3, "manual", kind], [2, 3]]);
+      const { diagram } = draw(project, [name, name, name, "link", ...(occupied ? [name + "~2"] : [])], [[1, 3, "manual", kind], [2, 3]]);
       erd.write(diagram);
-      const labels = [name + "~2", "link", name + "~3"];
+      const labels = [name + (occupied ? "~4" : "~2"), "link", name + "~3"];
       for (const path of [labels, labels.toReversed()]) {
         const { blocks } = await ask(project, path[0], path[2]);
         expectAtLeast(1, project, blocks.length);

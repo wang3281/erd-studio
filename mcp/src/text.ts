@@ -1,12 +1,6 @@
-import { normalizeSingleLineText } from "../../client/src/core/generator/ddl";
+import { oneLine } from "../../client/src/core/model/tableNaming";
 
-/**
- * Names and comments of a project come from anywhere. In an answer they must not
- * look like a line of their own, or hold characters that a person cannot see.
- */
-export function oneLine(text: string): string {
-  return normalizeSingleLineText(text).replace(/\p{DI}/gu, "").trim();
-}
+export { oneLine };
 
 /** The first of `items`, each on one line, as far as they are shorter than `maxLength` together, but at least one. */
 export function takeUpTo(items: readonly string[], maxLength: number): string[] {

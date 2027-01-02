@@ -1,6 +1,25 @@
 import type { SQLDialect } from "../product/sql";
 import { createColumn, createDiagram, createEntity, createRelation, spread, type Diagram, type ReferentialAction, type Relation, type Table } from "../product/mcp";
 
+/** Reserve all real names and ordinary numbers before replacing collisions. */
+export function tableTitles(tables: readonly { name: string }[]): string[] {
+  const real = new Set(tables.map(({ name }) => name));
+  const counts = new Map<string, number>();
+  const titles = tables.map(({ name }) => {
+    const n = (counts.get(name) ?? 0) + 1;
+    counts.set(name, n);
+    return n === 1 ? name : name + "~" + n;
+  });
+  return titles.map((title, index) => {
+    const { name } = tables[index];
+    if (title === name || !real.has(title)) return title;
+    let n = counts.get(name)!;
+    do { n++; } while (real.has(name + "~" + n));
+    counts.set(name, n);
+    return name + "~" + n;
+  });
+}
+
 /** One step of `edit_schema`, with the fields that its description names. */
 export interface Operation {
   op: string;
@@ -106,10 +125,8 @@ export class Ledger {
 
   copy(): Ledger { return Object.assign(new Ledger(), structuredClone({ tables: this.tables, relations: this.relations })); }
 
-  /** The name that stands for a table in the tools: the second `users` is `users~2`. */
   nameOf(table: OwnTable): string {
-    const place = this.tables.filter(({ name }) => name === table.name).indexOf(table);
-    return place > 0 ? `${table.name}~${place + 1}` : table.name;
+    return tableTitles(this.tables)[this.tables.indexOf(table)];
   }
   ownerOf(column: OwnColumn): OwnTable { return this.tables.find(({ columns }) => columns.includes(column))!; }
 
@@ -360,12 +377,7 @@ export class Ledger {
       if (own.id !== undefined && id !== undefined && own.id !== id) problems.push(`${what} is another one than before`);
       own.id = id;
     };
-    const seen = new Map<string, number>();
-    const tables = new Map(diagram.entities.map((table) => {
-      const count = (seen.get(table.name) ?? 0) + 1;
-      seen.set(table.name, count);
-      return [count > 1 ? `${table.name}~${count}` : table.name, table];
-    }));
+    const tables = new Map(tableTitles(diagram.entities).map((title, i) => [title, diagram.entities[i]]));
     for (const table of this.tables) {
       const stored = tables.get(this.nameOf(table));
       follow(`the table ${this.nameOf(table)}`, table, stored?.id);
@@ -495,13 +507,11 @@ function describe({ tables, relations, titleOf }: Description): string[] {
 
 /** Reads what is stored without a function of the app. Gives a sentence if an end of a relation is not there. */
 function readStored({ entities, relations }: Diagram): Description | string {
-  const seen = new Map<string, number>();
+  const names = tableTitles(entities);
   const columnsById = new Map<string, OwnColumn>();
   const titles = new Map<OwnColumn, string>();
-  const tables = entities.map((table) => {
-    const count = (seen.get(table.name) ?? 0) + 1;
-    seen.set(table.name, count);
-    const title = count > 1 ? `${table.name}~${count}` : table.name;
+  const tables = entities.map((table, index) => {
+    const title = names[index];
     const columns = table.columns.map((column): OwnColumn => {
       const own: OwnColumn = {
         name: column.name, type: column.type, isRequired: !column.nullable, isUnique: !!column.isUnique, isCounter: !!column.isAutoIncrement,

@@ -625,3 +625,36 @@ describe("tools", () => {
     assert.deepEqual((await person.loadProject("cancelled")).entities.map(({ name }) => name), ["users", "orders", "first", "third"]);
   });
 });
+
+it("links to the resolved name and preserves spaces in existing names", async () => {
+  const project = "padded";
+  await ai.call("create_project", { name: " padded ", sql: SQL });
+  await editByPerson(project, tables => tables.map(t => ({ ...t, name: " " + t.name + " " })));
+  assert.match(await ai.call("read_schema", { project, tables: ["USERS"] }), /focus=%20users%20/);
+  assert.match(await ai.call("find_join_path", { project, from: " users ", to: "orders" }), /JOIN/);
+  assert.match(await ai.call("export_schema", { project, tables: [" users "], format: "postgresql" }), /CREATE TABLE/);
+  await ai.call("import_sql", { project, sql: "CREATE TABLE other (id int)", delete_tables: [" users "] });
+  assert.deepEqual((await person.loadProject(project)).entities.map(t => t.name), [" orders ", "other"]);
+});
+
+it("uses exact inputs when the displayed table names collide", async () => {
+  const project = "lookalikes";
+  await ai.call("create_project", { name: project, sql: SQL });
+  await editByPerson(project, tables => tables.map((t, i) => ({ ...t, name: i ? "t " : " t" })));
+  const sql = "CREATE TABLE added (id int)";
+  assert.match(await ai.fail("import_sql", { project, sql, delete_tables: ["t"] }), /" t", "t "/);
+  assert.match(await ai.call("read_schema", { project, tables: [" t"] }), /focus=%20t&/);
+  assert.match(await ai.call("find_join_path", { project, from: " t", to: "t " }), /JOIN/);
+  assert.match(await ai.call("export_schema", { project, tables: ["t "], format: "postgresql" }), /user_id/);
+  await ai.call("import_sql", { project, sql, delete_tables: ["t "] });
+  assert.deepEqual((await person.loadProject(project)).entities.map(t => t.name), [" t", "added"]);
+});
+
+it("keeps caller names on one line in errors", async () => {
+  const project = "missing\n## heading";
+  assert.match(await ai.fail("read_schema", { project }), /missing ## heading/);
+  await ai.call("create_project", { name: "error names", sql: SQL });
+  for (const args of [{ tables: [project] }, { domain: project }]) {
+    assert.doesNotMatch(await ai.fail("read_schema", { project: "error names", ...args }), /\n## heading/);
+  }
+});

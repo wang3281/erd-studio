@@ -1,13 +1,3 @@
-refused: " ab" shown as "ab" (mark4)
-
-refused: "a\u200bb" shown as "ab" (mark2)
-
-refused: "ab " shown as "ab" (mark5)
-
-wrong link: "a" shown as "a~2" (mark1)
-
 wrong link: 257 characters ending in xxx shown as 257 characters ending in xxx (mark2)
 
 wrong link: 300 characters ending in cus shown as 300 characters ending in cus (mark5)
-
-wrong table: "a" shown as "a~2" (mark1)

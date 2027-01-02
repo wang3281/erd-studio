@@ -15,6 +15,7 @@ All notable changes will be documented in this file. The project follows Semanti
 - `GET /api/projects/:name` answers `304` if `If-None-Match` names the current version. Such answers do not count towards the limit on anonymous reads.
 - Reading or saving one project over the API also answers its `uid`, which tells a new project from a deleted one with the same name. The first start adds a column for it to the database and writes every project once, which takes about as much free disk space as the database has. Older versions still work with that database.
 - DDL import says so when it skips a `COMMENT ON` for a table that the SQL does not create.
+- Links find tables and columns whose names have spaces at their ends or line breaks. If several names look alike, a link selects none of them. If tables are called `a`, `a` and `a~2`, the second one is now `a~3` in links, because `a~2` is the name of the third.
 
 ## 0.1.0-alpha.4 — 2026-12-29
 

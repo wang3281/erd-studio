@@ -34,6 +34,7 @@ function* changes(schema: Schema, example: unknown, path: string): Generator<[st
   yield [path + " wrong type", schema.type === "string" ? false : "wrong"];
   if (schema.enum) yield [path + " outside enum", "unknown value"];
   if (schema.minLength) yield [path + " too short", ""];
+  if (schema.minLength && schema.type === "string") yield [path + " blank", "  "];
   if (schema.maxLength !== undefined) yield [path + " too long", "x".repeat(schema.maxLength + 1)];
   if (schema.minimum !== undefined) yield [path + " too small", schema.minimum - 1];
   if (schema.maximum !== undefined) yield [path + " too large", schema.maximum + 1];

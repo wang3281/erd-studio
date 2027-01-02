@@ -699,7 +699,7 @@ const COLUMN_REST = new RegExp("^(?<type>.*?)(?<key> PK(?:\\((?<place>\\d+) of \
 const startOf = (line: string, names: readonly string[]) => names.filter((name) => line.startsWith(`${name} `)).sort((a, b) => b.length - a.length)[0] as string | undefined;
 
 function readColumn(line: string, names: readonly string[]): ShownColumn {
-  const name = startOf(line, names) ?? line.split(" ")[0];
+  const name = startOf(line, names) ?? /^"(?:[^"\\]|\\.)*"(?= )/.exec(line)?.[0] ?? line.split(" ")[0];
   const found = COLUMN_REST.exec(line.slice(name.length + 1))?.groups ?? refuse("a column", line);
   const references = [...found.references.matchAll(new RegExp(REFERENCE, "g"))].map(([text]) => {
     const [, to, details] = /^-> (.*) \((.*?)\)$/.exec(text)!;
@@ -710,6 +710,16 @@ function readColumn(line: string, names: readonly string[]): ShownColumn {
     name, type: found.type, keyPlace: found.key ? Number(found.place ?? 1) : undefined, isRequired: !!(found.required ?? found.key), isUnique: !!found.unique,
     isCounter: !!found.counter, defaultValue: found.value, isLooseKey: !!found.loose, references, comment: found.comment, text: line,
   };
+}
+
+/** What to send for a name as `read_schema` shows it. In quotes it is a JSON string, unless the quotes belong to one of `names`. */
+export function inputOf(shown: string, names: readonly string[]): string {
+  return !names.includes(shown) && /^"(?:[^"\\]|\\.)*"$/.test(shown) ? JSON.parse(shown) as string : shown;
+}
+
+export function readAlternatives(reply: Reply): string[] {
+  const list = /^Several names look alike\. Use one of these exact names: (.+)$/.exec(reply.text);
+  return list ? JSON.parse("[" + list[1] + "]") : [];
 }
 
 /**
@@ -836,7 +846,7 @@ export interface JoinAnswer {
 const NAME = /"(?:[^"]|"")*"|[^\s."]+/.source;
 /** PostgreSQL ignores the capitals of a name without quotes. */
 const storedName = (text: string) => (text.startsWith('"') ? text.slice(1, -1).replaceAll('""', '"') : text.toLowerCase());
-const JOIN_LINE = new RegExp(`^JOIN (${NAME})(?: ON (${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})(?: -- (.*))?|( -- no condition: .*))$`);
+const JOIN_LINE = new RegExp(`^JOIN (${NAME})(?: ON (${NAME})\\.(${NAME}) = (${NAME})\\.(${NAME})(?: -- (.*))?| -- no condition: N:M needs a join table, and the project has none for it(?: \\((.*)\\))?)$`);
 
 /** The two columns of a condition offered in place of another one. */
 export function readJoinCondition(text: string): NonNullable<JoinBlock["joins"][number]["condition"]> {
@@ -849,8 +859,8 @@ function readJoinBlock(sql: string, saysAll: boolean): JoinBlock {
   const [, table, remark] = new RegExp(`^FROM (${NAME})(?: -- (.*))?$`).exec(first) ?? refuse("the start of a join", first);
   const isNote = (line: string) => /^-- Uses suggested relations that nobody confirmed/.test(line);
   const joins = lines.filter((line) => !isNote(line)).map((line) => {
-    const [, name, a, b, c, d, joinRemark] = JOIN_LINE.exec(line) ?? refuse("a join", line);
-    if (a === undefined) return { table: storedName(name) };
+    const [, name, a, b, c, d, joinRemark, missingRemark] = JOIN_LINE.exec(line) ?? refuse("a join", line);
+    if (a === undefined) return { table: storedName(name), remark: missingRemark };
     const [left, right] = [[a, b], [c, d]].map((pair) => pair.map(storedName) as [string, string]);
     return { table: storedName(name), remark: joinRemark, condition: { left, right } };
   });

@@ -4,7 +4,7 @@ import { recalcEntityDimensions } from "../../canvas/measure";
 import { screenToWorld } from "../../canvas/viewport";
 import { layoutByDomain } from "../../core/layout/domain";
 import { resolveDomains } from "../../core/model/domains";
-import { createEntity } from "../../core/model/factory";
+import { createColumn, createEntity, createRelation } from "../../core/model/factory";
 import { createEcommerceSample } from "../../core/samples/ecommerce";
 import { parseSharedView } from "../../core/share/viewUrl";
 import { createInitialState, reducer } from "../../state/reducer";
@@ -140,4 +140,20 @@ describe("sharing a view", () => {
     expect(applySharedView({ focus: "users~2" }, { entities: [first, second, literal], relations: [] }, new Map()).selection)
       .toEqual({ type: "entity", entityId: literal.id });
   });
+});
+
+it("preserves exact names in links and leaves ambiguous focus unset", () => {
+  const entities = [" a ", "a", " b", "b "].map((name) => createEntity({ name }));
+  const shared = parseSharedView("?focus=+a+&path=+a+,a&hide=+b&relation=+a+,+id,a,id+");
+  expect(shared).toMatchObject({ path: { from: " a ", to: "a" }, hide: [" b"], relation: [" a ", " id", "a", "id "] });
+  const select = (focus?: string) => applySharedView({ focus }, { entities, relations: [] }, new Map()).selection;
+  expect(select(shared.focus)).toEqual({ type: "entity", entityId: entities[0].id });
+  expect(select("b")).toEqual({ type: "none" });
+});
+
+it("opens a relation from a link that somebody typed with spaces", () => {
+  const [orders, users] = [["orders", "user_id"], ["users", "id"]].map(([name, column]) => createEntity({ name, columns: [createColumn({ name: column, type: "int" })] }));
+  const relation = createRelation({ sourceEntityId: orders.id, sourceColumnId: orders.columns[0].id, targetEntityId: users.id, targetColumnId: users.columns[0].id, cardinality: "N:1" });
+  const shared = parseSharedView("?relation=orders, user_id, users, id");
+  expect(applySharedView(shared, { entities: [orders, users], relations: [relation] }, new Map()).selection).toEqual({ type: "relation", relationId: relation.id });
 });

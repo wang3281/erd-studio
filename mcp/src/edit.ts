@@ -6,15 +6,17 @@ import { MAX_DOMAIN_LENGTH } from "../../client/src/core/model/domains";
 import { createColumn, createEntity, createRelation } from "../../client/src/core/model/factory";
 import { getColumnPair, getRelationFlow, isGuess, isSuggestion, type RelationFlow } from "../../client/src/core/model/graph";
 import { getPrimaryKeyColumns, setPrimaryKey } from "../../client/src/core/model/keys";
-import { createTableNaming } from "../../client/src/core/model/tableNaming";
+import { createTableNaming, matchColumns } from "../../client/src/core/model/tableNaming";
 import {
   REFERENTIAL_ACTIONS, type Column, type Entity, type ERDSchema, type Relation,
 } from "../../client/src/core/model/types";
-import { createRelationNaming, suggestNames } from "./names";
+import { createRelationNaming, createTableTitles, suggestNames, toColumnTitle, uniqueMatch } from "./names";
 import { placeNewTables } from "./placement";
 import { oneLine } from "./text";
 
-const line = z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f-\x9f]*$/, "must be one line");
+const singleLine = /^[^\x00-\x1f\x7f-\x9f]*$/;
+const line = z.string().trim().min(1).regex(singleLine, "must be one line");
+const existing = z.string().min(1).max(128).regex(singleLine, "must be one line").refine((value) => value.trim() !== "");
 const name = line.max(128);
 const text = z.string().max(2_000);
 /** Some AI clients refuse a list of choices with an empty one. */
@@ -44,8 +46,8 @@ export const operationSchema = z.strictObject({
     "add_relation", "update_relation", "delete_relation",
     "auto_layout",
   ]),
-  table: name.describe("Table to change. For relations the child table, which holds the foreign key").optional(),
-  column: name.describe("Column to change. For relations the foreign key column").optional(),
+  table: existing.describe("Table to change. For relations the child table, which holds the foreign key").optional(),
+  column: existing.describe("Column to change. For relations the foreign key column").optional(),
   new_name: name.describe("update_table, update_column: rename it. Relations stay").optional(),
   comment: comment.optional(),
   domain: z.string().trim().max(MAX_DOMAIN_LENGTH)
@@ -56,10 +58,10 @@ export const operationSchema = z.strictObject({
   columns: z.array(newColumn).max(500).describe("add_table: its columns in order").optional(),
   type: type.optional(),
   ...z.object(columnMarks).partial().shape,
-  after: z.string().trim().max(128)
+  after: z.string().max(128).regex(singleLine, "must be one line").refine((value) => !value || !!value.trim())
     .describe("add_column, update_column: put it after this column. An empty text means first. New columns go to the end").optional(),
-  to_table: name.describe("Relations: the referenced parent table").optional(),
-  to_column: name.describe("Relations: the referenced column. Default: the primary key of to_table").optional(),
+  to_table: existing.describe("Relations: the referenced parent table").optional(),
+  to_column: existing.describe("Relations: the referenced column. Default: the primary key of to_table").optional(),
   cardinality: z.enum(["N:1", "1:1", "N:M"]).describe("From child to parent. N:1 for a new relation").optional(),
   on_delete: action.optional(),
   on_update: action.optional(),
@@ -99,21 +101,21 @@ function checkFields(operation: Operation): void {
   }
 }
 
-export function findTable(schema: ERDSchema, tableName: string): Entity {
-  const table = createTableNaming(schema.entities).find(tableName);
+export function findTable(schema: ERDSchema, tableName: string, naming = createTableNaming(schema.entities)): Entity {
+  const table = uniqueMatch(naming.matches(tableName), ({ id }) => naming.nameOf(id)!);
   if (!table) {
-    const names = schema.entities.map((entity) => entity.name);
-    throw new Error(`there is no table "${tableName}". ${suggestNames(tableName, names, "search_schema finds tables.")}`);
+    const titleOf = createTableTitles(schema.entities, naming);
+    const names = schema.entities.map(({ id }) => titleOf(id));
+    throw new Error(`there is no table "${oneLine(tableName)}". ${suggestNames(tableName, names, "search_schema finds tables.")}`);
   }
   return table;
 }
 
 function findColumn(table: Entity, columnName: string): Column {
-  const column = table.columns.find((candidate) => candidate.name === columnName)
-    ?? table.columns.find((candidate) => normName(candidate.name) === normName(columnName));
+  const column = uniqueMatch(matchColumns(table.columns, columnName), (item) => item.name);
   if (!column) {
-    const names = table.columns.map((candidate) => candidate.name);
-    throw new Error(`"${table.name}" has no column "${columnName}". ${suggestNames(columnName, names, "read_schema shows its columns.")}`);
+    const names = table.columns.map((candidate) => toColumnTitle(candidate.name, table));
+    throw new Error(`"${table.name}" has no column "${oneLine(columnName)}". ${suggestNames(columnName, names, "read_schema shows its columns.")}`);
   }
   return column;
 }
@@ -157,7 +159,10 @@ function getKeyIds(columns: readonly Column[], changed?: Column, isInKey?: boole
 
 function moveColumn(columns: readonly Column[], column: Column, after: string, table: Entity): Column[] {
   const others = columns.filter(({ id }) => id !== column.id);
-  const index = after === "" ? 0 : others.indexOf(findColumn({ ...table, columns: others }, after)) + 1;
+  // Without the column itself, its name could lead to another one that looks like it.
+  const previous = after === "" ? undefined : findColumn(table, after);
+  if (previous?.id === column.id) throw new Error(`"${previous.name}" cannot come after itself`);
+  const index = previous ? others.findIndex(({ id }) => id === previous.id) + 1 : 0;
   return [...others.slice(0, index), column, ...others.slice(index)];
 }
 
@@ -230,10 +235,10 @@ class Editor {
   apply(operation: Operation): void {
     checkFields(operation);
     switch (operation.op) {
-      case "add_table": return this.#addTable(operation);
+      case "add_table": return this.#addTable({ ...operation, table: operation.table!.trim() });
       case "update_table": return this.#updateTable(operation);
       case "delete_table": return this.#deleteTable(findTable(this.#schema, operation.table!));
-      case "add_column": return this.#addColumn(operation);
+      case "add_column": return this.#addColumn({ ...operation, column: operation.column!.trim() });
       case "update_column": return this.#updateColumn(operation);
       case "delete_column": return this.#deleteColumn(operation);
       case "add_relation": return this.#addRelation(operation);
@@ -439,7 +444,7 @@ export function applyOperations(schema: ERDSchema, operations: readonly Operatio
     try {
       editor.apply(operation);
     } catch (err) {
-      const target = [operation.table, operation.column].filter(Boolean).join(".");
+      const target = oneLine([operation.table, operation.column].filter(Boolean).join("."));
       throw new Error(`Nothing was saved. operations[${index}] (${[operation.op, target].filter(Boolean).join(" ")}): ${oneLine(err instanceof Error ? err.message : String(err))}`);
     }
   });

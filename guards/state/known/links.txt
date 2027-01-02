@@ -1,14 +1,14 @@
 another depth, for tables called
-    " padded " "line\nbreak" " " 300 letters
+    " " 300 letters
 
 another hidden tables, for tables called
-    " padded " "line\nbreak" " " 300 letters "a" + "a" + "a~2"
+    " " 300 letters
 
 another line, for tables called
-    " padded " " " "a" + "a" + "a~2"
+    " "
 
 another path, for tables called
-    300 letters "a" + "a" + "a~2"
+    300 letters
 
 another table, for tables called
-    " padded " "line\nbreak" " " 300 letters
+    " " 300 letters
