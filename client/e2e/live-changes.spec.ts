@@ -392,6 +392,23 @@ test("a late answer to deleting one project lets go of no other one", async ({ p
   await expect(statusbar).toContainText("Saved");
 });
 
+test("a question about deleting a table goes when another project opens", async ({ page }) => {
+  const { project, statusbar, comeBack } = await openProject(page);
+  const question = page.getByRole("dialog", { name: "Delete entity?" });
+  await page.locator(".tree-table button", { hasText: "users" }).click(); // Brings it to the middle.
+  const canvas = (await page.locator("canvas").first().boundingBox())!;
+  await expect(async () => {
+    await page.mouse.click(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2, { button: "right" });
+    await expect(question).toBeVisible({ timeout: 300 });
+  }).toPass({ timeout: 5_000 });
+  // A copy of the project, in which the tables have the same ids.
+  const entities = [...project.schema.entities.map((entity) => ({ ...entity, name: `new_${entity.name}` })), table("coupons", 800)];
+  Object.assign(project, { schema: { ...project.schema, entities }, version: 1, uid: "second" });
+  await comeBack();
+  await expect(statusbar).toContainText("Entities: 3");
+  expect(await question.count()).toBe(0);
+});
+
 test.describe("while an answer is on its way, a project is deleted in the list", () => {
   const openList = (page: Page) => page.locator(".toolbar").getByRole("button", { name: "Open", exact: true }).click();
   const askToDelete = (page: Page, name: string) => page.getByRole("button", { name: `Delete ${name}` }).click();

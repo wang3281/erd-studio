@@ -81,9 +81,12 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
   const state = useAppState();
   const dispatch = useAppDispatch();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [pendingDelete, setPendingDelete] = useState<
-    { type: "entity"; id: string; name: string } | { type: "relation"; id: string } | null
+  const { documentGeneration } = state;
+  const [askedDelete, setPendingDelete] = useState<
+    ({ type: "entity"; id: string; name: string } | { type: "relation"; id: string }) & { documentGeneration: number } | null
   >(null);
+  // Another project can open under the question, and have a table with the same id.
+  const pendingDelete = askedDelete?.documentGeneration === documentGeneration ? askedDelete : null;
   const [hovered, setHovered] = useState<HitTarget>({ type: "canvas" });
   const dragRef = useRef<Drag | null>(null);
   const pinchRef = useRef<Pinch | null>(null);
@@ -409,9 +412,9 @@ export function CanvasView({ diagram, cameraRequest, onSelectTable, onPickPathTa
     if (hit.type === "entity" || hit.type === "relation") dragRef.current = null;
     if (hit.type === "entity") {
       const entity = state.schema.entities.find((item) => item.id === hit.entityId);
-      setPendingDelete({ type: "entity", id: hit.entityId, name: entity?.name ?? "Untitled entity" });
+      setPendingDelete({ type: "entity", id: hit.entityId, name: entity?.name ?? "Untitled entity", documentGeneration });
     } else if (hit.type === "relation") {
-      setPendingDelete({ type: "relation", id: hit.relationId });
+      setPendingDelete({ type: "relation", id: hit.relationId, documentGeneration });
     }
   };
 
